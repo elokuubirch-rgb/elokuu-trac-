@@ -647,7 +647,7 @@ final class TrajectoryResolutionCache: @unchecked Sendable {
 
     func discardTransientValue(for revision: Int) {
         lock.withLock {
-            guard let storedRevision, storedRevision >= revision else { return }
+            guard let current = storedRevision, current >= revision else { return }
             stored = nil
             storedRevision = nil
         }
