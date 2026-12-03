@@ -47,6 +47,23 @@ final class TraceRestoreStoreSwapTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.transaction.path))
     }
 
+    func testInterruptedStageNeverLeavesAJournalessTransaction() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        try fixture.write("old", to: fixture.live)
+
+        XCTAssertThrowsError(try TraceRestoreStoreSwap.stage(
+            preparedStore: fixture.prepared, liveStore: fixture.live, in: fixture.transaction))
+        try fixture.write("new", to: fixture.prepared)
+        try TraceRestoreStoreSwap.stage(preparedStore: fixture.prepared,
+                                        liveStore: fixture.live, in: fixture.transaction)
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: fixture.transaction.appendingPathComponent("journal.json").path))
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: fixture.directory.path)
+            .filter { $0.hasPrefix(TraceRestoreStoreSwap.stagingPrefix) }
+        XCTAssertTrue(leftovers.isEmpty)
+    }
+
     func testStagedCleanupPreservesLaterLiveSidecarAndInstallRejectsChange() throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }

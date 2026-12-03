@@ -28,6 +28,16 @@ public struct ColumnMapping: Equatable, Sendable {
 
 public enum CSVParser {
 
+    public static func decode(_ data: Data) -> String? {
+        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
+            return String(data: data, encoding: .utf16)
+        }
+        if let text = String(data: data, encoding: .utf8) { return text }
+        let gb18030 = CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
+        return String(data: data, encoding: String.Encoding(rawValue: gb18030))
+    }
+
     public static func parse(_ text: String) -> CSVParseResult {
         var result = CSVParseResult()
         var field = ""
@@ -138,7 +148,7 @@ public enum CSVParser {
         return ColumnMapping(
             latIndex: find(["lat", "latitude", "纬度", "y"]),
             lonIndex: find(["lon", "lng", "long", "longitude", "经度", "x"]),
-            timeIndex: find(["time", "date", "datetime", "timestamp", "datatime", "时间", "日期"]),
+            timeIndex: find(["time", "time_utc", "date", "datetime", "timestamp", "datatime", "时间", "日期"]),
             nameIndex: find(["name", "title", "city", "地点", "名称", "城市", "地址", "位置"]))
     }
 
@@ -242,10 +252,15 @@ final class DateFormatCache {
     private let lock = NSLock()
     private var cache: [String: DateFormatter] = [:]
     private let iso = ISO8601DateFormatter()
+    private let isoFractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
 
     func isoDate(_ s: String) -> Date? {
         lock.lock(); defer { lock.unlock() }
-        return iso.date(from: s)
+        return iso.date(from: s) ?? isoFractional.date(from: s)
     }
 
     func date(_ s: String, format: String) -> Date? {

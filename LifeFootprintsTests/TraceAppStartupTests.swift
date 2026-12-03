@@ -2,13 +2,21 @@ import SwiftData
 import XCTest
 @testable import LifeFootprints
 
+private final class AttemptCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var value: Int { lock.withLock { count } }
+
+    func next() -> Int { lock.withLock { count += 1; return count } }
+}
+
 @MainActor
 final class TraceAppStartupTests: XCTestCase {
     func testFailureCanRetryWithoutStartingProducersTwice() async throws {
-        var attempts = 0
+        let attempts = AttemptCounter()
         let state = TraceAppStartup {
-            attempts += 1
-            if attempts == 1 { throw NSError(domain: "Trace.Test", code: 42) }
+            if attempts.next() == 1 { throw NSError(domain: "Trace.Test", code: 42) }
             return try TraceStoreStartup.open(configuration: ModelConfiguration(isStoredInMemoryOnly: true))
         }
         XCTAssertNil(state.container)
@@ -19,7 +27,22 @@ final class TraceAppStartupTests: XCTestCase {
         XCTAssertEqual(state.diagnostic, "")
         XCTAssertFalse(state.isRetrying)
         await state.retry { _ in started += 1 }
-        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(attempts.value, 2)
+        XCTAssertEqual(started, 1)
+    }
+
+    func testDeferredStartOpensOffMainAndRetriesOnceOnFailure() async throws {
+        let attempts = AttemptCounter()
+        let state = TraceAppStartup(deferStart: true) {
+            if attempts.next() == 1 { throw NSError(domain: "Trace.Test", code: 5) }
+            return try TraceStoreStartup.open(configuration: ModelConfiguration(isStoredInMemoryOnly: true))
+        }
+        XCTAssertNil(state.container)
+        XCTAssertEqual(attempts.value, 0)
+        var started = 0
+        await state.start { _ in started += 1 }
+        XCTAssertNotNil(state.container)
+        XCTAssertEqual(attempts.value, 2)
         XCTAssertEqual(started, 1)
     }
 
