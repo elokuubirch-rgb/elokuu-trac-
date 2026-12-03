@@ -56,7 +56,7 @@ final class StatsSnapshotStore: @unchecked Sendable {
     static let shared = StatsSnapshotStore(url: FileManager.default.urls(
         for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("stats-snapshot-v1.plist"))
-    static let schemaVersion = 1
+    static let schemaVersion = 2
     static let maximumBytes = 256 * 1_024
 
     private let url: URL

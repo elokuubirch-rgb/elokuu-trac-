@@ -167,7 +167,8 @@ enum HealthKitService {
                 workoutDeleted: workoutDeleted,
                 routeInsertedOrUpdated: routeInsertedOrUpdated,
                 routeDeleted: routeDeleted)
-            DataRevisionStore.commit(domains, reason: "HealthKit.importChanges")
+            DataRevisionStore.commit(domains, reason: "HealthKit.importChanges",
+                                     workoutTrajectoriesOnly: true)
         }
 
         // 删除使用存储层批量操作，避免先把一整个 Workout 的所有路线点物化进内存。

@@ -31,15 +31,14 @@ enum PhotoStore {
 
     nonisolated private static let hiddenPhotoIDsKey = "hiddenPhotoLocalIdentifiers"
 
-    // MARK: - 内存索引（P0-3：点击路径零 DB I/O）
+    // MARK: - 区域元数据投影与按需模型读取
 
+    private static var modelIndexContainer: ModelContainer?
     private static var indexBuilt = false
+    private static var regionIndex: PhotoRegionIndex?
+    private static var regionIndexContainer: ModelContainer?
     private static var indexedAll: [PhotoRecord] = []
     private static var indexedByID: [String: PhotoRecord] = [:]
-    /// level -> 区域名 -> 按时间排序的照片
-    private static var indexedByRegion: [String: [String: [PhotoRecord]]] = [:]
-    /// level -> 区域列表（按照片数降序，含质心）
-    private static var indexedRegionList: [String: [(name: String, count: Int, lat: Double, lon: Double)]] = [:]
 
     static func rebuildIndex(in context: ModelContext) {
         #if DEBUG
@@ -49,29 +48,30 @@ enum PhotoStore {
         let all = allIncludingHidden(in: context).filter { !hidden.contains($0.localIdentifier) }
         indexedAll = all
         indexedByID = Dictionary(uniqueKeysWithValues: all.map { ($0.localIdentifier, $0) })
-        var byRegion: [String: [String: [PhotoRecord]]] = [:]
-        var regionList: [String: [(name: String, count: Int, lat: Double, lon: Double)]] = [:]
-        for level in [RegionLevel.country, RegionLevel.province, RegionLevel.city, RegionLevel.district] {
-            var groups: [String: [PhotoRecord]] = [:]
-            for record in all {
-                if let name = record.regionName(at: level) { groups[name, default: []].append(record) }
-            }
-            byRegion[level] = groups.mapValues { $0.sorted { $0.timestamp < $1.timestamp } }
-            regionList[level] = groups.map { name, photos in
-                (name: name, count: photos.count,
-                 lat: photos.reduce(0) { $0 + $1.latitude } / Double(photos.count),
-                 lon: photos.reduce(0) { $0 + $1.longitude } / Double(photos.count))
-            }.sorted { $0.count > $1.count }
+        if regionIndex == nil || regionIndexContainer !== context.container {
+            regionIndex = try? PhotoRegionIndex.build(records: all, hidden: [])
+            regionIndexContainer = context.container
         }
-        indexedByRegion = byRegion
-        indexedRegionList = regionList
+        modelIndexContainer = context.container
         indexBuilt = true
         #if DEBUG
         MapDebugLog.log("PhotoStore 索引重建: \(all.count) 张照片 \(String(format: "%.1f", (CACurrentMediaTime() - startedAt) * 1000))ms")
         #endif
     }
 
+    static func installRegionIndex(_ prepared: PhotoRegionIndex, container: ModelContainer, revision: Int) {
+        guard revision == DataRevisionStore.snapshot().photo else { return }
+        indexedAll.removeAll(keepingCapacity: false)
+        indexedByID.removeAll(keepingCapacity: false)
+        indexBuilt = false
+        regionIndex = prepared
+        regionIndexContainer = container
+    }
+
     static func invalidateIndex() {
+        regionIndex = nil
+        regionIndexContainer = nil
+        modelIndexContainer = nil
         indexBuilt = false
     }
 
@@ -79,13 +79,14 @@ enum PhotoStore {
         UserDefaults.standard.removeObject(forKey: hiddenPhotoIDsKey)
         indexedAll.removeAll(keepingCapacity: false)
         indexedByID.removeAll(keepingCapacity: false)
-        indexedByRegion.removeAll(keepingCapacity: false)
-        indexedRegionList.removeAll(keepingCapacity: false)
+        regionIndex = nil
+        regionIndexContainer = nil
+        modelIndexContainer = nil
         indexBuilt = false
     }
 
     private static func ensureIndex(_ context: ModelContext) {
-        guard !indexBuilt else { return }
+        guard !indexBuilt || modelIndexContainer !== context.container else { return }
         rebuildIndex(in: context)
     }
 
@@ -228,22 +229,23 @@ enum PhotoStore {
         return indexedAll
     }
 
-    /// 按 localIdentifier 批量取照片（地点级聚合点击用）——内存索引 O(ids)
+    /// 按 localIdentifier 批量取照片；冷索引只读取请求的 IDs。
     static func records(ids: [String], in context: ModelContext) -> [PhotoRecord] {
-        ensureIndex(context)
-        return ids.compactMap { indexedByID[$0] }
+        if indexBuilt, modelIndexContainer === context.container { return ids.compactMap { indexedByID[$0] } }
+        // Opening a small review group must not build the entire regional index.
+        return recordsInBackground(ids: ids, in: context)
     }
 
-    /// 某层级区域下的照片（按时间排序）——内存索引 O(1)
+    /// 某层级区域下的照片，使用预计算的时间顺序。
     static func photos(level: String, regionName: String, in context: ModelContext) -> [PhotoRecord] {
-        ensureIndex(context)
-        return indexedByRegion[level]?[regionName] ?? []
+        if regionIndex == nil || regionIndexContainer !== context.container { rebuildIndex(in: context) }
+        return records(ids: regionIndex?.photoIDs[level]?[regionName] ?? [], in: context)
     }
 
     /// 某层级下所有有照片的区域（名称 + 数量 + 质心坐标）——内存索引 O(1)
     static func regions(level: String, in context: ModelContext) -> [(name: String, count: Int, lat: Double, lon: Double)] {
-        ensureIndex(context)
-        return indexedRegionList[level] ?? []
+        if regionIndex == nil || regionIndexContainer !== context.container { rebuildIndex(in: context) }
+        return (regionIndex?.regions[level] ?? []).map { ($0.name, $0.count, $0.latitude, $0.longitude) }
     }
 
     /// 点击某坐标：从最细层级开始找有照片的区域（文档 §12）
@@ -270,25 +272,38 @@ enum PhotoStore {
         return CLLocationCoordinate2D(latitude: r.lat, longitude: r.lon)
     }
 
-    /// 待逆地理的照片（限 60 条/批，避免触发 Apple 限流）——内存索引
+    /// 待逆地理的照片（限 60 条/批，避免触发 Apple 限流）。
     static func pendingGeocode(in context: ModelContext) -> [PhotoRecord] {
-        ensureIndex(context)
-        return Array(indexedAll.filter { $0.regionState == 0 }.prefix(60))
+        let hidden = hiddenPhotoIDs()
+        var descriptor = FetchDescriptor<PhotoRecord>(predicate: #Predicate { $0.regionState == 0 })
+        descriptor.fetchLimit = 60 + hidden.count
+        return Array(((try? context.fetch(descriptor)) ?? []).filter { !hidden.contains($0.localIdentifier) }.prefix(60))
     }
 
-    /// 待生成缩略图的照片——内存索引
+    /// 待生成缩略图的照片，最多 200 条/批。
     static func pendingThumbnails(in context: ModelContext) -> [PhotoRecord] {
-        ensureIndex(context)
-        return Array(indexedAll.filter { $0.thumbState == 0 }.prefix(200))
+        let hidden = hiddenPhotoIDs()
+        var descriptor = FetchDescriptor<PhotoRecord>(predicate: #Predicate { $0.thumbState == 0 })
+        descriptor.fetchLimit = 200 + hidden.count
+        return Array(((try? context.fetch(descriptor)) ?? []).filter { !hidden.contains($0.localIdentifier) }.prefix(200))
     }
 
     // MARK: - 后台直查（不经内存索引：SwiftData 模型不可跨线程使用）
 
     /// 后台线程专用：按 id 批量取照片（openShelf 等 detached 路径使用）
     nonisolated static func recordsInBackground(ids: [String], in context: ModelContext) -> [PhotoRecord] {
-        let idSet = Set(ids)
-        return allIncludingHidden(in: context)
-            .filter { !hiddenPhotoIDs().contains($0.localIdentifier) && idSet.contains($0.localIdentifier) }
+        guard !ids.isEmpty else { return [] }
+        let hidden = hiddenPhotoIDs()
+        var byID: [String: PhotoRecord] = [:]
+        let uniqueIDs = Array(Set(ids))
+        for start in stride(from: 0, to: uniqueIDs.count, by: 400) {
+            let batch = Array(uniqueIDs[start..<min(start + 400, uniqueIDs.count)])
+            let descriptor = FetchDescriptor<PhotoRecord>(
+                predicate: #Predicate { batch.contains($0.localIdentifier) })
+            guard let rows = try? context.fetch(descriptor) else { return [] }
+            for row in rows { byID[row.localIdentifier] = row }
+        }
+        return ids.filter { !hidden.contains($0) }.compactMap { byID[$0] }
     }
 
     /// 后台线程专用：某层级区域下的照片（按时间排序）

@@ -190,3 +190,98 @@
 "显示全部时间" = "Show all time";
 "回顾照片位置" = "Review photo location";
 "双击查看这张照片" = "Double-tap to view this photo";
+
+"记录诊断" = "Recording diagnostics";
+"查看收件、保存和异常状态" = "View reception, saves and issues";
+"记录状态" = "Recording status";
+"当前状态" = "Current status";
+"最近收到位置" = "Last location received";
+"最近保存成功" = "Last successful save";
+"等待清洗的点" = "Points awaiting processing";
+"等待保存的点" = "Points awaiting save";
+"本次运行" = "This session";
+"已持久化收件" = "Durably received samples";
+"恢复处理的样本" = "Replayed samples";
+"重复测量" = "Duplicate measurements";
+"成功交付的点" = "Successfully delivered points";
+"恢复尝试" = "Recovery attempts";
+"最近收件耗时" = "Last reception duration";
+"暂无记录" = "No records yet";
+"关闭后台记录会保留已收到的数据。用户强制退出后，请重新打开 Trace 恢复记录；未收到的位置不会补成路线。" = "Turning off background recording keeps received data. After force-quitting, reopen Trace to resume. Missing locations are never filled in as a recorded route.";
+"数据存储暂时不可用" = "Data storage is temporarily unavailable";
+"存储空间不足，请释放空间" = "Storage is full. Free up space.";
+"数据受保护，请解锁设备" = "Data is protected. Unlock your device.";
+"保存暂时失败，正在重试" = "Saving failed temporarily. Retrying.";
+"收件暂存已满，记录可能不完整" = "Reception buffer is full. Recording may be incomplete.";
+"正在清空本地数据" = "Clearing local data";
+"后台记录已关闭" = "Background recording is off";
+"需要始终位置权限" = "Always location permission is required";
+"大致定位，路线精度降低" = "Approximate location. Route accuracy is reduced.";
+"正在恢复定位" = "Recovering location updates";
+"正在接收位置" = "Receiving location updates";
+"正在打开数据" = "Opening your data";
+"暂时无法打开数据" = "Unable to open data right now";
+"原有数据不会被替换。解锁设备或释放存储空间后，可以重新尝试。" = "Your existing data will not be replaced. Unlock your device or free up storage, then try again.";
+"重新尝试" = "Try again";
+"详细信息" = "Details";
+
+"等待位置更新" = "Waiting for a location update";
+"本次运行已收到位置" = "Location received during this run";
+
+/* Automatic recording duration and coverage */
+"自动记录时长" = "Automatic recording time";
+"确认移动时长" = "Confirmed moving time";
+"确认停留时长" = "Confirmed stationary time";
+"状态待确认时长" = "Unclassified time";
+"定位缺口时长" = "Location gap time";
+"采样覆盖率" = "Sample coverage";
+"暂无足够定位证据" = "Not enough location evidence yet";
+"时长统计开始" = "Time measurement started";
+"时长统计截至" = "Time measurement through";
+"时长按标准定位记录计算。覆盖率按相邻标准定位之间的有效时间计算，包含状态待确认时间；连续确认静止允许最长 120 秒间隔，其余为 30 秒。低精度、中断和超时计为缺口；关闭记录期间、首点之前和末点之后不计入。导入轨迹不计入此项，历史记录不补算。" = "Time is calculated from standard location records. Coverage measures valid time between consecutive standard locations, including unclassified time. Confirmed stationary intervals allow up to 120 seconds; other intervals allow 30 seconds. Low accuracy, interruptions and timeouts count as gaps. Time while recording is off, before the first location and after the last is excluded. Imported routes and earlier history are excluded.";
+"统计口径" = "Measurement rules";
+
+/* Registered build identity */
+"版本信息" = "Version information";
+"版本" = "Version";
+"版本系列" = "Version series";
+"构建编号" = "Build identifier";
+"构建时间" = "Built on";
+"交付状态" = "Delivery status";
+"版本标记与安装包不匹配。" = "The version identity does not match the installed package.";
+"此构建未包含可核验的版本标记。" = "This build has no verifiable version identity.";
+"功能范围尚未完成整合。" = "Feature integration is not complete.";
+"构建详情" = "Build details";
+"源码指纹" = "Source fingerprint";
+"代码提交" = "Code commit";
+"记录恢复版" = "Recording recovery version";
+"地图与行程整合版" = "Map and trip integration version";
+"V5基础整合版" = "V5 foundation version";
+"桌面开发分支" = "Desktop development branch";
+"已登记版本" = "Registered version";
+"已验证交付" = "Validated delivery";
+"历史交付版" = "Previously delivered version";
+"待整合" = "Integration required";
+
+/* Map time selection */
+"今天" = "Today";
+"总览" = "Overview";
+"地图时间范围" = "Map time range";
+"切换照片、记录点和线路的时间范围" = "Change the time range for photos, recorded points, and routes";
+"正在更新时间范围" = "Updating time range";
+"今天还没有照片或轨迹" = "No photos or tracks today yet";
+
+"记录恢复与地图时间版" = "Recording recovery and map time";
+"本次更新已验证" = "Requested update verified";
+
+"正在跟随当前位置" = "Following current location";
+
+"暂时无法获取位置，请到开阔处重试" = "Location unavailable. Move to an open area and try again.";
+
+"请在设置中允许定位后重试" = "Allow location access in Settings, then try again.";
+
+"昨天" = "Yesterday";
+
+"正在加载历史记录" = "Loading history";
+
+"正在加载当天轨迹" = "Loading this day’s routes";

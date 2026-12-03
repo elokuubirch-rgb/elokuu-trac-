@@ -10,10 +10,12 @@ extension Notification.Name {
 /// 不向 PhotoKit 或 HealthKit 发送任何删除请求。
 @MainActor
 enum DataManagementService {
-    static func resetAllLocalData(in context: ModelContext) async throws {
+    static func resetAllLocalData(in context: ModelContext,
+                                  recording: RecordingRecoveryCoordinator? = RecordingServices.coordinator) async throws {
         let imports = LocalImportCoordinator.shared
         let resetToken = try imports.beginReset()
         defer { imports.finishReset(resetToken) }
+        try await recording?.beginReset()
         // 先停止可能继续写回本地数据库的后台生产者，再执行同一保存边界内的批量删除。
         await LocationService.shared.prepareForLocalDataReset()
         await HealthKitSyncCoordinator.shared.prepareForLocalDataReset()
@@ -25,12 +27,14 @@ enum DataManagementService {
             try context.delete(model: WorkoutRecord.self)
             try context.delete(model: PhotoRecord.self)
             try context.delete(model: FootprintPoint.self)
+            try context.delete(model: RecordingCommitReceipt.self)
             try context.save()
         } catch {
             context.rollback()
             throw error
         }
 
+        RecordingHealthStore.shared.reset()
         ReviewHistoryStore.reset()
         ReviewSessionPersistence.reset()
         PhotoStore.resetLocalState()
@@ -51,6 +55,7 @@ enum DataManagementService {
 
         DataRevisionStore.commit([.trajectory, .photo, .place, .stats],
                                  reason: "DataManagementService.resetAllLocalData")
+        try await recording?.finishReset()
         NotificationCenter.default.post(name: .localDataReset, object: nil)
     }
 }

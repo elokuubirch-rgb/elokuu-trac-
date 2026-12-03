@@ -8,13 +8,13 @@ final class MapStartupTests: XCTestCase {
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
         for year in [2026, 2027, 2028] {
             let scopes = MapTimeScope.choices(currentYear: year)
-            XCTAssertEqual(scopes, [.all, .year(year), .year(year - 1)])
+            XCTAssertEqual(scopes, [.today, .all, .year(year), .year(year - 1)])
             let dates = (year - 2...year).map {
                 calendar.date(from: DateComponents(year: $0, month: 6, day: 1))!
             }
-            XCTAssertEqual(dates.filter { scopes[0].contains($0, calendar: calendar) }.count, 3)
-            XCTAssertEqual(dates.filter { scopes[1].contains($0, calendar: calendar) }, [dates[2]])
-            XCTAssertEqual(dates.filter { scopes[2].contains($0, calendar: calendar) }, [dates[1]])
+            XCTAssertEqual(dates.filter { scopes[1].contains($0, calendar: calendar) }.count, 3)
+            XCTAssertEqual(dates.filter { scopes[2].contains($0, calendar: calendar) }, [dates[2]])
+            XCTAssertEqual(dates.filter { scopes[3].contains($0, calendar: calendar) }, [dates[1]])
         }
     }
     func testReviewPhotoHighlightUsesNearbyRegionInsteadOfPreviousMapScale() {

@@ -128,6 +128,11 @@ struct SettingsScreen: View {
 
             SettingsLabel("最近位置回调", value: lastLocationCallbackText)
 
+            NavigationLink { RecordingHealthView() } label: {
+                SettingsLabel("记录诊断", subtitle: "查看收件、保存和异常状态")
+            }
+            .accessibilityIdentifier("recording-health-link")
+
             Toggle(isOn: Binding(
                 get: { healthAutomaticSync },
                 set: { updateHealthAutomaticSync($0) }
@@ -272,6 +277,10 @@ struct SettingsScreen: View {
             } label: {
                 SettingsLabel("语言", value: language.nativeName)
             }
+            NavigationLink { AppVersionView() } label: {
+                SettingsLabel("版本信息", value: AppBuildInfo.current.versionText)
+            }
+            .accessibilityIdentifier("app-version-link")
         }
     }
 

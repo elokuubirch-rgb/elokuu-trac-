@@ -1,7 +1,15 @@
 import Foundation
 
 /// 未入库的足迹点（纯值类型，可被解析器 / 扫描器生成，与 UI 无关）
-public struct FootprintDraft: Equatable, Sendable {
+public struct FootprintDraft: Equatable, Codable, Sendable {
+    public var recordingReceiptKey: String? = nil
+    /// Effective recorder boundary on the first point of a new segment. Kept in
+    /// the bounded durable outbox, not a claim about the OS termination cause.
+    public var recordingSegmentBreakReasonRaw: String? = nil
+    public var recordingQualityRaw: String? = nil
+    public var recordingConfidence: Double? = nil
+    public var systemSpeed: Double? = nil
+    public var locationSourceRaw: String? = nil
     public var latitude: Double
     public var longitude: Double
     public var timestamp: Date

@@ -85,6 +85,22 @@ struct ClusterIndex {
         }
     }
 
+    private static var empty: ClusterIndex {
+        ClusterIndex(province: [], city: [], district: [], town: [], block: [], spot: [], single: [])
+    }
+
+    static func buildCancellable(records: [PhotoRecord], trails: TrailIndex? = nil,
+                                 associations: [String: TrailSnapResult] = [:],
+                                 onSnap: ((TrailSnapResult) -> Void)? = nil,
+                                 onAssociation: ((String, TrailSnapResult) -> Void)? = nil) throws -> ClusterIndex {
+        try Task.checkCancellation()
+        let index = build(records: records, trails: trails, associations: associations,
+                          onSnap: onSnap, onAssociation: onAssociation,
+                          shouldContinue: { !Task.isCancelled })
+        try Task.checkCancellation()
+        return index
+    }
+
     /// 后台构建：遍历照片记录 → 四级桶（质心 + 计数 + 代表性缩略图 + 样例 id）
     /// 直辖市规范化：北京市/上海市/天津市/重庆市 的 cityName 若为区名 → 归入 district
     /// trails：轨迹索引（健康/记录路线）。精细级（点/单张）坐标经轨迹吸附，
@@ -92,7 +108,8 @@ struct ClusterIndex {
     static func build(records: [PhotoRecord], trails: TrailIndex? = nil,
                       associations: [String: TrailSnapResult] = [:],
                       onSnap: ((TrailSnapResult) -> Void)? = nil,
-                      onAssociation: ((String, TrailSnapResult) -> Void)? = nil) -> ClusterIndex {
+                      onAssociation: ((String, TrailSnapResult) -> Void)? = nil,
+                      shouldContinue: () -> Bool = { true }) -> ClusterIndex {
         let municipalities = Set(["北京市", "上海市", "天津市", "重庆市"])
         var pBuckets: [String: ClusterCell] = [:]
         var cBuckets: [String: ClusterCell] = [:]
@@ -139,7 +156,9 @@ struct ClusterIndex {
             cell[key] = c
         }
 
-        for r in records where r.regionState == 1 {
+        for (offset, r) in records.enumerated() {
+            if offset.isMultiple(of: 256), !shouldContinue() { return empty }
+            guard r.regionState == 1 else { continue }
             let province = r.provinceName ?? r.countryName ?? "未知"
             // 无省份归属 → 国家集群（点击后按 country 级别探索全部照片）
             let isCountry = r.provinceName == nil && r.countryName != nil
@@ -225,6 +244,7 @@ struct ClusterIndex {
                 timeInferred: snapResult.kind == .interpolated)
         }
 
+        guard shouldContinue() else { return empty }
         func cluster(_ buckets: [String: ClusterCell], level: PhotoCluster.Level,
                      nameOf: (String, ClusterCell) -> String) -> [PhotoCluster] {
             buckets.map { key, cell in

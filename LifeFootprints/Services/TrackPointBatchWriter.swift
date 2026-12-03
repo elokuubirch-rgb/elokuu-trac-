@@ -2,7 +2,8 @@ import Foundation
 import SwiftData
 
 /// Serial, bounded batches with an oldest-point deadline and autonomous retry.
-/// Pending points are memory-only; this does not provide crash recovery.
+/// Memory buffer is backed by RecordingRecoveryCoordinator’s durable outbox
+/// for production GPS recording; direct legacy callers remain memory-only.
 final class TrackPointBatchWriter: @unchecked Sendable {
     static let shared = TrackPointBatchWriter()
     typealias Persistence = @Sendable ([FootprintDraft], ModelContainer) async -> Bool
@@ -10,6 +11,8 @@ final class TrackPointBatchWriter: @unchecked Sendable {
 
     private let lock = NSLock()
     private let persist: Persistence
+    private var failureObserver: (@Sendable () -> Void)?
+    private var commitObserver: (@Sendable ([FootprintDraft]) -> Void)?
     private var buffer = TrackBatchBuffer()
     private var container: ModelContainer?
     private var timer: DispatchWorkItem?
@@ -37,6 +40,14 @@ final class TrackPointBatchWriter: @unchecked Sendable {
             return prepareWorkLocked()
         }
         start(work, reason: "configure")
+    }
+
+    func setCommitObserver(_ observer: @escaping @Sendable ([FootprintDraft]) -> Void) {
+        lock.withLock { commitObserver = observer }
+    }
+
+    func setFailureObserver(_ observer: @escaping @Sendable () -> Void) {
+        lock.withLock { failureObserver = observer }
     }
 
     func append(_ draft: FootprintDraft) {
@@ -109,7 +120,11 @@ final class TrackPointBatchWriter: @unchecked Sendable {
         guard let work else { return }
         // Strong ownership lasts until completion so reset waiters always resume.
         Task.detached(priority: .utility) { [self] in
+            let lease = await BackgroundExecutionLease.begin(name: "TrackPointBatch")
             let saved = await persist(work.batch.drafts, work.container)
+            await lease.end()
+            if saved { lock.withLock { commitObserver }?(work.batch.drafts) }
+            else { lock.withLock { failureObserver }?() }
             let completion = lock.withLock { () -> (Work?, [CheckedContinuation<Void, Never>], Int) in
                 buffer.complete(batchID: work.batch.id, succeeded: saved,
                                 at: ProcessInfo.processInfo.systemUptime)

@@ -190,3 +190,98 @@
 "显示全部时间" = "Afficher toutes les dates";
 "回顾照片位置" = "Emplacement de la photo souvenir";
 "双击查看这张照片" = "Touchez deux fois pour voir cette photo";
+
+"记录诊断" = "Diagnostic des enregistrements";
+"查看收件、保存和异常状态" = "Voir la réception, les sauvegardes et les problèmes";
+"记录状态" = "État de l’enregistrement";
+"当前状态" = "État actuel";
+"最近收到位置" = "Dernière position reçue";
+"最近保存成功" = "Dernière sauvegarde réussie";
+"等待清洗的点" = "Points en attente de traitement";
+"等待保存的点" = "Points en attente de sauvegarde";
+"本次运行" = "Cette session";
+"已持久化收件" = "Échantillons reçus et conservés";
+"恢复处理的样本" = "Échantillons retraités";
+"重复测量" = "Mesures en double";
+"成功交付的点" = "Points transmis avec succès";
+"恢复尝试" = "Tentatives de récupération";
+"最近收件耗时" = "Durée de la dernière réception";
+"暂无记录" = "Aucun enregistrement";
+"关闭后台记录会保留已收到的数据。用户强制退出后，请重新打开 Trace 恢复记录；未收到的位置不会补成路线。" = "Désactiver l’enregistrement en arrière-plan conserve les données reçues. Après une fermeture forcée, rouvrez Trace. Les positions manquantes ne sont jamais ajoutées comme trajet enregistré.";
+"数据存储暂时不可用" = "Stockage temporairement indisponible";
+"存储空间不足，请释放空间" = "Stockage plein. Libérez de l’espace.";
+"数据受保护，请解锁设备" = "Données protégées. Déverrouillez l’appareil.";
+"保存暂时失败，正在重试" = "Échec temporaire de sauvegarde. Nouvel essai.";
+"收件暂存已满，记录可能不完整" = "Réception saturée. L’enregistrement peut être incomplet.";
+"正在清空本地数据" = "Suppression des données locales";
+"后台记录已关闭" = "Enregistrement en arrière-plan désactivé";
+"需要始终位置权限" = "Autorisation de localisation Toujours requise";
+"大致定位，路线精度降低" = "Position approximative. Précision du trajet réduite.";
+"正在恢复定位" = "Récupération de la localisation";
+"正在接收位置" = "Réception des positions";
+"正在打开数据" = "Ouverture des données";
+"暂时无法打开数据" = "Impossible d’ouvrir les données pour le moment";
+"原有数据不会被替换。解锁设备或释放存储空间后，可以重新尝试。" = "Vos données existantes ne seront pas remplacées. Déverrouillez l’appareil ou libérez de l’espace, puis réessayez.";
+"重新尝试" = "Réessayer";
+"详细信息" = "Détails";
+
+"等待位置更新" = "En attente d’une position";
+"本次运行已收到位置" = "Position reçue pendant cette session";
+
+/* Automatic recording duration and coverage */
+"自动记录时长" = "Durée de l’enregistrement automatique";
+"确认移动时长" = "Déplacement confirmé";
+"确认停留时长" = "Arrêt confirmé";
+"状态待确认时长" = "Durée non classée";
+"定位缺口时长" = "Durée sans position fiable";
+"采样覆盖率" = "Couverture des positions";
+"暂无足够定位证据" = "Pas encore assez de positions";
+"时长统计开始" = "Début des mesures";
+"时长统计截至" = "Dernière mesure";
+"时长按标准定位记录计算。覆盖率按相邻标准定位之间的有效时间计算，包含状态待确认时间；连续确认静止允许最长 120 秒间隔，其余为 30 秒。低精度、中断和超时计为缺口；关闭记录期间、首点之前和末点之后不计入。导入轨迹不计入此项，历史记录不补算。" = "Les durées sont calculées à partir des positions standard enregistrées. La couverture mesure le temps valide entre positions standard consécutives, y compris le temps non classé. Les arrêts confirmés autorisent un intervalle de 120 secondes, les autres de 30 secondes. Une faible précision, une interruption ou un délai dépassé constitue une lacune. Les périodes désactivées et le temps avant la première position ou après la dernière sont exclus, ainsi que les trajets importés et l’historique antérieur.";
+"统计口径" = "Règles de mesure";
+
+/* Registered build identity */
+"版本信息" = "Informations de version";
+"版本" = "Version";
+"版本系列" = "Série de version";
+"构建编号" = "Identifiant de compilation";
+"构建时间" = "Date de compilation";
+"交付状态" = "État de livraison";
+"版本标记与安装包不匹配。" = "L’identité de version ne correspond pas au paquet installé.";
+"此构建未包含可核验的版本标记。" = "Cette compilation ne contient pas d’identité de version vérifiable.";
+"功能范围尚未完成整合。" = "L’intégration des fonctionnalités n’est pas terminée.";
+"构建详情" = "Détails de compilation";
+"源码指纹" = "Empreinte du code source";
+"代码提交" = "Révision du code";
+"记录恢复版" = "Version de récupération des enregistrements";
+"地图与行程整合版" = "Version intégrée carte et trajets";
+"V5基础整合版" = "Version de base V5";
+"桌面开发分支" = "Branche de développement principale";
+"已登记版本" = "Version enregistrée";
+"已验证交付" = "Livraison validée";
+"历史交付版" = "Version précédemment livrée";
+"待整合" = "Intégration requise";
+
+/* Map time selection */
+"今天" = "Aujourd’hui";
+"总览" = "Vue d’ensemble";
+"地图时间范围" = "Période de la carte";
+"切换照片、记录点和线路的时间范围" = "Changer la période des photos, des points enregistrés et des trajets";
+"正在更新时间范围" = "Mise à jour de la période";
+"今天还没有照片或轨迹" = "Aucune photo ni trace aujourd’hui";
+
+"记录恢复与地图时间版" = "Récupération des enregistrements et période de carte";
+"本次更新已验证" = "Mise à jour demandée vérifiée";
+
+"正在跟随当前位置" = "Suivi de la position actuelle";
+
+"暂时无法获取位置，请到开阔处重试" = "Position indisponible. Réessayez dans un endroit dégagé.";
+
+"请在设置中允许定位后重试" = "Autorisez la localisation dans Réglages, puis réessayez.";
+
+"昨天" = "Hier";
+
+"正在加载历史记录" = "Chargement de l’historique";
+
+"正在加载当天轨迹" = "Chargement des trajets du jour";

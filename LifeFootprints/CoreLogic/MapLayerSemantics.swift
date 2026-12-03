@@ -3,12 +3,30 @@ import Foundation
 /// 地图图层的数据语义。照片、轨迹与当前位置必须使用各自的数据源，
 /// 旧数据库中的混合 FootprintPoint 只在这里被分类，不能由 UI 临时猜测。
 public enum MapLayerSemantics {
+    /// Durable v2 event receipts have their own isolated identity. This identity
+    /// survives legacy/day caches, unlike optional display-only metadata. Keep
+    /// these observations as dots without interrupting measured route assembly.
+    public static func isIsolatedRecordingEvent(_ snapshot: FootprintSnapshot) -> Bool {
+        guard snapshot.source == FootprintSource.gps.rawValue,
+              let session = snapshot.sessionID, session.hasPrefix("event:") else { return false }
+        let isolated = session + ":isolated"
+        if snapshot.trajectoryID == session, snapshot.segmentID == isolated { return true }
+        // TrajectoryBuilder namespaces IDs; conflict resolution may add a
+        // visible-piece suffix. Recognize the same durable event after both.
+        let trajectory = TrajectorySource.coreLocation.rawValue + ":" + session
+        let segment = trajectory + ":" + isolated
+        guard snapshot.trajectoryID == trajectory, let actual = snapshot.segmentID else { return false }
+        if actual == segment { return true }
+        let prefix = segment + ":visible:"
+        return actual.hasPrefix(prefix) && Int(actual.dropFirst(prefix.count)).map { $0 >= 0 } == true
+    }
+
     public static func isAutoTrajectory(_ snapshot: FootprintSnapshot,
                                         workoutSourceVisible: Bool = true) -> Bool {
         let isAutoSource = snapshot.source == FootprintSource.gps.rawValue
             || (snapshot.source == FootprintSource.csv.rawValue
                 && snapshot.trajectoryID != nil)
-        guard isAutoSource else { return false }
+        guard isAutoSource, !isIsolatedRecordingEvent(snapshot) else { return false }
         if !snapshot.isSuppressedDuplicate { return true }
         return !workoutSourceVisible
             && snapshot.suppressedBySource == TrajectorySource.healthWorkout.rawValue

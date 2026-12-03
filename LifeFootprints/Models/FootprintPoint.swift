@@ -5,6 +5,12 @@ import SwiftData
 /// 旧数据库可能仍含 source=photo 的兼容记录，但新照片只写入 PhotoRecord。
 @Model
 final class FootprintPoint {
+    @Relationship(deleteRule: .cascade)
+    var recordingReceipt: RecordingCommitReceipt? = nil
+    var recordingQualityRaw: String?
+    var recordingConfidence: Double?
+    var systemSpeed: Double?
+    var locationSourceRaw: String?
     var latitude: Double
     var longitude: Double
     var timestamp: Date
@@ -24,6 +30,13 @@ final class FootprintPoint {
     var coordinateTransformVersion: Int?
 
     init(draft: FootprintDraft) {
+        if let key = draft.recordingReceiptKey {
+            self.recordingReceipt = RecordingCommitReceipt(key: key)
+        }
+        self.recordingQualityRaw = draft.recordingQualityRaw
+        self.recordingConfidence = draft.recordingConfidence
+        self.systemSpeed = draft.systemSpeed
+        self.locationSourceRaw = draft.locationSourceRaw
         self.latitude = draft.latitude
         self.longitude = draft.longitude
         self.timestamp = draft.timestamp

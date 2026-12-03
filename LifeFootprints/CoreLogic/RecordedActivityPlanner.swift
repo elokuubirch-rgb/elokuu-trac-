@@ -85,7 +85,8 @@ public enum RecordedActivityPlanner {
         let segments = trajectories.filter { $0.source == .coreLocation }
             .flatMap { trajectory in
                 trajectory.segments.compactMap { segment -> (TrajectorySegment, String?)? in
-                    guard !segment.points.isEmpty else { return nil }
+                    guard !segment.points.isEmpty,
+                          !segment.sessionID.hasPrefix("event:") else { return nil }
                     if let since, segment.endTime < since { return nil }
                     return (segment, trajectory.activityType)
                 }
@@ -118,7 +119,7 @@ public enum RecordedActivityPlanner {
                 let distance = GeoMath.distanceMeters(
                     from: (lastPoint.latitude, lastPoint.longitude),
                     to: (firstPoint.latitude, firstPoint.longitude))
-                let type = previous.1 ?? entry.1 ?? inferredActivityType(in: current)
+                let type = boundaryActivityType(current: current, incoming: entry)
                 let changedMode = activityModesConflict(previous.1, entry.1)
                 let continues = !changedMode && sameActivity(
                     gap: gap, distance: distance, activityType: type,
@@ -225,14 +226,79 @@ public enum RecordedActivityPlanner {
         return 16
     }
 
+    /// A low-speed approach or traffic light does not establish a walking trip.
+    /// Explicit modes remain authoritative; inferred modes need local evidence on
+    /// both sides of an interruption so acceleration into a bend is not a boundary.
+    private static func boundaryActivityType(
+        current: [(TrajectorySegment, String?)],
+        incoming: (TrajectorySegment, String?)
+    ) -> String? {
+        if let explicit = current.last?.1, activityMode(explicit) != nil {
+            return explicit
+        }
+        if let explicit = incoming.1, activityMode(explicit) != nil {
+            return explicit
+        }
+        let before = inferredActivityType(in: current)
+        guard let first = incoming.0.points.first else { return before }
+        let nearbyIncoming = Array(incoming.0.points.prefix(20).prefix {
+            $0.timestamp.timeIntervalSince(first.timestamp) <= 60
+        })
+        let after = inferredActivityType(in: nearbyIncoming)
+        switch (before, after) {
+        case (nil, _): return after
+        case (_, nil): return before
+        case let (before?, after?):
+            return maximumPlausibleSpeed(for: after) > maximumPlausibleSpeed(for: before)
+                ? after : before
+        }
+    }
+
     private static func inferredActivityType(
         in segments: [(TrajectorySegment, String?)]
     ) -> String? {
-        let speeds = segments.suffix(3).flatMap { $0.0.points.suffix(20) }
-            .compactMap(\.speed).filter { $0.isFinite && $0 > 0.4 && $0 < 45 }
-            .sorted()
+        activityType(from: segments.suffix(3).flatMap {
+            observedSpeeds(in: Array($0.0.points.suffix(20)))
+        })
+    }
+
+    private static func inferredActivityType(in points: [TrajectoryPoint]) -> String? {
+        activityType(from: observedSpeeds(in: points))
+    }
+
+    private static func observedSpeeds(in points: [TrajectoryPoint]) -> [Double] {
+        var speeds: [Double] = []
+        for (index, point) in points.enumerated() {
+            guard let accuracy = point.horizontalAccuracy,
+                  accuracy.isFinite, accuracy >= 0,
+                  accuracy <= TrackConnectionPolicy.maximumConnectionAccuracy else { continue }
+            if let speed = point.speed, speed.isFinite, speed >= 0 {
+                if speed > 0.4, speed < 45 { speeds.append(speed) }
+                continue
+            }
+            // Older points may lack a stored speed. Derive evidence only within
+            // an observed continuous local run, never from
+            // the unobserved boundary whose plausibility we are deciding.
+            guard index > 0 else { continue }
+            let previous = points[index - 1]
+            let elapsed = point.timestamp.timeIntervalSince(previous.timestamp)
+            let distance = GeoMath.distanceMeters(
+                from: (previous.latitude, previous.longitude),
+                to: (point.latitude, point.longitude))
+            guard let previousAccuracy = previous.horizontalAccuracy,
+                  previousAccuracy.isFinite, previousAccuracy >= 0,
+                  TrackConnectionPolicy.decision(
+                    source: .coreLocation, elapsed: elapsed, distance: distance,
+                    accuracy: max(previousAccuracy, accuracy)).isConnected else { continue }
+            let derivedSpeed = distance / elapsed
+            if derivedSpeed > 0.4, derivedSpeed < 45 { speeds.append(derivedSpeed) }
+        }
+        return speeds
+    }
+
+    private static func activityType(from speeds: [Double]) -> String? {
         guard speeds.count >= 3 else { return nil }
-        let median = speeds[speeds.count / 2]
+        let median = speeds.sorted()[speeds.count / 2]
         if median >= 8 { return "vehicle" }
         if median >= 3 { return "cycling" }
         return "walking"

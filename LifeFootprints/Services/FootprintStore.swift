@@ -24,7 +24,7 @@ enum FootprintImportPersistencePolicy {
 @MainActor
 enum FootprintStore {
 
-    /// 自动轨迹 writer 的原子批次入口。一个批次要么全部保存，要么全部留在内存重试。
+    /// 自动轨迹 writer 的原子批次入口。receipt 与新点同次提交；生产批次失败由持久化 outbox 保留。
     nonisolated static func persistTrackBatch(_ drafts: [FootprintDraft],
                                               container: ModelContainer) async -> Bool {
         guard !drafts.isEmpty,
@@ -33,9 +33,14 @@ enum FootprintStore {
         return await withCheckedContinuation { continuation in
             Task.detached(priority: .utility) {
                 do {
-                    try persist(drafts, in: container)
-                    DataRevisionStore.commit([.trajectory, .place, .stats],
-                                             reason: "FootprintStore.trackBatch", invalidatesDisplay: false)
+                    let inserted = try persistRecordedTrack(drafts, in: container)
+                    if inserted > 0 { DataRevisionStore.commit([.trajectory, .place, .stats],
+                                             reason: "FootprintStore.trackBatch", invalidatesDisplay: false,
+                                             changedGPSSessions: drafts.allSatisfy({ $0.source == "gps" && $0.sessionID != nil })
+                                                ? Set(drafts.compactMap(\.sessionID)) : nil,
+                                             journalBackedGPSAppend: drafts.allSatisfy {
+                                                $0.source == "gps" && $0.sessionID != nil && $0.recordingReceiptKey != nil
+                                             }) }
                     continuation.resume(returning: true)
                 } catch {
                     appLog.error("[TrackBatch] 原子保存失败: \(error.localizedDescription)")
@@ -43,6 +48,31 @@ enum FootprintStore {
                 }
             }
         }
+    }
+
+    nonisolated private static func persistRecordedTrack(
+        _ drafts: [FootprintDraft], in container: ModelContainer
+    ) throws -> Int {
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        let keys = drafts.compactMap(\.recordingReceiptKey)
+        var committed = Set<String>()
+        if !keys.isEmpty {
+            let descriptor = FetchDescriptor<RecordingCommitReceipt>(predicate: #Predicate {
+                keys.contains($0.key)
+            })
+            committed = Set(try context.fetch(descriptor).map(\.key))
+        }
+        var inserted = 0
+        for draft in drafts {
+            if let key = draft.recordingReceiptKey {
+                guard committed.insert(key).inserted else { continue }
+            }
+            context.insert(FootprintPoint(draft: draft))
+            inserted += 1
+        }
+        if inserted > 0 { try context.save() }
+        return inserted
     }
 
     /// 单个后台关键点专用入库：只查询同一天的数据，避免每次系统唤醒扫描十几万条记录。
@@ -77,7 +107,8 @@ enum FootprintStore {
                     return
                 }
                 DataRevisionStore.commit([.trajectory, .place, .stats],
-                                         reason: "FootprintStore.backgroundDraft", invalidatesDisplay: false)
+                                         reason: "FootprintStore.backgroundDraft", invalidatesDisplay: false,
+                                         changedGPSSessions: draft.source == "gps" ? draft.sessionID.map { Set([$0]) } : nil)
                 continuation.resume(returning: true)
             }
         }
@@ -241,7 +272,7 @@ enum FootprintStore {
         try context.save()
     }
 
-    /// 统计：总里程只累计时间间隔 < 12 小时的相邻点（避免跨城直线距离虚高）。
+    /// 统计里程与地图使用同一来源、会话、分段及合法边规则。
     /// 纯整数运算（无 Calendar 调用）——万级数据主线程单次也能毫秒级完成。
     static func stats(of points: [FootprintPoint]) -> FootprintStats {
         let sorted = points.sorted { $0.timestamp < $1.timestamp }
@@ -251,17 +282,36 @@ enum FootprintStore {
         var perYearDict: [Int: Int] = [:]
         // 近似月份长度做整数年分组（统计图表用，边界误差可忽略）
         let avgMonthSec = 2_629_800.0
-        var prev: (lat: Double, lon: Double, time: Double)?
+        let samples = sorted.enumerated().compactMap { index, point -> TrajectorySample? in
+            let source: TrajectorySource
+            switch point.sourceRaw {
+            case "gps": source = .coreLocation
+            case "csv": source = .imported
+            case "health": source = .healthWorkout
+            default: return nil
+            }
+            return TrajectorySample(id: String(index), source: source,
+                sourceIdentifier: point.trajectoryID, sessionID: point.sessionID,
+                segmentID: point.segmentID, latitude: point.latitude, longitude: point.longitude,
+                timestamp: point.timestamp, horizontalAccuracy: point.horizontalAccuracy,
+                speed: point.speed)
+        }
+        let imported = samples.filter { $0.source == .imported }
+        let sessions = ImportedTrajectoryClassifier.sessions(for: imported)
+        let classified = imported.compactMap { sample -> TrajectorySample? in
+            guard let session = sessions[sample.id] else { return nil }
+            return TrajectorySample(id: sample.id, source: .imported, sessionID: session,
+                latitude: sample.latitude, longitude: sample.longitude, timestamp: sample.timestamp,
+                horizontalAccuracy: sample.horizontalAccuracy)
+        }
+        result.distanceKM = TrajectorySummary(trajectories: TrajectoryBuilder.build(
+            samples: samples.filter { $0.source != .imported } + classified)).distanceMeters / 1_000
         for p in sorted {
             let t = p.timestamp.timeIntervalSince1970
-            days.insert(Int(t / 86_400))
+            guard t.isFinite else { continue }
+            days.insert(Int(floor(t / 86_400)))
             perYearDict[Int(t / avgMonthSec / 12) + 1970, default: 0] += 1
-            if let pv = prev, t - pv.time < 43_200 {
-                result.distanceKM += GeoMath.distanceMeters(
-                    from: (pv.lat, pv.lon),
-                    to: (p.latitude, p.longitude)) / 1000
-            }
-            prev = (lat: p.latitude, lon: p.longitude, time: t)
+
         }
         result.activeDays = days.count
         result.firstDate = sorted.first?.timestamp

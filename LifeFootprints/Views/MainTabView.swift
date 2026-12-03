@@ -68,6 +68,11 @@ final class AppNavigationCoordinator {
     var locationReviewSession: ExploreSession?
     var suspendedReviewContext: SuspendedReviewContext?
     var mapCameraSnapshot: MapCameraSnapshot?
+    /// Retained across background view release; a new app process starts with Today.
+    var mapTimeScope: MapTimeScope = .today
+    /// The lightweight frame survives releasing MapScreen/MapKit in background.
+    /// Fresh paired observations can replace the warm-start evidence at any time.
+    var nativeMapSystem: CoordinateReferenceSystem = NativeMapPresentationEvidence.restoredSystem() ?? .wgs84
 
     init(selectedTab: AppTab = .map) { self.selectedTab = selectedTab }
 
@@ -147,7 +152,9 @@ struct MainTabView: View {
         ZStack(alignment: .bottom) {
             // P0 性能：三个主页面全部常驻（KEEP ALIVE）。切换 Tab 只改变绘制层级与
             // 命中测试，绝不销毁页面 —— 地图实例、回顾会话、统计缓存跨 Tab 存活。
-            ZStack {
+            Group {
+              if scenePhase != .background {
+               ZStack {
                 MapScreen(chromeHidden: $chromeHidden, navigation: navigation)
                     .frame(width: viewport.size.width, height: viewport.size.height)
                     .zIndex(navigation.selectedTab == .map ? 1 : 0)
@@ -156,7 +163,7 @@ struct MainTabView: View {
                 ReviewTabView(
                     session: $navigation.globalReviewSession,
                     groups: $navigation.reviewOverviewGroups,
-                    isActive: navigation.selectedTab == .review,
+                    isActive: navigation.selectedTab == .review && scenePhase == .active,
                     onShowLocation: { photo, session in
                         navigation.showOnMap(photo: photo, session: session)
                     },
@@ -169,11 +176,15 @@ struct MainTabView: View {
                 .zIndex(navigation.selectedTab == .review ? 1 : 0)
                 .allowsHitTesting(navigation.selectedTab == .review)
                 .accessibilityHidden(navigation.selectedTab != .review)
-                StatsScreen(isActive: navigation.selectedTab == .statistics)
+                StatsScreen(isActive: navigation.selectedTab == .statistics && scenePhase == .active)
                     .frame(width: viewport.size.width, height: viewport.size.height)
                     .zIndex(navigation.selectedTab == .statistics ? 1 : 0)
                     .allowsHitTesting(navigation.selectedTab == .statistics)
                     .accessibilityHidden(navigation.selectedTab != .statistics)
+            }
+              } else {
+                Color.clear
+              }
             }
             .tint(AppTheme(rawValue: themeRaw)?.color ?? .red)
             .preferredColorScheme(.dark)
@@ -394,6 +405,9 @@ struct MainTabView: View {
                 appLog.info("[Chrome] tab 双击 → 纯净模式=\(chromeHidden)")
             }
         )
+        // Apply the existing compact chrome limit before MainLiquidTabBar's
+        // ScaledMetric values read their environment; content remains unbounded.
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
 
     // MARK: - 测试钩子

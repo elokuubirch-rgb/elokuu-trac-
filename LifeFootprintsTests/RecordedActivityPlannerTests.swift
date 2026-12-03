@@ -118,6 +118,131 @@ final class RecordedActivityPlannerTests: XCTestCase {
         XCTAssertEqual(plan.boundaryDecisions.first?.reason, .activityChanged)
     }
 
+    func testLargeRadiusVehicleTurnAfterSlowApproachRemainsOneActivity() {
+        let before = (-2...0).map {
+            turnSample("slow-\($0)", seconds: Double($0) * 10,
+                       x: 600, y: Double($0) * 15, segment: "slow", speed: 1.5)
+        }
+        let turn = (0..<6).map { index in
+            let seconds = 45.0 + Double(index) * 5
+            let angle = seconds * 12 / 600
+            return turnSample("curve-\(index)", seconds: seconds,
+                              x: 600 * cos(angle), y: 600 * sin(angle),
+                              segment: "curve", speed: 12)
+        }
+        let plan = RecordedActivityPlanner.plan(
+            trajectories: TrajectoryBuilder.build(samples: before + turn))
+
+        XCTAssertEqual(plan.activities.count, 1)
+        XCTAssertEqual(plan.activities.first?.segmentIDs.count, 2)
+        XCTAssertEqual(plan.boundaryDecisions.first?.reason, .shortRoadGap)
+        XCTAssertEqual(plan.roadBridges.count, 1)
+        XCTAssertEqual(plan.roadBridges.first?.activityType, "vehicle")
+    }
+
+    func testUnclassifiedFastBusWithConsistentLocalGeometryRemainsOneActivity() {
+        let before = turnSample("start", seconds: 0, x: 0, y: 0,
+                                segment: "first", speed: nil)
+        let moving = (0..<5).map { index in
+            turnSample("moving-\(index)", seconds: 40 + Double(index) * 5,
+                       x: 1_200 + Double(index) * 150, y: 0,
+                       segment: "moving", speed: nil)
+        }
+        let plan = RecordedActivityPlanner.plan(
+            trajectories: TrajectoryBuilder.build(samples: [before] + moving))
+
+        XCTAssertEqual(plan.activities.count, 1)
+        XCTAssertEqual(plan.activities.first?.segmentIDs.count, 2)
+        // A grouping decision cannot invent 1.2 km of missing road geometry.
+        XCTAssertTrue(plan.roadBridges.isEmpty)
+        XCTAssertEqual(plan.boundaryDecisions.first?.reason, .uncertainPath)
+    }
+
+    func testOneHighSpeedFixCannotReclassifyWalkingAndMergeJump() {
+        let before = (-2...0).map {
+            turnSample("walk-\($0)", seconds: Double($0) * 10,
+                       x: Double($0) * 15, y: 0, segment: "walk", speed: 1.5)
+        }
+        let jump = turnSample("jump", seconds: 40, x: 900, y: 0,
+                              segment: "jump", speed: 30)
+        let plan = RecordedActivityPlanner.plan(
+            trajectories: TrajectoryBuilder.build(samples: before + [jump]))
+
+        XCTAssertEqual(plan.activities.count, 2)
+        XCTAssertTrue(plan.roadBridges.isEmpty)
+        XCTAssertEqual(plan.boundaryDecisions.first?.reason, .implausibleMovement)
+    }
+
+    func testOneIncorrectSpeedAmongWalkingFixesDoesNotPromoteVehicleMode() {
+        let before = (-2...0).map {
+            turnSample("walk-\($0)", seconds: Double($0) * 10,
+                       x: Double($0) * 15, y: 0, segment: "walk", speed: 1.5)
+        }
+        let after = (0..<3).map { index in
+            turnSample("after-\(index)", seconds: 40 + Double(index) * 5,
+                       x: 900 + Double(index) * 7.5, y: 0, segment: "after",
+                       speed: index == 0 ? 15 : 1.5)
+        }
+        let plan = RecordedActivityPlanner.plan(
+            trajectories: TrajectoryBuilder.build(samples: before + after))
+
+        XCTAssertEqual(plan.activities.count, 2)
+        XCTAssertTrue(plan.roadBridges.isEmpty)
+        XCTAssertEqual(plan.boundaryDecisions.first?.reason, .implausibleMovement)
+    }
+
+    func testVehicleEvidenceDoesNotMergeLongPauseOrExtremeJump() {
+        let before = (-2...0).map {
+            turnSample("before-\($0)", seconds: Double($0) * 10,
+                       x: Double($0) * 120, y: 0, segment: "before", speed: 12)
+        }
+        for (gap, distance, expectedReason) in [
+            (601.0, 1_000.0, ActivityBoundaryReason.longPause),
+            (40.0, 3_000.0, ActivityBoundaryReason.implausibleMovement),
+        ] {
+            let after = (0..<4).map { index in
+                turnSample("after-\(index)", seconds: gap + Double(index) * 5,
+                           x: distance + Double(index) * 60, y: 0,
+                           segment: "after", speed: 12)
+            }
+            let plan = RecordedActivityPlanner.plan(
+                trajectories: TrajectoryBuilder.build(samples: before + after))
+            XCTAssertEqual(plan.activities.count, 2)
+            XCTAssertTrue(plan.roadBridges.isEmpty)
+            XCTAssertEqual(plan.boundaryDecisions.first?.reason, expectedReason)
+        }
+    }
+
+    func testExplicitWalkingIsNotOverriddenByIncomingVehicleSpeeds() {
+        let before = (-2...0).map {
+            turnSample("walk-\($0)", seconds: Double($0) * 10,
+                       x: Double($0) * 15, y: 0, segment: "walk", speed: 1.5,
+                       activity: "walking")
+        }
+        let moving = (0..<4).map { index in
+            turnSample("fast-\(index)", seconds: 40 + Double(index) * 5,
+                       x: 900 + Double(index) * 150, y: 0,
+                       segment: "moving", speed: 30)
+        }
+        let plan = RecordedActivityPlanner.plan(
+            trajectories: TrajectoryBuilder.build(samples: before + moving))
+
+        XCTAssertEqual(plan.activities.count, 2)
+        XCTAssertTrue(plan.roadBridges.isEmpty)
+    }
+
+    private func turnSample(_ id: String, seconds: Double, x: Double, y: Double,
+                            segment: String, speed: Double?,
+                            activity: String? = nil) -> TrajectorySample {
+        TrajectorySample(
+            id: id, source: .coreLocation, sessionID: "synthetic-turn",
+            segmentID: segment, activityType: activity,
+            latitude: 22.68 + y / 111_195,
+            longitude: 113.99 + x / (111_195 * cos(22.68 * .pi / 180)),
+            timestamp: Date(timeIntervalSince1970: 1_795_000_000 + seconds),
+            horizontalAccuracy: 5, speed: speed)
+    }
+
     private func sample(_ id: String, seconds: TimeInterval, longitude: Double,
                         session: String, segment: String,
                         activity: String? = nil) -> TrajectorySample {

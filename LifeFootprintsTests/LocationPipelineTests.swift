@@ -66,7 +66,7 @@ final class LocationPipelineTests: XCTestCase {
                                      futureTolerance: 5), .reject(.outOfOrder))
     }
 
-    func testRealtimeSpikeRemainsCandidateUntilPostFilterHasContext() {
+    func testFastJumpIsRetainedWithExplicitGapUntilThereIsConnectionEvidence() {
         var filter = TrackPointFilter()
         let motion = MotionObservation(state: .moving, centerLatitude: 31,
                                        centerLongitude: 121, dynamicRadius: 12)
@@ -74,11 +74,13 @@ final class LocationPipelineTests: XCTestCase {
             sample(), motion: motion, configuration: .init()) else {
             return XCTFail("首点应成为 Candidate")
         }
-        guard case .candidate = filter.evaluate(
+        guard case .newSegmentCandidate(let point, let reason) = filter.evaluate(
             sample(seconds: 10, northMeters: 900, eastMeters: 500),
             motion: motion, configuration: .init()) else {
-            return XCTFail("非极端 spike 应留给窗口纠错，不能实时武断删除")
+            return XCTFail("高速孤立跳点应保留，但不能直接连接")
         }
+        XCTAssertEqual(reason, .insufficientConnectionEvidence)
+        XCTAssertEqual(point.timestamp, base.addingTimeInterval(10))
     }
 
     func testSparseLocationsRemainCandidatesButStartNewSegments() {
@@ -306,7 +308,64 @@ final class LocationPipelineTests: XCTestCase {
                                      now: base.addingTimeInterval(121),
                                      appIsActive: false)
         XCTAssertEqual(expired.state, .stationary)
-        XCTAssertFalse(expired.wantsStandardUpdates)
+        XCTAssertTrue(expired.wantsStandardUpdates)
+        XCTAssertEqual(expired.desiredAccuracy, kCLLocationAccuracyNearestTenMeters)
+        XCTAssertEqual(expired.distanceFilter, 3)
+    }
+
+    func testOneToFourTailPointsFinalizeAtReceiptDeadlineWithoutFutureSamples() {
+        for count in 1...4 {
+            var pipeline = CoreLocationPipeline()
+            for index in 0..<count {
+                let raw = sample(seconds: Double(index * 10), eastMeters: Double(index * 30))
+                _ = pipeline.process(raw, now: raw.timestamp, wantsDisplay: false, wantsTrack: true,
+                                     receivedAtUptime: 100 + Double(index * 2))
+            }
+            XCTAssertEqual(pipeline.pendingTrackPointCount, count)
+            XCTAssertEqual(pipeline.pendingTrackDeadline(), 120)
+            XCTAssertTrue(pipeline.expirePendingTrack(at: 119.99).isEmpty)
+            let tail = pipeline.expirePendingTrack(at: 120)
+            XCTAssertEqual(tail.count, count)
+            XCTAssertEqual(tail.map(\.timestamp), (0..<count).map { base.addingTimeInterval(Double($0 * 10)) })
+            XCTAssertEqual(Set(tail.map(\.candidateID)).count, count)
+            XCTAssertEqual(pipeline.pendingTrackPointCount, 0)
+            XCTAssertEqual(pipeline.metrics.finalizedCount, count)
+            XCTAssertNil(pipeline.pendingTrackDeadline())
+            XCTAssertTrue(pipeline.expirePendingTrack(at: 500).isEmpty)
+        }
+    }
+
+    func testNextCallbackSettlesTailWhenDeadlineTimerCouldNotRun() {
+        var pipeline = CoreLocationPipeline()
+        let first = sample()
+        _ = pipeline.process(first, now: base, wantsDisplay: false, wantsTrack: true,
+                             receivedAtUptime: 100)
+        let next = sample(seconds: 40, eastMeters: 120)
+        let output = pipeline.process(next, now: next.timestamp, wantsDisplay: false, wantsTrack: true,
+                                      receivedAtUptime: 140)
+        XCTAssertEqual(output.finalizedTrackPoints.map(\.timestamp), [first.timestamp])
+        XCTAssertEqual(pipeline.pendingTrackPointCount, 1)
+        XCTAssertEqual(pipeline.pendingTrackDeadline(), 160)
+        XCTAssertEqual(pipeline.flushTrack().map(\.timestamp), [next.timestamp])
+        XCTAssertEqual(pipeline.metrics.finalizedCount, 2)
+    }
+
+    func testNormalWindowFinalizationPreservesRemainingPointsOriginalReceiptDeadline() {
+        var pipeline = CoreLocationPipeline()
+        var config = LocationFilterConfiguration()
+        config.postFilter.triSpikeEnabled = false
+        config.postFilter.quadSpikeEnabled = false
+        config.postFilter.isolatedPointEnabled = false
+        config.postFilter.redundantPointEnabled = false
+        for index in 0..<5 {
+            let raw = sample(seconds: Double(index * 10), eastMeters: Double(index * 30))
+            _ = pipeline.process(raw, now: raw.timestamp, wantsDisplay: false, wantsTrack: true,
+                                 configuration: config, receivedAtUptime: 100 + Double(index * 4))
+        }
+        XCTAssertEqual(pipeline.metrics.finalizedCount, 1)
+        XCTAssertEqual(pipeline.pendingTrackDeadline(configuration: config), 124)
+        XCTAssertEqual(pipeline.expirePendingTrack(at: 124, configuration: config).count, 4)
+        XCTAssertEqual(pipeline.metrics.finalizedCount, 5)
     }
 
     func testRecorderOnlyConvertsFinalizedPointsAndPreservesBoundaries() {

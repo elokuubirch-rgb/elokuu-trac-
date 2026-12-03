@@ -32,17 +32,39 @@ public enum ReviewCompletionLogic {
 
 /// V2 地图统一时间范围。地图的足迹、运动与照片必须消费同一个选择结果。
 public enum MapTimeScope: Hashable, Sendable {
+    case today
     case all
     case year(Int)
+    case day(Date)
 
     public static func choices(currentYear: Int) -> [MapTimeScope] {
-        [.all, .year(currentYear), .year(currentYear - 1)]
+        [.today, .all, .year(currentYear), .year(currentYear - 1)]
     }
 
-    public func contains(_ date: Date, calendar: Calendar = .autoupdatingCurrent) -> Bool {
+    /// Freeze a relative selection once per display generation so every layer uses
+    /// the same local day, even when background work finishes after midnight.
+    public func resolved(now: Date = Date(), calendar: Calendar = .autoupdatingCurrent) -> Self {
+        if case .today = self { return .day(calendar.startOfDay(for: now)) }
+        return self
+    }
+
+    public func dateInterval(now: Date = Date(), calendar: Calendar = .autoupdatingCurrent) -> DateInterval? {
         switch self {
+        case .all: return nil
+        case .today: return calendar.dateInterval(of: .day, for: now)
+        case .day(let date): return calendar.dateInterval(of: .day, for: date)
+        case .year(let year):
+            guard let start = calendar.date(from: DateComponents(year: year, month: 1, day: 1)) else { return nil }
+            return calendar.dateInterval(of: .year, for: start)
+        }
+    }
+
+    public func contains(_ date: Date, calendar: Calendar = .autoupdatingCurrent, now: Date = Date()) -> Bool {
+        switch self {
+        case .today: return calendar.isDate(date, inSameDayAs: now)
         case .all: return true
         case .year(let year): return calendar.component(.year, from: date) == year
+        case .day(let selected): return calendar.isDate(date, inSameDayAs: selected)
         }
     }
 }

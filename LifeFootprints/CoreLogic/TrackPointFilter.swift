@@ -8,15 +8,18 @@ public enum TrackRejectReason: String, CaseIterable, Sendable {
     case accelerationDiscontinuity
 }
 
-public enum TrackSegmentBreakReason: String, CaseIterable, Sendable {
+public enum TrackSegmentBreakReason: String, CaseIterable, Codable, Sendable {
     case timeGap, distanceGap, unreliableGap, sessionBoundary, sourceBoundary, locationRestart
     case insufficientConnectionEvidence
 }
 
 /// Realtime filter 认为“值得继续观察”的点。它只存在短窗口内，不能直接入库。
-public struct TrackCandidate: Equatable, Sendable {
+public struct TrackCandidate: Equatable, Codable, Sendable {
     public let id: UUID
-    public let coordinate: CLLocationCoordinate2D
+    private let coordinateValue: CoordinateValue
+    public var coordinate: CLLocationCoordinate2D {
+        .init(latitude: coordinateValue.latitude, longitude: coordinateValue.longitude)
+    }
     public let timestamp: Date
     public let horizontalAccuracy: Double
     public let altitude: Double
@@ -35,7 +38,7 @@ public struct TrackCandidate: Equatable, Sendable {
                 source: LocationSampleSource, motionState: MotionState,
                 realtimeConfidence: Double) {
         self.id = id
-        self.coordinate = coordinate
+        self.coordinateValue = CoordinateValue(latitude: coordinate.latitude, longitude: coordinate.longitude)
         self.timestamp = timestamp
         self.horizontalAccuracy = horizontalAccuracy
         self.altitude = altitude
@@ -73,16 +76,29 @@ public enum RealtimeTrackDecision: Equatable, Sendable {
 
 /// 实时层只回答“这个点是否值得继续观察”。
 /// 高速本身永远不是拒绝理由；非极端 spike 留给 TrackWindowCorrector。
-public struct TrackPointFilter: Sendable {
+public struct TrackPointFilter: Codable, Sendable {
     private var lastCandidate: TrackCandidate?
+    private var departureCandidates: [TrackCandidate]? = []
+    private var lastObservation: RawLocationSample?
     public init() {}
 
-    public mutating func reset() { lastCandidate = nil }
+    public mutating func reset() { lastCandidate = nil; departureCandidates = []; lastObservation = nil }
+
+    public mutating func takeDepartureCandidates() -> [TrackCandidate] {
+        defer { departureCandidates = [] }
+        return departureCandidates ?? []
+    }
 
     public mutating func evaluate(_ sample: RawLocationSample, motion: MotionObservation,
                                   configuration: LocationFilterConfiguration)
         -> RealtimeTrackDecision {
-        guard let previous = lastCandidate else {
+        let observation = lastObservation
+        defer { lastObservation = sample }
+        let observationElapsed = observation.map { sample.timestamp.timeIntervalSince($0.timestamp) } ?? 0
+        let stepSpeed = observationElapsed > 0 ? observation.map {
+            GeoMath.distanceMeters(from: ($0.latitude, $0.longitude), to: (sample.latitude, sample.longitude)) / observationElapsed
+        } : nil
+        guard let previous = (motion.state == .moving ? departureCandidates?.last ?? lastCandidate : lastCandidate) else {
             let candidate = makeCandidate(sample, previous: nil, motion: motion)
             lastCandidate = candidate
             return .candidate(candidate)
@@ -131,6 +147,17 @@ public struct TrackPointFilter: Sendable {
            centerDistance <= min(configuration.stationaryMaximumRadius,
                                  max(configuration.stationaryMinimumRadius,
                                      motion.dynamicRadius)) {
+            let walking = WalkingDepartureEvidence.supports(sample, after: observation)
+            let departureDistance = walking ? max(3, sample.horizontalAccuracy * 0.7)
+                : max(8, sample.horizontalAccuracy * 1.5)
+            if configuration.algorithmVersion == 2, centerDistance >= departureDistance,
+               let stepSpeed, stepSpeed >= 0.5, stepSpeed <= 15 {
+                var departures = (departureCandidates ?? []).filter {
+                    sample.timestamp.timeIntervalSince($0.timestamp) <= 30
+                }
+                if departures.last?.id != candidate.id { departures.append(candidate) }
+                departureCandidates = Array(departures.suffix(6))
+            } else { departureCandidates = [] }
             return .reject(.stationaryJitter)
         }
         if distance < configuration.minimumTrackDistance,
@@ -155,6 +182,22 @@ public struct TrackPointFilter: Sendable {
             return .reject(.accelerationDiscontinuity)
         }
 
+        if configuration.algorithmVersion == 2 {
+            if max(sample.horizontalAccuracy, previous.horizontalAccuracy) > TrackConnectionPolicy.maximumConnectionAccuracy {
+                lastCandidate = candidate
+                return .newSegmentCandidate(candidate, .unreliableGap)
+            }
+            // A single accurate-looking jump is retained as an isolated point.
+            // Continued coherent high-speed steps can connect, without a global speed cap.
+            let measuredSupport = sample.systemSpeed.isFinite && sample.systemSpeed >= 0
+                && abs(sample.systemSpeed - derivedSpeed) <= max(10, derivedSpeed * 0.4)
+            let consecutiveSupport = previous.derivedSpeed > 0
+                && abs(previous.derivedSpeed - derivedSpeed) <= max(10, derivedSpeed * 0.4)
+            if distance >= 500, derivedSpeed >= 70, !measuredSupport, !consecutiveSupport {
+                lastCandidate = candidate
+                return .newSegmentCandidate(candidate, .insufficientConnectionEvidence)
+            }
+        }
         if !TrackConnectionPolicy.permitsConnection(
             source: sample.source, elapsed: elapsed, distance: distance) {
             lastCandidate = candidate
@@ -181,7 +224,7 @@ public struct TrackPointFilter: Sendable {
         let accelerationMagnitude = acceleration.map(abs) ?? 0
         let continuityPenalty = min(0.35, accelerationMagnitude / 100)
         return TrackCandidate(
-            coordinate: sample.coordinate, timestamp: sample.timestamp,
+            id: sample.sampleID ?? UUID(), coordinate: sample.coordinate, timestamp: sample.timestamp,
             horizontalAccuracy: sample.horizontalAccuracy, altitude: sample.altitude,
             systemSpeed: sample.systemSpeed, derivedSpeed: derivedSpeed,
             acceleration: acceleration, course: sample.course,

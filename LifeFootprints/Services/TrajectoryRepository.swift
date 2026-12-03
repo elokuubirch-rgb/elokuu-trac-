@@ -87,8 +87,8 @@ struct TrajectoryRepository {
         #endif
 
         #if DEBUG
-        let footprintRows = try PerformanceDiagnostics.measure("SwiftData.trajectoryFootprint.fetch") {
-            try context.fetch(FetchDescriptor<FootprintPoint>(
+        let footprintSamples = try PerformanceDiagnostics.measure("SwiftData.trajectoryFootprint.fetch") {
+            try loadFootprintSamples(FetchDescriptor<FootprintPoint>(
                 predicate: #Predicate { $0.sourceRaw == "gps" || $0.sourceRaw == "csv" },
                 sortBy: [SortDescriptor(\.timestamp)]))
         }
@@ -96,7 +96,7 @@ struct TrajectoryRepository {
             try context.fetch(FetchDescriptor<WorkoutRecord>())
         }
         #else
-        let footprintRows = try context.fetch(FetchDescriptor<FootprintPoint>(
+        let footprintSamples = try loadFootprintSamples(FetchDescriptor<FootprintPoint>(
             predicate: #Predicate { $0.sourceRaw == "gps" || $0.sourceRaw == "csv" },
             sortBy: [SortDescriptor(\.timestamp)]))
         let workouts = try context.fetch(FetchDescriptor<WorkoutRecord>())
@@ -105,18 +105,6 @@ struct TrajectoryRepository {
             ($0.healthKitUUID, $0.workoutType)
         })
 
-        let footprintSamples = footprintRows.map { row in
-            TrajectorySample(
-                id: TrajectorySampleIdentity.footprint(
-                    source: row.sourceRaw, latitude: row.latitude,
-                    longitude: row.longitude, timestamp: row.timestamp),
-                source: row.sourceRaw == FootprintSource.gps.rawValue ? .coreLocation : .imported,
-                sourceIdentifier: row.sourceRaw,
-                sessionID: row.sessionID, segmentID: row.segmentID,
-                latitude: row.latitude, longitude: row.longitude, timestamp: row.timestamp,
-                altitude: row.altitude, horizontalAccuracy: row.horizontalAccuracy,
-                speed: row.speed, course: row.course)
-        }
         let autoSamples = footprintSamples.filter { $0.source == .coreLocation }
         let importedRaw = footprintSamples.filter { $0.source == .imported }
         let importedSessions = ImportedTrajectoryClassifier.sessions(for: importedRaw)
@@ -148,11 +136,12 @@ struct TrajectoryRepository {
     }
 
     /// Reuses unchanged HealthKit trajectories from the previous content-addressed
-    /// generation. Footprint-backed trajectories are small enough to rebuild exactly.
-    /// A point-count reconciliation is the correctness gate; uncertainty falls back to
+    /// generation. A complete revision journal scopes GPS reads to explicit sessions;
+    /// legacy edits and CSV changes rebuild footprints. Uncertainty falls back to
     /// the existing full rebuild without publishing a partial cache.
     func loadIncremental(
-        from stale: StaleTrajectoryCacheSnapshot
+        from stale: StaleTrajectoryCacheSnapshot,
+        revisionDefaults: UserDefaults = .standard
     ) throws -> TrajectoryResolution? {
         let inventory = ModelContext(container)
         inventory.autosaveEnabled = false
@@ -206,7 +195,19 @@ struct TrajectoryRepository {
             }
         }
 
-        let footprintTrajectories = try loadCurrentFootprintTrajectories()
+        let footprintTrajectories: [Trajectory]
+        let changedGPS = DataRevisionStore.changedGPSSessions(
+            after: stale.dataRevision,
+            through: DataRevisionStore.snapshot(defaults: revisionDefaults).trajectory,
+            defaults: revisionDefaults)
+        if let sessions = changedGPS {
+            let unchanged = stale.trajectories.filter {
+                $0.source != .healthWorkout && !($0.source == .coreLocation && sessions.contains($0.sessionID))
+            }
+            footprintTrajectories = unchanged + (sessions.isEmpty ? [] : try loadCurrentFootprintTrajectories(gpsSessions: Array(sessions)))
+        } else {
+            footprintTrajectories = try loadCurrentFootprintTrajectories()
+        }
         let rebuiltHealth = try loadWorkoutTrajectories(
             activityByWorkout: activityByWorkout,
             workoutIDs: changedWorkoutIDs).trajectories
@@ -233,6 +234,17 @@ struct TrajectoryRepository {
 
         let trajectories = (footprintTrajectories + healthTrajectories)
             .sorted { $0.startTime < $1.startTime }
+        var changedTrajectoryIDs = Set(rebuiltHealth.map(\.id))
+        changedTrajectoryIDs.formUnion(cachedHealth.filter { changedWorkoutIDs.contains($0.sessionID) }.map(\.id))
+        if let sessions = changedGPS {
+            changedTrajectoryIDs.formUnion((footprintTrajectories + stale.trajectories).filter {
+                $0.source == .coreLocation && sessions.contains($0.sessionID)
+            }.map(\.id))
+        } else {
+            changedTrajectoryIDs.formUnion((footprintTrajectories + stale.trajectories).filter {
+                $0.source != .healthWorkout
+            }.map(\.id))
+        }
         #if DEBUG
         PerformanceDiagnostics.count(
             "TrajectoryIncrementalRefresh.workoutsRebuilt", by: changedWorkoutIDs.count)
@@ -246,33 +258,52 @@ struct TrajectoryRepository {
         return PerformanceDiagnostics.measure(
             "TrajectoryConflictResolver.incremental",
             metadata: "trajectories=\(trajectories.count) changedWorkouts=\(changedWorkoutIDs.count)") {
-                TrajectoryConflictResolver.resolve(trajectories)
+                TrajectoryConflictResolver.resolve(trajectories,
+                    reusingConflicts: stale.conflicts ?? [],
+                    changedTrajectoryIDs: stale.conflicts == nil ? nil : changedTrajectoryIDs)
             }
         #else
-        return TrajectoryConflictResolver.resolve(trajectories)
+        return TrajectoryConflictResolver.resolve(trajectories,
+                    reusingConflicts: stale.conflicts ?? [],
+                    changedTrajectoryIDs: stale.conflicts == nil ? nil : changedTrajectoryIDs)
         #endif
     }
 
-    private func loadCurrentFootprintTrajectories() throws -> [Trajectory] {
+    private func loadFootprintSamples(_ descriptor: FetchDescriptor<FootprintPoint>) throws -> [TrajectorySample] {
+        try Task.checkCancellation()
         let context = ModelContext(container)
         context.autosaveEnabled = false
-        let rows = try context.fetch(FetchDescriptor<FootprintPoint>(
-            predicate: #Predicate { $0.sourceRaw == "gps" || $0.sourceRaw == "csv" },
-            sortBy: [SortDescriptor(\.timestamp)]))
-        let samples = rows.map { row in
-            TrajectorySample(
-                id: TrajectorySampleIdentity.footprint(
-                    source: row.sourceRaw, latitude: row.latitude,
-                    longitude: row.longitude, timestamp: row.timestamp),
-                source: row.sourceRaw == FootprintSource.gps.rawValue
-                    ? .coreLocation : .imported,
-                sourceIdentifier: row.sourceRaw,
-                sessionID: row.sessionID, segmentID: row.segmentID,
-                latitude: row.latitude, longitude: row.longitude,
-                timestamp: row.timestamp, altitude: row.altitude,
-                horizontalAccuracy: row.horizontalAccuracy,
-                speed: row.speed, course: row.course)
+        var samples: [TrajectorySample] = []
+        try context.enumerate(descriptor, batchSize: TrajectoryReadPagingPolicy.batchSize) { row in
+            if samples.count.isMultiple(of: TrajectoryReadPagingPolicy.batchSize) { try Task.checkCancellation() }
+            samples.append(TrajectorySample(
+                id: TrajectorySampleIdentity.footprint(source: row.sourceRaw,
+                    latitude: row.latitude, longitude: row.longitude, timestamp: row.timestamp),
+                source: row.sourceRaw == FootprintSource.gps.rawValue ? .coreLocation : .imported,
+                sourceIdentifier: row.sourceRaw, sessionID: row.sessionID, segmentID: row.segmentID,
+                latitude: row.latitude, longitude: row.longitude, timestamp: row.timestamp,
+                altitude: row.altitude, horizontalAccuracy: row.horizontalAccuracy,
+                speed: row.speed, course: row.course))
         }
+        try Task.checkCancellation()
+        return samples
+    }
+
+    private func loadCurrentFootprintTrajectories(gpsSessions: [String]? = nil) throws -> [Trajectory] {
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        let descriptor: FetchDescriptor<FootprintPoint>
+        if let sessions = gpsSessions {
+            let optionalSessions = sessions.map(Optional.some)
+            descriptor = FetchDescriptor<FootprintPoint>(
+                predicate: #Predicate { $0.sourceRaw == "gps" && optionalSessions.contains($0.sessionID) },
+                sortBy: [SortDescriptor(\.timestamp)])
+        } else {
+            descriptor = FetchDescriptor<FootprintPoint>(
+                predicate: #Predicate { $0.sourceRaw == "gps" || $0.sourceRaw == "csv" },
+                sortBy: [SortDescriptor(\.timestamp)])
+        }
+        let samples = try loadFootprintSamples(descriptor)
         let autoSamples = samples.filter { $0.source == .coreLocation }
         let importedRaw = samples.filter { $0.source == .imported }
         let sessions = ImportedTrajectoryClassifier.sessions(for: importedRaw)
@@ -367,6 +398,7 @@ struct TrajectoryRepository {
         let routeIDs = routeIDSet.sorted()
         var rowCount = 0
         for routeID in routeIDs {
+            try Task.checkCancellation()
             try autoreleasepool {
                 let context = ModelContext(container)
                 context.autosaveEnabled = false
@@ -377,6 +409,7 @@ struct TrajectoryRepository {
                 try context.enumerate(
                     descriptor, batchSize: TrajectoryReadPagingPolicy.batchSize
                 ) { row in
+                    if rowCount.isMultiple(of: TrajectoryReadPagingPolicy.batchSize) { try Task.checkCancellation() }
                     accumulator.append(Self.value(from: row), globalIndex: rowCount)
                     rowCount += 1
                     #if DEBUG
@@ -400,9 +433,22 @@ struct TrajectoryRepository {
                 try context.enumerate(
                     descriptor, batchSize: TrajectoryReadPagingPolicy.batchSize
                 ) { row in
+                    if rowCount.isMultiple(of: TrajectoryReadPagingPolicy.batchSize) { try Task.checkCancellation() }
                     accumulator.append(Self.value(from: row), globalIndex: rowCount)
                     rowCount += 1
                 }
+            }
+        } else if let workoutIDs, !workoutIDs.isEmpty {
+            let selected = Array(workoutIDs)
+            let context = ModelContext(container)
+            context.autosaveEnabled = false
+            let descriptor = FetchDescriptor<WorkoutRoutePoint>(
+                predicate: #Predicate { $0.routeID == nil && selected.contains($0.workoutID) },
+                sortBy: [SortDescriptor(\.timestamp)])
+            try context.enumerate(descriptor, batchSize: TrajectoryReadPagingPolicy.batchSize) { row in
+                if rowCount.isMultiple(of: TrajectoryReadPagingPolicy.batchSize) { try Task.checkCancellation() }
+                accumulator.append(Self.value(from: row), globalIndex: rowCount)
+                rowCount += 1
             }
         }
         return rowCount
@@ -426,6 +472,7 @@ struct TrajectoryRepository {
             metadata: "routes=\(routeIDs.count) batchSize=\(TrajectoryReadPagingPolicy.batchSize)"
         ) {
             for routeID in routeIDs {
+            try Task.checkCancellation()
                 try autoreleasepool {
                     let context = ModelContext(container)
                     context.autosaveEnabled = false
@@ -436,7 +483,8 @@ struct TrajectoryRepository {
                     try context.enumerate(
                         descriptor, batchSize: TrajectoryReadPagingPolicy.batchSize
                     ) { row in
-                        accumulator.append(Self.value(from: row), globalIndex: rowCount)
+                        if rowCount.isMultiple(of: TrajectoryReadPagingPolicy.batchSize) { try Task.checkCancellation() }
+                    accumulator.append(Self.value(from: row), globalIndex: rowCount)
                         rowCount += 1
                         if rowCount.isMultiple(of: 100_000) {
                             Self.flushRouteAuditProgress(
@@ -481,11 +529,13 @@ struct TrajectoryRepository {
         try context.enumerate(
             descriptor, batchSize: TrajectoryReadPagingPolicy.batchSize
         ) { row in
+            if result.count.isMultiple(of: TrajectoryReadPagingPolicy.batchSize) { try Task.checkCancellation() }
             let metadata = metadataPool.metadata(
                 source: FootprintSource.health.rawValue,
                 trajectoryID: "health:\(row.workoutID)", sessionID: row.workoutID,
                 segmentID: "\(row.routeID ?? "legacy:\(row.workoutID)"):\(row.segmentIndex ?? 0)",
-                isSuppressedDuplicate: false, suppressedBySource: nil)
+                isSuppressedDuplicate: false, suppressedBySource: nil,
+                connectionEligible: row.horizontalAccuracy.map { $0.isFinite && $0 >= 0 && $0 <= TrackConnectionPolicy.maximumConnectionAccuracy } ?? true)
             result.append(FootprintSnapshot(
                 lat: row.latitude, lon: row.longitude, t: row.timestamp,
                 metadata: metadata))
@@ -502,8 +552,75 @@ struct TrajectoryRepository {
             speed: row.speed, course: row.course)
     }
 
+    /// Read complete source sessions/workouts intersecting a bounded window.
+    /// Complete units preserve cross-midnight segment IDs, quality and conflict
+    /// preferences. This result must never be published as the full cache.
+    func loadResolved(overlapping interval: DateInterval) throws -> TrajectoryResolution {
+        try loadScopedSources(overlapping: interval).resolution
+    }
+
+    struct ScopedSources: Sendable {
+        let gps: [TrajectorySample]
+        let others: [Trajectory]
+        var resolution: TrajectoryResolution {
+            TrajectoryConflictResolver.resolve(TrajectoryBuilder.build(samples: gps) + others)
+        }
+    }
+
+    func loadScopedSources(overlapping interval: DateInterval) throws -> ScopedSources {
+        let start = interval.start, end = interval.end
+        let inWindow = try loadFootprintSamples(FetchDescriptor<FootprintPoint>(
+            predicate: #Predicate {
+                ($0.sourceRaw == "gps" || $0.sourceRaw == "csv")
+                    && $0.timestamp >= start && $0.timestamp < end
+            }, sortBy: [SortDescriptor(\.timestamp)]))
+        let gps = inWindow.filter { $0.source == .coreLocation }
+        var completeGPS: [TrajectorySample] = []
+        if !gps.isEmpty {
+            if gps.contains(where: { $0.sessionID == nil }) {
+                // Legacy inferred sessions need their original full context.
+                completeGPS = try loadFootprintSamples(FetchDescriptor<FootprintPoint>(
+                    predicate: #Predicate { $0.sourceRaw == "gps" }, sortBy: [SortDescriptor(\.timestamp)]))
+            } else {
+                let sessions = Array(Set(gps.compactMap(\.sessionID))).map(Optional.some)
+                completeGPS = try loadFootprintSamples(FetchDescriptor<FootprintPoint>(
+                    predicate: #Predicate { $0.sourceRaw == "gps" && sessions.contains($0.sessionID) },
+                    sortBy: [SortDescriptor(\.timestamp)]))
+            }
+        }
+        var imported: [TrajectorySample] = []
+        if inWindow.contains(where: { $0.source == .imported }) {
+            let raw = try loadFootprintSamples(FetchDescriptor<FootprintPoint>(
+                predicate: #Predicate { $0.sourceRaw == "csv" }, sortBy: [SortDescriptor(\.timestamp)]))
+            let sessions = ImportedTrajectoryClassifier.sessions(for: raw)
+            imported = raw.compactMap { sample in
+                guard let session = sessions[sample.id] else { return nil }
+                return TrajectorySample(id: sample.id, source: .imported, sourceIdentifier: "csv",
+                    sessionID: session, latitude: sample.latitude, longitude: sample.longitude,
+                    timestamp: sample.timestamp)
+            }
+        }
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        let workouts = try context.fetch(FetchDescriptor<WorkoutRecord>())
+        var workoutIDs = Set(workouts.filter { $0.startDate < end && $0.endDate >= start }.map(\.healthKitUUID))
+        // Include interrupted/legacy imports that have no workout summary.
+        try context.enumerate(FetchDescriptor<WorkoutRoutePoint>(
+            predicate: #Predicate { $0.timestamp >= start && $0.timestamp < end }),
+            batchSize: TrajectoryReadPagingPolicy.batchSize) { row in
+                workoutIDs.insert(row.workoutID)
+                try Task.checkCancellation()
+            }
+        let activity = Dictionary(uniqueKeysWithValues: workouts.map { ($0.healthKitUUID, $0.workoutType) })
+        let health = workoutIDs.isEmpty ? [] : try loadWorkoutTrajectories(
+            activityByWorkout: activity, workoutIDs: workoutIDs).trajectories
+        try Task.checkCancellation()
+        return ScopedSources(gps: completeGPS, others: TrajectoryBuilder.build(samples: imported) + health)
+    }
+
     func loadResolved() throws -> TrajectoryResolution {
         try DatabaseHeavyWorkGate.withExclusiveAccess("TrajectoryRepository.loadResolved") {
+            try Task.checkCancellation()
             let revision = DataRevisionStore.snapshot().trajectory
             let safetyRevision = DataRevisionStore.displaySafetyRevision()
             let sourceReadStartedAt = Date()
@@ -556,6 +673,7 @@ struct TrajectoryRepository {
             #else
             let resolution = TrajectoryConflictResolver.resolve(try load())
             #endif
+            try Task.checkCancellation()
             publishResolution(resolution, readRevision: revision,
                 readSafety: safetyRevision, sourceReadStartedAt: sourceReadStartedAt,
                 usesSharedPersistentCache: usesSharedPersistentCache)

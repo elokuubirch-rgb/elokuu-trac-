@@ -9,6 +9,14 @@ enum AppLanguage: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var locale: Locale { Locale(identifier: rawValue) }
 
+    /// Explicit bundle lookup keeps computed strings in sync with in-app language
+    /// changes; Bundle.main can retain the process's previous preferred language.
+    func localizedString(_ key: String) -> String {
+        let bundle = Bundle.main.path(forResource: rawValue, ofType: "lproj")
+            .flatMap(Bundle.init(path:)) ?? .main
+        return bundle.localizedString(forKey: key, value: nil, table: nil)
+    }
+
     /// 语言选择器始终显示语言本名，避免切换后难以找回。
     var nativeName: String {
         switch self {

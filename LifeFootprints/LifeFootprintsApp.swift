@@ -6,6 +6,7 @@ let appLog = Logger(subsystem: "com.footprints.LifeFootprints", category: "test"
 
 @main
 struct LifeFootprintsApp: App {
+    @UIApplicationDelegateAdaptor(AppLifecycleAdapter.self) private var lifecycleAdapter
     @AppStorage("onboarded") private var onboarded = false
     @AppStorage("appLanguage") private var appLanguageRaw = AppLanguage.simplifiedChinese.rawValue
 
@@ -14,7 +15,7 @@ struct LifeFootprintsApp: App {
     }
 
     /// 共享容器：后台足迹通知的入库观察者使用
-    private let container: ModelContainer
+    @State private var storage = ApplicationStorage.shared
 
     init() {
         MapStartupDiagnostics.shared.mark(.processStarted)
@@ -33,6 +34,30 @@ struct LifeFootprintsApp: App {
         appLog.info("[App] onboarded=\(UserDefaults.standard.bool(forKey: "onboarded"))")
         #endif
 
+        // Establish the receiving service before expensive model initialization.
+        // The writer can accept points before its container is configured.
+        RecordingServices.coordinator?.start()
+        LocationService.shared.restoreBackgroundMonitoring()
+        #if DEBUG && targetEnvironment(simulator)
+        if fp["FP_UI_TEST"] == "1", fp["FP_RECORDING_DURATION_FIXTURE"] == "1" {
+            var accumulator = RecordingDurationAccumulator()
+            let base = Date(timeIntervalSince1970: 1_700_000_000), run = UUID()
+            let times = Array(stride(from: 0, through: 120, by: 10))
+                + Array(stride(from: 130, through: 220, by: 10)) + [400]
+            for time in times {
+                let north = time <= 120 ? 0 : Double(time - 120) * 4
+                let date = base.addingTimeInterval(Double(time))
+                accumulator.observe(RecordingEnvelope(sample: RawLocationSample(
+                    latitude: 31 + north / 111_000, longitude: 121, timestamp: date,
+                    speed: time <= 120 ? 0 : 4, horizontalAccuracy: 5, source: .standard),
+                    receivedAt: date, receivedUptime: Double(time), runID: run, configuration: .init()))
+            }
+            var health = RecordingHealthSnapshot()
+            health.durations = accumulator.summary
+            RecordingHealthStore.shared.apply(health)
+        }
+        #endif
+
         // 单一语言来源：让系统级回退（AppleLanguages）始终跟随应用内设置。
         // 快速切 Tab / 分页滑动时，任何未继承 environment(\.locale) 的视图
         // 回退到应用语言，而不是系统语言（此前会闪现法语界面）。
@@ -41,50 +66,52 @@ struct LifeFootprintsApp: App {
         AppLanguage.syncAppleLanguages(languageRaw)
         appLog.info("[App] 语言=\(languageRaw)")
 
-        do {
+        #if DEBUG && targetEnvironment(simulator)
+        if fp["FP_UI_TEST"] == "1", fp["FP_ISOLATED_REVIEW_STORE"] == "1" {
+            ReviewHistoryStore.reset()
+            ReviewSessionPersistence.reset()
+            UserDefaults.standard.set(10, forKey: "reviewGroupSize")
+        }
+        #endif
+        storage.configure(factory: {
             #if DEBUG && targetEnvironment(simulator)
-            // 删除回归使用隔离内存库，避免多次测试消费同一批照片后再也没有下一组。
-            let isolatedReviewTest = fp["FP_UI_TEST"] == "1"
-                && fp["FP_ISOLATED_REVIEW_STORE"] == "1"
-            if isolatedReviewTest {
-                ReviewHistoryStore.reset()
-                ReviewSessionPersistence.reset()
-                UserDefaults.standard.set(10, forKey: "reviewGroupSize")
-                container = try ModelContainer(
-                    for: FootprintPoint.self, PhotoRecord.self, WorkoutRecord.self,
+            if fp["FP_FORCE_STORE_FAILURE"] == "1" {
+                throw NSError(domain: "Trace.StorageValidation", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "验证：存储暂时不可用"])
+            }
+            let isolated = fp["FP_UI_TEST"] == "1" && fp["FP_ISOLATED_REVIEW_STORE"] == "1"
+            if isolated {
+                return try ModelContainer(for: FootprintPoint.self, PhotoRecord.self, WorkoutRecord.self,
                     WorkoutRouteRecord.self, WorkoutRoutePoint.self,
                     configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-            } else {
-                container = try ModelContainer(for: FootprintPoint.self, PhotoRecord.self,
-                                               WorkoutRecord.self, WorkoutRouteRecord.self,
-                                               WorkoutRoutePoint.self)
             }
-            #else
-            container = try ModelContainer(for: FootprintPoint.self, PhotoRecord.self,
-                                           WorkoutRecord.self, WorkoutRouteRecord.self,
-                                           WorkoutRoutePoint.self)
             #endif
-        } catch {
-            fatalError("无法初始化数据容器: \(error)")
-        }
-
-        // 自动轨迹经质量过滤后小批量原子入库；失败批次由 writer 保留并重试。
-        TrackPointBatchWriter.shared.configure(container: container)
-        #if DEBUG
-        StorageAuditDiagnostics.runIfRequested()
-        #endif
-        // 若用户之前开启过后台足迹，冷启动或系统定位唤醒时立即恢复监听。
-        LocationService.shared.restoreBackgroundMonitoring()
-        // 用户完成过 HealthKit 授权后，冷启动恢复 observer 并执行一次锚点增量同步。
-        // 真机性能审计需要把既有数据加载与一次新的 HealthKit 写入分开测量；
-        // 该 DEBUG 环境变量不改用户偏好，也不会进入正式包行为。
-        #if DEBUG
-        if ProcessInfo.processInfo.environment["FP_SKIP_HEALTH_RESTORE"] != "1" {
+            return try ModelContainer(for: FootprintPoint.self, PhotoRecord.self, WorkoutRecord.self,
+                WorkoutRouteRecord.self, WorkoutRoutePoint.self)
+        }, bootstrap: { container in
+            #if DEBUG && targetEnvironment(simulator)
+            if fp["FP_UI_TEST"] == "1", fp["FP_MAP_TIME_FIXTURE"] == "1" {
+                SnapshotCache.reset()
+                try MapTimeFixture.seed(container: container)
+                DataRevisionStore.commit([.trajectory, .place, .photo, .stats],
+                    reason: "isolated-map-time-fixture", invalidatesDisplay: true)
+                if fp["FP_MAP_STALE_PREVIEW_FIXTURE"] == "1" {
+                    try MapTimeFixture.seedStalePreview(container: container)
+                }
+                return
+            }
+            #endif
+            if try await RecordingServices.coordinator?.resetIsPending() == true {
+                try await DataManagementService.resetAllLocalData(in: container.mainContext)
+            }
+            TrackPointBatchWriter.shared.configure(container: container)
+            try await RecordingServices.coordinator?.recover()
+            #if DEBUG
+            StorageAuditDiagnostics.runIfRequested()
+            guard ProcessInfo.processInfo.environment["FP_SKIP_HEALTH_RESTORE"] != "1" else { return }
+            #endif
             HealthKitSyncCoordinator.shared.restoreIfEnabled(container: container)
-        }
-        #else
-        HealthKitSyncCoordinator.shared.restoreIfEnabled(container: container)
-        #endif
+        })
     }
 
     var body: some Scene {
@@ -92,6 +119,20 @@ struct LifeFootprintsApp: App {
         let _ = PerformanceDiagnostics.event("LifeFootprintsApp.body")
         #endif
         WindowGroup {
+            Group {
+                if let container = storage.container {
+                    appContent(container: container)
+                        .modelContainer(container)
+                } else {
+                    StorageUnavailableView(storage: storage)
+                }
+            }
+            .environment(\.locale, appLanguage.locale)
+            .id(appLanguage.rawValue)
+        }
+    }
+
+    @ViewBuilder private func appContent(container: ModelContainer) -> some View {
             Group {
                 #if DEBUG
                 if TestHooks.performanceLargeScaleSeed {
@@ -109,11 +150,6 @@ struct LifeFootprintsApp: App {
                 }
                 #endif
             }
-            .environment(\.locale, appLanguage.locale)
-            // SwiftUI 的部分系统容器会缓存本地化文本，语言切换时重建根视图。
-            .id(appLanguage.rawValue)
-        }
-        .modelContainer(container)
     }
 }
 

@@ -586,6 +586,30 @@ enum MapPresentationBatchPolicy {
     }
 }
 
+/// Paths survive style/theme overlay replacement while their renderer coordinate
+/// space is unchanged. Different origins never share a renderer-local CGPath.
+final class RouteGeometryPathCache {
+    struct Key: Hashable {
+        let tolerance: UInt64
+        let coordinateSpace: [UInt64]
+    }
+    private let lock = NSLock()
+    private var paths: [Key: CGPath] = [:]
+    private var order: [Key] = []
+    private static let capacity = 12
+
+    func path(key: Key, build: () -> CGPath) -> CGPath {
+        lock.withLock {
+            if let existing = paths[key] { return existing }
+            let result = build()
+            if order.count >= Self.capacity { paths.removeValue(forKey: order.removeFirst()) }
+            order.append(key)
+            paths[key] = result
+            return result
+        }
+    }
+}
+
 struct ZoomAwareRouteGeometry {
     struct Level {
         let maximumMapPointError: Double
@@ -600,6 +624,18 @@ struct ZoomAwareRouteGeometry {
 
     let rawPoints: [MKMapPoint]
     let levels: [Level]
+    let boundingMapRect: MKMapRect
+    let pathCache = RouteGeometryPathCache()
+
+    private static func bounds(_ points: [MKMapPoint]) -> MKMapRect {
+        guard let first = points.first else { return .null }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for point in points.dropFirst() {
+            minX = min(minX, point.x); maxX = max(maxX, point.x)
+            minY = min(minY, point.y); maxY = max(maxY, point.y)
+        }
+        return MKMapRect(x: minX, y: minY, width: max(maxX - minX, 1), height: max(maxY - minY, 1))
+    }
 
     static func cached(coordinates: [CLLocationCoordinate2D],
                        stableID: String,
@@ -614,10 +650,12 @@ struct ZoomAwareRouteGeometry {
             return Self(rawPoints: raw, levels: levels)
         }
         let geometry = Self(rawPoints: raw)
-        PersistentRouteLODCache.shared.save(
-            levels: geometry.levels, stableID: stableID,
-            contentFingerprint: contentFingerprint,
-            rawPointCount: raw.count)
+        if !Task.isCancelled {
+            PersistentRouteLODCache.shared.save(
+                levels: geometry.levels, stableID: stableID,
+                contentFingerprint: contentFingerprint,
+                rawPointCount: raw.count)
+        }
         #if DEBUG
         PerformanceDiagnostics.count("RouteLODCache.miss")
         #endif
@@ -630,6 +668,7 @@ struct ZoomAwareRouteGeometry {
 
     private init(rawPoints raw: [MKMapPoint]) {
         rawPoints = raw
+        boundingMapRect = Self.bounds(raw)
         guard raw.count > 2, !Self.crossesWorldWrap(raw) else {
             levels = []
             return
@@ -637,7 +676,10 @@ struct ZoomAwareRouteGeometry {
         var generated: [Level] = []
         var lastStoredCount = raw.count
         for tolerance in Self.mapPointTolerances {
-            let simplified = Self.simplify(raw, tolerance: tolerance)
+            guard !Task.isCancelled else { break }
+            let simplified = Self.simplify(raw, tolerance: tolerance,
+                                           shouldContinue: { !Task.isCancelled })
+            guard !Task.isCancelled else { break }
             // 只保留有实质收益的层级，避免 GPS 噪声使多个近似 raw 数组常驻内存。
             // 跳过层级只会让 renderer 继续使用更精细 geometry，不会扩大误差。
             guard simplified.count * 100 <= lastStoredCount * 65 else { continue }
@@ -650,6 +692,7 @@ struct ZoomAwareRouteGeometry {
     private init(rawPoints: [MKMapPoint], levels: [Level]) {
         self.rawPoints = rawPoints
         self.levels = levels
+        boundingMapRect = Self.bounds(rawPoints)
     }
 
     func level(for zoomScale: MKZoomScale) -> Level {
@@ -659,7 +702,8 @@ struct ZoomAwareRouteGeometry {
             ?? Level(maximumMapPointError: 0, points: rawPoints)
     }
 
-    static func simplify(_ points: [MKMapPoint], tolerance: Double) -> [MKMapPoint] {
+    static func simplify(_ points: [MKMapPoint], tolerance: Double,
+                         shouldContinue: () -> Bool = { true }) -> [MKMapPoint] {
         guard points.count > 2, tolerance > 0 else { return points }
         var retained = Array(repeating: false, count: points.count)
         retained[0] = true
@@ -668,10 +712,12 @@ struct ZoomAwareRouteGeometry {
         let toleranceSquared = tolerance * tolerance
 
         while let (start, end) = ranges.popLast() {
+            guard shouldContinue() else { return points }
             guard end > start + 1 else { continue }
             var furthestIndex = -1
             var furthestDistanceSquared = 0.0
             for index in (start + 1)..<end {
+                if index.isMultiple(of: 1_024), !shouldContinue() { return points }
                 let distance = squaredDistance(
                     from: points[index], toSegmentFrom: points[start], to: points[end])
                 if distance > furthestDistanceSquared {
@@ -1031,22 +1077,7 @@ private struct GroupedRouteEntry {
         self.state = state
         self.geometry = geometry
         self.style = style
-        guard let first = geometry.rawPoints.first else {
-            boundingMapRect = .null
-            return
-        }
-        var minX = first.x
-        var maxX = first.x
-        var minY = first.y
-        var maxY = first.y
-        for point in geometry.rawPoints.dropFirst() {
-            minX = min(minX, point.x)
-            maxX = max(maxX, point.x)
-            minY = min(minY, point.y)
-            maxY = max(maxY, point.y)
-        }
-        boundingMapRect = MKMapRect(
-            x: minX, y: minY, width: max(maxX - minX, 1), height: max(maxY - minY, 1))
+        boundingMapRect = geometry.boundingMapRect
     }
 }
 
@@ -1154,10 +1185,18 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
         pathCacheLock.unlock()
         if let cached { return cached }
         guard level.points.count >= 2 else { return nil }
-        let result = CGMutablePath()
-        result.move(to: point(for: level.points[0]))
-        for point in level.points.dropFirst() {
-            result.addLine(to: self.point(for: point))
+        let origin = point(for: MKMapPoint(x: 0, y: 0))
+        let xBasis = point(for: MKMapPoint(x: MKMapRect.world.width, y: 0))
+        let yBasis = point(for: MKMapPoint(x: 0, y: MKMapRect.world.height))
+        let space = [origin.x, origin.y, xBasis.x, xBasis.y, yBasis.x, yBasis.y]
+            .map { Double($0).bitPattern }
+        let geometryKey = RouteGeometryPathCache.Key(
+            tolerance: level.maximumMapPointError.bitPattern, coordinateSpace: space)
+        let result = routeGroup.entries[routeIndex].geometry.pathCache.path(key: geometryKey) {
+            let path = CGMutablePath()
+            path.move(to: point(for: level.points[0]))
+            for point in level.points.dropFirst() { path.addLine(to: self.point(for: point)) }
+            return path
         }
         pathCacheLock.lock()
         let shared = levelPaths[key] ?? result
@@ -1243,6 +1282,9 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
 // MARK: - SwiftUI 包装（MKMapView 原生渲染：真机 iOS 26 唯一可靠路径）
 
 struct FootprintMapView: UIViewRepresentable {
+    var dayReadStartedUptime: Double? = nil
+    var daySnapshotReady = false
+    var onDayPresented: ((Double) -> Void)? = nil
     var dots: [FootprintDot]
     var routes: [RouteLine]
     var workoutRoutes: [RouteLine]
@@ -1257,6 +1299,7 @@ struct FootprintMapView: UIViewRepresentable {
     var showWorkouts: Bool
     var themeColor: UIColor
     var contentToken: Int
+    var renderedTrajectoryRevision: Int? = nil
     /// 聚合标记版本：跨级切换时 +1 → 覆盖层数据更新（Morphing 动画）
     var markerToken: Int
     /// 地图类型（standard/quiet/satellite/topographic）
@@ -1272,11 +1315,20 @@ struct FootprintMapView: UIViewRepresentable {
     var onDoubleTap: () -> Void
     /// 相机朝向偏离/回到正北（跨过 1.5° 阈值）时回调；驱动 MapScreen 自绘指北按钮显隐。
     var onHeadingChanged: (Bool) -> Void = { _ in }
+    var nativeSystem: CoordinateReferenceSystem = .wgs84
+    var calibrationLocations: [MapLocationObservation] = []
+    var calibrationEnabled = false
+    var onNativeSystemChanged: (CoordinateReferenceSystem) -> Void = { _ in }
+
+    fileprivate var usesNativeBasemap: Bool {
+        !mapType.hasPrefix("custom:") && mapType != "topographic"
+    }
 
     fileprivate var presentationSystem: CoordinateReferenceSystem {
         MapCoordinatePresentation.targetSystem(
             mapType: mapType,
-            customSourceSystem: customSource?.coordinateReferenceSystem)
+            customSourceSystem: customSource?.coordinateReferenceSystem,
+            nativeSystem: nativeSystem)
     }
 
     fileprivate func displayedCoordinate(
@@ -1360,6 +1412,20 @@ struct FootprintMapView: UIViewRepresentable {
 
     func updateUIView(_ mapView: MKMapView, context: Context) {
         let c = context.coordinator
+        let recordingDiagnostics = RecordingDiagnostics.shared
+        var mapTraceID: String?
+        let mapRequestUptime = ProcessInfo.processInfo.systemUptime
+        var mapDiagnosticValues: [String: Double] = [:]
+        if UserDefaults.standard.bool(forKey: "bgFootprints"),
+           recordingDiagnostics.admitSample(key: "mapApply") {
+            mapTraceID = "map-" + UUID().uuidString
+            mapDiagnosticValues = ["contentToken": Double(contentToken),
+                "routeCount": Double(routes.count), "dotCount": Double(dots.count),
+                "renderedTrajectoryRevision": Double(renderedTrajectoryRevision ?? -1),
+                "availableTrajectoryRevision": Double(DataRevisionStore.snapshot().trajectory)]
+            recordingDiagnostics.record("mapRequested", batchID: mapTraceID, values: mapDiagnosticValues,
+                labels: ["presentationSystem": presentationSystem.rawValue])
+        }
         #if DEBUG
         let diagnosticStarted = CACurrentMediaTime()
         let mutationsBeforeUpdate = c.diagnosticMutationCount
@@ -1386,8 +1452,13 @@ struct FootprintMapView: UIViewRepresentable {
             let displayed = MapCoordinatePresentation.display(
                 canonical, targetSystem: presentationSystem)
             c.lastPresentationSystem = presentationSystem
-            mapView.setCenter(CLLocationCoordinate2D(
-                latitude: displayed.latitude, longitude: displayed.longitude), animated: false)
+            // During native tracking MapKit already owns the correctly framed
+            // camera. Reinterpreting that center as the old application frame
+            // would offset it a second time while the route frame is changing.
+            if mapView.userTrackingMode == .none {
+                mapView.setCenter(CLLocationCoordinate2D(
+                    latitude: displayed.latitude, longitude: displayed.longitude), animated: false)
+            }
         }
         c.updateReviewHighlight(on: mapView, highlight: highlightedPhoto,
                                 coordinate: highlightedPhoto.map {
@@ -1412,10 +1483,15 @@ struct FootprintMapView: UIViewRepresentable {
                 #if DEBUG
                 MapDebugLog.log("camera→follow 中心(\(String(format: "%.4f", coord.latitude)),\(String(format: "%.4f", coord.longitude))) 动画=\(animated)")
                 #endif
-                if mapView.userTrackingMode != .none {
+                if c.requiresNativeCalibration, mapView.userLocation.location != nil {
+                    mapView.showsUserLocation = true
+                    mapView.setUserTrackingMode(.follow, animated: animated)
+                } else {
+                    if mapView.userTrackingMode != .none {
                     mapView.setUserTrackingMode(.none, animated: false)
+                    }
+                    mapView.setCenter(displayedCoordinate(coord), animated: animated)
                 }
-                mapView.setCenter(displayedCoordinate(coord), animated: animated)
             case .center(let coord, let animated):
                 #if DEBUG
                 MapDebugLog.log("camera→center 中心(\(String(format: "%.4f", coord.latitude)),\(String(format: "%.4f", coord.longitude))) 动画=\(animated)")
@@ -1443,6 +1519,7 @@ struct FootprintMapView: UIViewRepresentable {
         // MapKit 的实际状态同步标注，不依赖可能滞后的 UI bool。
         c.updateStableLocation(
             on: mapView, coordinate: stableLocation.map(displayedCoordinate))
+        c.calibrateNativeSystem(on: mapView)
 
         // 2) 数据内容：按稳定 route id + presentation fingerprint 增量提交。
         // 新 geometry 分批、隐藏预装；最后一个 batch 后同一主线程事务显现，
@@ -1460,6 +1537,22 @@ struct FootprintMapView: UIViewRepresentable {
                 replaceTrackLines(mapView, context: c)
                 replaceDotsOverlay(on: mapView, context: c)
                 replacePhotoAnnotations(on: mapView, context: c, full: true)
+                if daySnapshotReady, !c.didReportDayPresentation, let dayReadStartedUptime {
+                    c.didReportDayPresentation = true
+                    let seconds = max(0, ProcessInfo.processInfo.systemUptime - dayReadStartedUptime)
+                    var dayValues = ["durationSeconds": seconds,
+                        "routeCount": Double(routes.count + workoutRoutes.count), "dotCount": Double(dots.count)]
+                    if let appElapsed = MapStartupDiagnostics.shared.elapsedSeconds() { dayValues["sinceAppInitSeconds"] = appElapsed }
+                    recordingDiagnostics.record("mapDayPresented", values: dayValues)
+                    DispatchQueue.main.async { onDayPresented?(seconds) }
+                }
+                if let mapTraceID {
+                    var values = mapDiagnosticValues
+                    values["mapUpdateToApplySeconds"] = max(0,
+                        ProcessInfo.processInfo.systemUptime - mapRequestUptime)
+                    recordingDiagnostics.record("mapApplied", batchID: mapTraceID, values: values,
+                        labels: ["presentationSystem": presentationSystem.rawValue])
+                }
             }
         } else {
             if showDots != c.lastShowDots {
@@ -1761,8 +1854,18 @@ struct FootprintMapView: UIViewRepresentable {
 
             for item in stagedDesired {
                 guard !Task.isCancelled, c.routePresentationGeneration == generation else { return }
+                // The overlay is immutable before registration. Build its bounds and
+                // spatial index off the main actor; MapKit attachment stays on main.
+                let preparation = Task.detached(priority: .userInitiated) {
+                    GroupedRouteOverlay(entries: item.entries, tag: item.tag)
+                }
+                let overlay = await withTaskCancellationHandler {
+                    await preparation.value
+                } onCancel: {
+                    preparation.cancel()
+                }
+                guard !Task.isCancelled, c.routePresentationGeneration == generation else { return }
                 let started = CACurrentMediaTime()
-                let overlay = GroupedRouteOverlay(entries: item.entries, tag: item.tag)
                 let identifier = ObjectIdentifier(overlay)
                 c.pendingRouteGroupOverlayIDs.insert(identifier)
                 let presented = PresentedRouteGroup(
@@ -2038,6 +2141,7 @@ private struct PresentedRouteGroup {
 }
 
 final class MapCoordinator: NSObject, MKMapViewDelegate {
+    var didReportDayPresentation = false
     var parent: FootprintMapView
     var lastPresentationSystem: CoordinateReferenceSystem
     var lastContentToken = -1
@@ -2068,6 +2172,17 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
     var lastMapConfigurationKey = ""
     private var reviewHighlight: ReviewPhotoHighlightAnnotation?
     private var stableLocationAnnotation: StableLocationAnnotation?
+    private var nativeCalibration = NativeMapCoordinateCalibration()
+    private var lastCalibrationDiagnosticAt = Date.distantPast
+    private var lastCalibrationDiagnosticReason = ""
+    var requiresNativeCalibration: Bool {
+        parent.calibrationEnabled && parent.usesNativeBasemap
+            && nativeCalibration.confirmedSystem == nil
+    }
+
+    private func showsNativeLocation(on mapView: MKMapView) -> Bool {
+        mapView.userTrackingMode != .none || requiresNativeCalibration
+    }
     let renderActivity = MapRenderActivity()
     private var lifecycleObservers: [NSObjectProtocol] = []
     #if DEBUG
@@ -2238,8 +2353,10 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
 
     func updateStableLocation(on mapView: MKMapView,
                               coordinate: CLLocationCoordinate2D?) {
-        let usesNativeUserLocation = mapView.userTrackingMode != .none
+        let usesNativeUserLocation = showsNativeLocation(on: mapView)
         mapView.showsUserLocation = usesNativeUserLocation
+            || (parent.calibrationEnabled && parent.usesNativeBasemap)
+        mapView.view(for: mapView.userLocation)?.isHidden = !usesNativeUserLocation
 
         guard !usesNativeUserLocation,
               let coordinate,
@@ -2273,6 +2390,76 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
     }
 
     // MARK: MKMapViewDelegate
+
+    func calibrateNativeSystem(on mapView: MKMapView,
+                               nativeLocation: CLLocation? = nil, now: Date = Date()) {
+        guard parent.calibrationEnabled, parent.usesNativeBasemap else {
+            recordCalibrationDiagnostic("inactiveOrCustomMap", on: mapView, now: now)
+            return
+        }
+        guard let native = nativeLocation ?? mapView.userLocation.location else {
+            recordCalibrationDiagnostic("awaitingNativeLocation", on: mapView, now: now)
+            return
+        }
+        guard let raw = parent.calibrationLocations.min(by: {
+                  abs($0.timestamp.timeIntervalSince(native.timestamp))
+                      < abs($1.timestamp.timeIntervalSince(native.timestamp))
+              }) else {
+            recordCalibrationDiagnostic("awaitingStandardLocation", on: mapView, now: now)
+            return
+        }
+        let observation = MapLocationObservation(latitude: native.coordinate.latitude,
+            longitude: native.coordinate.longitude, timestamp: native.timestamp,
+            horizontalAccuracy: native.horizontalAccuracy)
+        let system = nativeCalibration.observe(canonical: raw, native: observation, now: now)
+        recordCalibrationDiagnostic(nativeCalibration.diagnostic, on: mapView, now: now,
+            raw: raw, native: observation)
+        guard let system else { return }
+        NativeMapPresentationEvidence.record(system, now: now)
+        // Delegate callbacks can occur during updateUIView. Publish after that
+        // transaction; all layers then rebuild with the same presentation frame.
+        Task { @MainActor [weak self] in
+            guard let self, self.parent.usesNativeBasemap,
+                  self.nativeCalibration.confirmedSystem == system else { return }
+            self.parent.onNativeSystemChanged(system)
+        }
+    }
+
+    private func recordCalibrationDiagnostic(_ reason: String, on mapView: MKMapView,
+                                             now: Date, raw: MapLocationObservation? = nil,
+                                             native: MapLocationObservation? = nil) {
+        guard reason != lastCalibrationDiagnosticReason
+                || now.timeIntervalSince(lastCalibrationDiagnosticAt) >= 5 else { return }
+        lastCalibrationDiagnosticReason = reason
+        lastCalibrationDiagnosticAt = now
+        // Persist scalar evidence only; no position or historical route is kept.
+        var values: [String: Any] = ["reason": reason,
+            "checkedAt": now.timeIntervalSince1970,
+            "standardSampleCount": parent.calibrationLocations.count,
+            "enabled": parent.calibrationEnabled,
+            "nativeBasemap": parent.usesNativeBasemap,
+            "showsUserLocation": mapView.showsUserLocation,
+            "trackingMode": mapView.userTrackingMode.rawValue,
+            "appliedSystem": parent.presentationSystem.rawValue]
+        func include(_ key: String, _ number: Double?) {
+            if let number, number.isFinite { values[key] = number }
+        }
+        include("rawAgeSeconds", raw.map { now.timeIntervalSince($0.timestamp) })
+        include("nativeAgeSeconds", native.map { now.timeIntervalSince($0.timestamp) })
+        include("rawAccuracyMeters", raw?.horizontalAccuracy)
+        include("nativeAccuracyMeters", native?.horizontalAccuracy)
+        if let raw, let native {
+            include("pairTimeDifferenceSeconds", abs(raw.timestamp.timeIntervalSince(native.timestamp)))
+        }
+        include("untransformedResidualMeters", nativeCalibration.rawResidualMeters)
+        include("transformedResidualMeters", nativeCalibration.transformedResidualMeters)
+        UserDefaults.standard.set(values, forKey: "nativeMapCalibrationDiagnostic")
+    }
+
+    func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
+        mapView.view(for: userLocation)?.isHidden = !showsNativeLocation(on: mapView)
+        calibrateNativeSystem(on: mapView, nativeLocation: userLocation.location)
+    }
 
     func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
         if overlay is QuietMapWashOverlay {
@@ -2320,6 +2507,14 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
     }
 
     func mapView(_ mapView: MKMapView, viewFor annotation: any MKAnnotation) -> MKAnnotationView? {
+        if annotation is MKUserLocation {
+            let view = (mapView.dequeueReusableAnnotationView(withIdentifier: "NativeLocationCalibration")
+                        as? MKUserLocationView)
+                ?? MKUserLocationView(annotation: annotation, reuseIdentifier: "NativeLocationCalibration")
+            view.annotation = annotation
+            view.isHidden = !showsNativeLocation(on: mapView)
+            return view
+        }
         if annotation is StableLocationAnnotation {
             let reuseID = "StableLocation"
             let view = (mapView.dequeueReusableAnnotationView(withIdentifier: reuseID)

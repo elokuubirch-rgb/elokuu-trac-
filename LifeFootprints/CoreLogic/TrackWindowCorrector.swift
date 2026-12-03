@@ -19,8 +19,14 @@ public struct RemovedCandidate: Equatable, Sendable {
     }
 }
 
+public enum RecordingPointQuality: String, Codable, Sendable {
+    case confirmed, provisional, degraded, event
+}
+
 /// 只有此值类型允许进入自动轨迹持久化。
 public struct FinalizedTrackPoint: Equatable, Sendable {
+    public let quality: RecordingPointQuality
+    public let systemSpeed: Double?
     public let candidateID: UUID
     public let coordinate: CLLocationCoordinate2D
     public let timestamp: Date
@@ -36,7 +42,10 @@ public struct FinalizedTrackPoint: Equatable, Sendable {
                 timestamp: Date, horizontalAccuracy: Double, altitude: Double,
                 derivedSpeed: Double, course: Double,
                 source: LocationSampleSource, motionState: MotionState,
-                finalConfidence: Double) {
+                finalConfidence: Double, quality: RecordingPointQuality = .confirmed,
+                systemSpeed: Double? = nil) {
+        self.quality = quality
+        self.systemSpeed = systemSpeed
         self.candidateID = candidateID
         self.coordinate = coordinate
         self.timestamp = timestamp
@@ -51,7 +60,8 @@ public struct FinalizedTrackPoint: Equatable, Sendable {
 
     public static func == (lhs: FinalizedTrackPoint,
                            rhs: FinalizedTrackPoint) -> Bool {
-        lhs.candidateID == rhs.candidateID
+        lhs.quality == rhs.quality && lhs.systemSpeed == rhs.systemSpeed
+            && lhs.candidateID == rhs.candidateID
             && lhs.coordinate.latitude == rhs.coordinate.latitude
             && lhs.coordinate.longitude == rhs.coordinate.longitude
             && lhs.timestamp == rhs.timestamp
@@ -90,15 +100,22 @@ public enum TrackCorrectionOutput: Equatable, Sendable {
 }
 
 /// 小滑动窗口二次纠错。只删除有前后文证据的点，不插值、不制造坐标。
-public final class TrackWindowCorrector: @unchecked Sendable {
+public final class TrackWindowCorrector: Codable, @unchecked Sendable {
     private var candidates: [TrackCandidate] = []
+    private var receiptUptimes: [UUID: TimeInterval] = [:]
 
     public init() {}
 
     public func push(_ candidate: TrackCandidate,
-                     configuration: PostFilterConfiguration)
+                     configuration: PostFilterConfiguration,
+                     receivedAtUptime: TimeInterval = ProcessInfo.processInfo.systemUptime)
         -> TrackCorrectionOutput {
         candidates.append(candidate)
+        receiptUptimes[candidate.id] = receivedAtUptime
+        defer {
+            let retained = Set(candidates.map(\.id))
+            receiptUptimes = receiptUptimes.filter { retained.contains($0.key) }
+        }
         let requiredCount = max(5, configuration.windowPointCount)
         guard candidates.count >= requiredCount else { return .pending }
 
@@ -146,26 +163,31 @@ public final class TrackWindowCorrector: @unchecked Sendable {
 
     /// 窗口尾部没有足够未来证据，flush 必须全部 KEEP。
     public func flush() -> [FinalizedTrackPoint] {
-        let result = candidates.map(finalize)
+        let result = candidates.map { finalize($0, provisional: true) }
         candidates.removeAll(keepingCapacity: true)
+        receiptUptimes.removeAll(keepingCapacity: true)
         return result
     }
 
     /// 调用方必须先 flush。此方法只负责确保不跨 Segment 共用窗口。
     public func resetForNewSegment() {
         candidates.removeAll(keepingCapacity: true)
+        receiptUptimes.removeAll(keepingCapacity: true)
     }
 
-    #if DEBUG
     public var pendingCount: Int { candidates.count }
-    #endif
+
+    public func pendingDeadline(maximumWait: TimeInterval) -> TimeInterval? {
+        guard let first = candidates.first, let receipt = receiptUptimes[first.id] else { return nil }
+        return receipt + (maximumWait.isFinite ? max(0.01, maximumWait) : 20)
+    }
 
     private func finalizeOldest() -> TrackCorrectionOutput {
         guard !candidates.isEmpty else { return .pending }
         return .finalized([finalize(candidates.removeFirst())])
     }
 
-    private func finalize(_ candidate: TrackCandidate) -> FinalizedTrackPoint {
+    private func finalize(_ candidate: TrackCandidate, provisional: Bool = false) -> FinalizedTrackPoint {
         FinalizedTrackPoint(
             candidateID: candidate.id, coordinate: candidate.coordinate,
             timestamp: candidate.timestamp,
@@ -173,7 +195,10 @@ public final class TrackWindowCorrector: @unchecked Sendable {
             altitude: candidate.altitude, derivedSpeed: candidate.derivedSpeed,
             course: candidate.course, source: candidate.source,
             motionState: candidate.motionState,
-            finalConfidence: candidate.realtimeConfidence)
+            finalConfidence: candidate.realtimeConfidence,
+            quality: candidate.horizontalAccuracy > TrackConnectionPolicy.maximumConnectionAccuracy
+                ? .degraded : (provisional ? .provisional : .confirmed),
+            systemSpeed: candidate.systemSpeed.isFinite && candidate.systemSpeed >= 0 ? candidate.systemSpeed : nil)
     }
 
     private func isTriSpike(_ p: [TrackCandidate],
@@ -199,7 +224,9 @@ public final class TrackWindowCorrector: @unchecked Sendable {
             deviation: deviation, minimumDeviation: c.minimumSpikeDeviation,
             speedBreak: speedBreak,
             trustConcern: accuracyConcern || detour >= c.extremeDetourRatio)
-        return deviation >= c.minimumSpikeDeviation
+        let coherentSpeed = b.systemSpeed.isFinite && b.systemSpeed >= 0
+            && abs(b.systemSpeed - speed(a, b)) <= max(3, b.systemSpeed * 0.5)
+        return !coherentSpeed && deviation >= c.minimumSpikeDeviation
             && detour >= c.minimumTriDetourRatio
             && turnback >= 110
             && speedBreak
@@ -276,7 +303,9 @@ public final class TrackWindowCorrector: @unchecked Sendable {
             && distance(b, next) <= c.redundantDistance
         let slow = max(b.derivedSpeed, next.derivedSpeed)
             <= c.redundantMaximumSpeed
-        return preservesShape && close && slow && b.motionState != .moving
+        let measuredWalking = b.systemSpeed.isFinite && (0.5...3.5).contains(b.systemSpeed)
+            && (0.5...3.5).contains(speed(a, b)) && (0.5...3.5).contains(speed(b, next))
+        return preservesShape && close && slow && b.motionState != .moving && !measuredWalking
     }
 
     private func evidenceConfidence(detour: Double, threshold: Double,

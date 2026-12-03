@@ -10,15 +10,17 @@ final class FootprintSnapshotMetadata: Sendable {
     let segmentID: String?
     let isSuppressedDuplicate: Bool
     let suppressedBySource: String?
+    let connectionEligible: Bool
 
     init(source: String, trajectoryID: String?, sessionID: String?, segmentID: String?,
-         isSuppressedDuplicate: Bool, suppressedBySource: String?) {
+         isSuppressedDuplicate: Bool, suppressedBySource: String?, connectionEligible: Bool = true) {
         self.source = source
         self.trajectoryID = trajectoryID
         self.sessionID = sessionID
         self.segmentID = segmentID
         self.isSuppressedDuplicate = isSuppressedDuplicate
         self.suppressedBySource = suppressedBySource
+        self.connectionEligible = connectionEligible
     }
 
     static let photo = simple(FootprintSource.photo.rawValue)
@@ -35,10 +37,10 @@ final class FootprintSnapshotMetadata: Sendable {
 
     static func standardIfAvailable(
         source: String, trajectoryID: String?, sessionID: String?, segmentID: String?,
-        isSuppressedDuplicate: Bool, suppressedBySource: String?
+        isSuppressedDuplicate: Bool, suppressedBySource: String?, connectionEligible: Bool = true
     ) -> FootprintSnapshotMetadata? {
         guard trajectoryID == nil, sessionID == nil, segmentID == nil,
-              !isSuppressedDuplicate, suppressedBySource == nil else { return nil }
+              !isSuppressedDuplicate, suppressedBySource == nil, connectionEligible else { return nil }
         switch source {
         case FootprintSource.photo.rawValue: return .photo
         case FootprintSource.csv.rawValue: return .csv
@@ -57,6 +59,7 @@ struct FootprintSnapshotMetadataKey: Hashable, Sendable {
     let segmentID: String?
     let isSuppressedDuplicate: Bool
     let suppressedBySource: String?
+    let connectionEligible: Bool
 }
 
 /// 单次 snapshot materialization 使用的局部驻留池；生命周期不超过构建任务，
@@ -68,23 +71,23 @@ struct FootprintSnapshotMetadataPool {
 
     mutating func metadata(
         source: String, trajectoryID: String?, sessionID: String?, segmentID: String?,
-        isSuppressedDuplicate: Bool, suppressedBySource: String?
+        isSuppressedDuplicate: Bool, suppressedBySource: String?, connectionEligible: Bool = true
     ) -> FootprintSnapshotMetadata {
         if let standard = FootprintSnapshotMetadata.standardIfAvailable(
             source: source, trajectoryID: trajectoryID, sessionID: sessionID,
             segmentID: segmentID, isSuppressedDuplicate: isSuppressedDuplicate,
-            suppressedBySource: suppressedBySource) {
+            suppressedBySource: suppressedBySource, connectionEligible: connectionEligible) {
             return standard
         }
         let key = FootprintSnapshotMetadataKey(
             source: source, trajectoryID: trajectoryID, sessionID: sessionID,
             segmentID: segmentID, isSuppressedDuplicate: isSuppressedDuplicate,
-            suppressedBySource: suppressedBySource)
+            suppressedBySource: suppressedBySource, connectionEligible: connectionEligible)
         if let existing = values[key] { return existing }
         let value = FootprintSnapshotMetadata(
             source: source, trajectoryID: trajectoryID, sessionID: sessionID,
             segmentID: segmentID, isSuppressedDuplicate: isSuppressedDuplicate,
-            suppressedBySource: suppressedBySource)
+            suppressedBySource: suppressedBySource, connectionEligible: connectionEligible)
         values[key] = value
         return value
     }
@@ -106,21 +109,23 @@ public struct FootprintSnapshot: Equatable, Sendable {
     /// 原始点仍保留在统计中；重复来源只从点/线显示层排除。
     public var isSuppressedDuplicate: Bool { metadata.isSuppressedDuplicate }
     public var suppressedBySource: String? { metadata.suppressedBySource }
+    /// Poor measurements remain visible as points, but never create travel edges.
+    public var connectionEligible: Bool { metadata.connectionEligible }
 
     public init(lat: Double, lon: Double, t: Date, source: String = "csv",
                 trajectoryID: String? = nil, sessionID: String? = nil,
                 segmentID: String? = nil, isSuppressedDuplicate: Bool = false,
-                suppressedBySource: String? = nil) {
+                suppressedBySource: String? = nil, connectionEligible: Bool = true) {
         self.lat = lat
         self.lon = lon
         self.t = t
         self.metadata = FootprintSnapshotMetadata.standardIfAvailable(
             source: source, trajectoryID: trajectoryID, sessionID: sessionID,
             segmentID: segmentID, isSuppressedDuplicate: isSuppressedDuplicate,
-            suppressedBySource: suppressedBySource) ?? FootprintSnapshotMetadata(
+            suppressedBySource: suppressedBySource, connectionEligible: connectionEligible) ?? FootprintSnapshotMetadata(
                 source: source, trajectoryID: trajectoryID, sessionID: sessionID,
                 segmentID: segmentID, isSuppressedDuplicate: isSuppressedDuplicate,
-                suppressedBySource: suppressedBySource)
+                suppressedBySource: suppressedBySource, connectionEligible: connectionEligible)
     }
 
     init(lat: Double, lon: Double, t: Date, metadata: FootprintSnapshotMetadata) {
@@ -139,6 +144,7 @@ public struct FootprintSnapshot: Equatable, Sendable {
             && lhs.segmentID == rhs.segmentID
             && lhs.isSuppressedDuplicate == rhs.isSuppressedDuplicate
             && lhs.suppressedBySource == rhs.suppressedBySource
+            && lhs.connectionEligible == rhs.connectionEligible
     }
 }
 
@@ -146,17 +152,11 @@ public struct FootprintSnapshot: Equatable, Sendable {
 public func snapshotStats(_ snaps: [FootprintSnapshot]) -> (count: Int, distanceKM: Double, activeDays: Int, first: Date?, last: Date?) {
     let sorted = snaps.sorted { $0.t < $1.t }
     var days = Set<Int>()
-    var distance = 0.0
+    let distance = TrajectorySummary.from(snapshots: sorted, alreadySorted: true).distanceMeters / 1_000
     let avgMonthSec = 2_629_800.0
     _ = avgMonthSec
-    var prev: (lat: Double, lon: Double, t: Double)?
-    for s in sorted {
-        let t = s.t.timeIntervalSince1970
-        days.insert(Int(t / 86_400))
-        if let p = prev, t - p.t < 43_200 {
-            distance += GeoMath.distanceMeters(from: (p.lat, p.lon), to: (s.lat, s.lon)) / 1000
-        }
-        prev = (lat: s.lat, lon: s.lon, t: t)
+    for s in sorted where s.t.timeIntervalSince1970.isFinite {
+        days.insert(Int(floor(s.t.timeIntervalSince1970 / 86_400)))
     }
     return (sorted.count, distance, days.count, sorted.first?.t, sorted.last?.t)
 }

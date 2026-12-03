@@ -19,7 +19,7 @@ func check(_ cond: Bool, _ name: String, _ detail: String = "") {
 var v2Calendar = Calendar(identifier: .gregorian)
 v2Calendar.timeZone = TimeZone(secondsFromGMT: 0)!
 let v2Date = v2Calendar.date(from: DateComponents(year: 2025, month: 6, day: 1))!
-check(MapTimeScope.choices(currentYear: 2026) == [.all, .year(2026), .year(2025)],
+check(MapTimeScope.choices(currentYear: 2026) == [.today, .all, .year(2026), .year(2025)],
       "V2 时间筛选仅保留全部/今年/去年")
 check(MapTimeScope.year(2025).contains(v2Date, calendar: v2Calendar)
       && !MapTimeScope.year(2024).contains(v2Date, calendar: v2Calendar),
@@ -170,28 +170,25 @@ let insufficientDiagnosis = CoordinateSystemDiagnoser.diagnose(
 check(insufficientDiagnosis.recommendation == nil,
       "诊断样本不足时返回未知")
 
-// ── 地图呈现坐标：原始值始终保留 WGS-84，仅高德系底图显示为 GCJ-02 ──
+// ── 原生 MapKit 保留 WGS-84；只有声明坐标系的自定义瓦片另作转换 ──
 let daliStadium = CoordinateValue(latitude: 25.5969, longitude: 100.22615)
-let daliOnStandardMap = MapCoordinatePresentation.display(
-    daliStadium, targetSystem: .gcj02)
-check(daliOnStandardMap.latitude < daliStadium.latitude - 0.0025
-      && daliOnStandardMap.longitude > daliStadium.longitude + 0.0008,
-      "大陆标准地图按 GCJ-02 呈现坐标")
-let daliRoundTrip = MapCoordinatePresentation.canonical(
-    daliOnStandardMap, sourceSystem: .gcj02)
-check(GeoMath.distanceMeters(
-        from: (daliRoundTrip.latitude, daliRoundTrip.longitude),
-        to: (daliStadium.latitude, daliStadium.longitude)) < 0.5,
-      "地图显示坐标可无损回到原始 WGS-84")
-check(MapCoordinatePresentation.targetSystem(
-        mapType: "standard", customSourceSystem: nil) == .gcj02,
-      "标准地图采用 GCJ-02 呈现")
-check(MapCoordinatePresentation.targetSystem(
-        mapType: "topographic", customSourceSystem: nil) == .wgs84,
-      "户外地图保留 WGS-84 呈现")
-check(MapCoordinatePresentation.targetSystem(
-        mapType: "custom:any", customSourceSystem: .wgs84) == .wgs84,
-      "自定义地图遵循来源坐标声明")
+for type in ["standard", "quiet", "satellite", "topographic"] {
+    let system = MapCoordinatePresentation.targetSystem(mapType: type, customSourceSystem: nil)
+    check(system == .wgs84 && MapCoordinatePresentation.display(daliStadium, targetSystem: system) == daliStadium,
+          "原生地图输入不额外平移 \(type)")
+}
+let customGCJ = MapCoordinatePresentation.targetSystem(mapType: "custom:any", customSourceSystem: .gcj02)
+let daliOnCustomGCJ = MapCoordinatePresentation.display(daliStadium, targetSystem: customGCJ)
+check(customGCJ == .gcj02 && GeoMath.distanceMeters(
+    from: (daliStadium.latitude, daliStadium.longitude),
+    to: (daliOnCustomGCJ.latitude, daliOnCustomGCJ.longitude)) > 250,
+      "声明 GCJ-02 的自定义瓦片仍应用单次转换")
+let daliRoundTrip = MapCoordinatePresentation.canonical(daliOnCustomGCJ, sourceSystem: customGCJ)
+check(GeoMath.distanceMeters(from: (daliRoundTrip.latitude, daliRoundTrip.longitude),
+    to: (daliStadium.latitude, daliStadium.longitude)) < 0.5,
+      "自定义瓦片显示坐标可还原且不修改存储坐标")
+check(MapCoordinatePresentation.targetSystem(mapType: "custom:any", customSourceSystem: .wgs84) == .wgs84,
+      "自定义 WGS-84 来源保持原值")
 
 // ── 距离计算（经度 0.05° ≈ 4.65km @31.23°N）──
 let d = GeoMath.distanceMeters(from: (31.2304, 121.4737), to: (31.2304, 121.5237))
@@ -785,6 +782,8 @@ let genericIframe = #"<iframe src='https://tiles.example.com/{z}/{x}/{y}.png'></
 check(MapSourceInputParser.parse(genericIframe)?.urlTemplate ==
       "https://tiles.example.com/{z}/{x}/{y}.png",
       "地图源-通用iframe提取src")
+
+runRecordedActivityContinuityChecks()
 
 if failed == 0 {
     print("\n✅ ALL TESTS PASSED (\(passed) checks)")

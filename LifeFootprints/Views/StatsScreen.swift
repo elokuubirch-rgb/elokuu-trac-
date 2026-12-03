@@ -12,6 +12,7 @@ struct StatsScreen: View {
     @State private var cachedClusters: [StatsDenseArea] = []
     @State private var hasSummary = false
     @State private var statsRefreshing = true
+    @State private var recordingHealth = RecordingHealthStore.shared
     @State private var persistentLoadGeneration = 0
     @State private var clustersGeneration = 0
     @State private var appliedClusterKey: StatsClusterCacheKey?
@@ -50,6 +51,11 @@ struct StatsScreen: View {
                             ? String(format: "%.0f KM", stats.distanceKM) : "—")
                         statCard("活跃天", hasSummary ? "\(stats.activeDays)" : "—")
                     }
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("自动记录时长").font(.headline)
+                        RecordingDurationRows(summary: recordingHealth.snapshot.durations)
+                    }
+                    .cardStyle()
                     yearlyCard
                     clustersCard
                     if let first = stats.firstDate, let last = stats.lastDate {

@@ -10,7 +10,7 @@ public enum CoordinateReferenceSystem: String, Codable, CaseIterable, Sendable {
     case gcj02
 }
 
-public struct CoordinateValue: Equatable, Sendable {
+public struct CoordinateValue: Equatable, Codable, Sendable {
     public let latitude: Double
     public let longitude: Double
 
@@ -135,24 +135,20 @@ public enum CoordinateTransform {
     }
 }
 
-/// Converts canonical WGS-84 application data at the map rendering boundary only.
-///
-/// Apple/AutoNavi map content in mainland China is presented in GCJ-02, while HealthKit,
-/// Core Location and the persistent store remain canonical WGS-84. Keeping this policy here
-/// prevents display alignment workarounds from leaking into distance, statistics or exports.
+/// Canonical storage stays WGS-84. A native map's presentation frame is established
+/// from paired Core Location / MKUserLocation observations, not its style name or
+/// the user's language. Declared custom tiles retain their own coordinate contract.
 public enum MapCoordinatePresentation {
     public static func targetSystem(
         mapType: String,
-        customSourceSystem: CoordinateReferenceSystem?
+        customSourceSystem: CoordinateReferenceSystem?,
+        nativeSystem: CoordinateReferenceSystem = .wgs84
     ) -> CoordinateReferenceSystem {
         if mapType.hasPrefix("custom:") {
             return customSourceSystem == .gcj02 ? .gcj02 : .wgs84
         }
         if mapType == "topographic" { return .wgs84 }
-        switch mapType {
-        case "standard", "quiet", "satellite": return .gcj02
-        default: return .wgs84
-        }
+        return nativeSystem == .gcj02 ? .gcj02 : .wgs84
     }
 
     public static func display(
@@ -171,6 +167,100 @@ public enum MapCoordinatePresentation {
         guard sourceSystem == .gcj02 else { return displayed }
         return CoordinateTransform.gcj02ToWgs84(
             latitude: displayed.latitude, longitude: displayed.longitude)
+    }
+}
+
+/// A short-lived, unfiltered standard fix used only to calibrate map presentation.
+/// Smoothed/held display positions and recorded history are unsuitable controls.
+public struct MapLocationObservation: Equatable, Sendable {
+    public let coordinate: CoordinateValue
+    public let timestamp: Date
+    public let horizontalAccuracy: Double
+
+    public init(latitude: Double, longitude: Double, timestamp: Date,
+                horizontalAccuracy: Double) {
+        coordinate = CoordinateValue(latitude: latitude, longitude: longitude)
+        self.timestamp = timestamp
+        self.horizontalAccuracy = horizontalAccuracy
+    }
+}
+
+/// Accurate, nearly simultaneous fixes must favour the same frame. An almost
+/// exact pair can confirm immediately; otherwise require two independent pairs.
+/// Testing both residuals rejects motion, stale fixes and unrelated GPS
+/// jumps; a large raw difference alone never implies GCJ-02. No coordinates are
+/// persisted by this calibration and it never changes the recording pipeline.
+public struct NativeMapCoordinateCalibration: Sendable {
+    /// Map providers can replay a recent stationary fix on activation. These
+    /// bounds identify a frame, not a current-position freshness guarantee.
+    public static let maximumObservationAge: TimeInterval = 120
+    public static let maximumPairTimeDifference: TimeInterval = 3
+    public private(set) var confirmedSystem: CoordinateReferenceSystem?
+    public private(set) var diagnostic = "awaitingPair"
+    public private(set) var rawResidualMeters: Double?
+    public private(set) var transformedResidualMeters: Double?
+    private var candidate: CoordinateReferenceSystem?
+    private var lastTimestamp: Date?
+    private var count = 0
+
+    public init() {}
+
+    @discardableResult public mutating func observe(
+        canonical: MapLocationObservation, native: MapLocationObservation,
+        now: Date
+    ) -> CoordinateReferenceSystem? {
+        let timeDifference = abs(canonical.timestamp.timeIntervalSince(native.timestamp))
+        let observations = [canonical, native]
+        rawResidualMeters = nil
+        transformedResidualMeters = nil
+        guard timeDifference <= Self.maximumPairTimeDifference else {
+            diagnostic = "differentMeasurementTimes"; return nil
+        }
+        guard observations.allSatisfy({
+                  GeoMath.isValid(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude)
+                      && $0.horizontalAccuracy.isFinite && $0.horizontalAccuracy >= 0
+                      && $0.horizontalAccuracy <= 25
+              }) else { diagnostic = "invalidOrInaccurate"; return nil }
+        guard observations.allSatisfy({ now.timeIntervalSince($0.timestamp) >= -1
+            && now.timeIntervalSince($0.timestamp) <= Self.maximumObservationAge }) else {
+            diagnostic = "stalePair"; return nil
+        }
+        let wgs = canonical.coordinate
+        let gcj = CoordinateTransform.wgs84ToGcj02(latitude: wgs.latitude, longitude: wgs.longitude)
+        // Outside the approximation's applicability there is no distinguishable
+        // GCJ hypothesis. Leave the current native frame unconfirmed.
+        let separation = distance(wgs, gcj)
+        guard separation >= 100 else { diagnostic = "indistinguishableFrames"; return nil }
+        let rawResidual = distance(wgs, native.coordinate)
+        let shiftedResidual = distance(gcj, native.coordinate)
+        rawResidualMeters = rawResidual
+        transformedResidualMeters = shiftedResidual
+        let winner: CoordinateReferenceSystem = rawResidual <= shiftedResidual ? .wgs84 : .gcj02
+        let best = min(rawResidual, shiftedResidual)
+        let other = max(rawResidual, shiftedResidual)
+        guard best <= max(12, canonical.horizontalAccuracy + native.horizontalAccuracy),
+              other - best >= 100, other >= max(1, best) * 3 else {
+            diagnostic = "ambiguousResiduals"; return nil
+        }
+        let timestamp = min(canonical.timestamp, native.timestamp)
+        if let lastTimestamp, timestamp <= lastTimestamp { diagnostic = "replayedPair"; return nil }
+        if candidate != winner || lastTimestamp.map({ timestamp.timeIntervalSince($0) > 180 }) == true {
+            candidate = winner
+            count = 0
+        }
+        lastTimestamp = timestamp
+        count += 1
+        let strongPair = best <= 5 && separation >= 150
+            && max(canonical.horizontalAccuracy, native.horizontalAccuracy) <= 10
+        guard count >= 2 || strongPair else { diagnostic = "awaitingAgreement"; return nil }
+        diagnostic = "confirmed:\(winner.rawValue)"
+        guard confirmedSystem != winner else { return nil }
+        confirmedSystem = winner
+        return winner
+    }
+
+    private func distance(_ a: CoordinateValue, _ b: CoordinateValue) -> Double {
+        GeoMath.distanceMeters(from: (a.latitude, a.longitude), to: (b.latitude, b.longitude))
     }
 }
 
