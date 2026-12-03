@@ -1750,9 +1750,9 @@ struct MapScreen: View {
         let photoRegionTotal = 0
         #endif
         let matchablePhotos = phRows.filter { $0.regionState == 1 }
-        let photoByID = Dictionary(uniqueKeysWithValues: matchablePhotos.map {
+        let photoByID = Dictionary(matchablePhotos.map {
             ($0.localIdentifier, $0)
-        })
+        }, uniquingKeysWith: { first, _ in first })
         let associationLookup = PhotoTrajectoryAssociationStore.shared.lookup(
             photos: matchablePhotos, safetyRevision: loadSafetyRevision)
         var associationRecords = associationLookup.reusableRecords

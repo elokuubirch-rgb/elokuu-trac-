@@ -533,8 +533,8 @@ struct MapPresentationDiff: Equatable {
 
     static func make(current: [MapRoutePresentationState],
                      desired: [MapRoutePresentationState]) -> Self {
-        let currentByID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0.fingerprint) })
-        let desiredByID = Dictionary(uniqueKeysWithValues: desired.map { ($0.id, $0.fingerprint) })
+        let currentByID = Dictionary(current.map { ($0.id, $0.fingerprint) }, uniquingKeysWith: { first, _ in first })
+        let desiredByID = Dictionary(desired.map { ($0.id, $0.fingerprint) }, uniquingKeysWith: { first, _ in first })
         return Self(
             added: desired.compactMap { currentByID[$0.id] == nil ? $0.id : nil },
             removed: current.compactMap { desiredByID[$0.id] == nil ? $0.id : nil },
