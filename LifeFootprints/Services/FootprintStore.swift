@@ -245,8 +245,8 @@ enum FootprintStore {
         let ids: [String?] = drafts.compactMap(\.captureID).map { Optional($0) }
         let needsLegacy = drafts.contains { $0.captureID == nil || $0.legacyJournalReplay == true }
         let predicate = #Predicate<FootprintPoint> {
-            ids.contains($0.captureID)
-                || (needsLegacy && $0.timestamp >= first && $0.timestamp <= last && sources.contains($0.sourceRaw))
+            $0.timestamp >= first && $0.timestamp <= last
+                && (ids.contains($0.captureID) || (needsLegacy && sources.contains($0.sourceRaw)))
         }
         let existing = try context.fetch(FetchDescriptor<FootprintPoint>(predicate: predicate))
         var identities = Set(existing.map { point in

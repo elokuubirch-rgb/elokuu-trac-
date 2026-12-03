@@ -101,4 +101,51 @@ final class PersistentTrackSpoolTests: XCTestCase {
         XCTAssertTrue(spool.removeAll())
         XCTAssertTrue(PersistentTrackSpool(url: url).pending.isEmpty)
     }
+
+    func testCorruptEntryIsSkippedAndSpoolKeepsAccepting() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = folder.appendingPathComponent("pending.plist")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let spool = PersistentTrackSpool(url: url)
+        XCTAssertTrue(spool.append(point()))
+        XCTAssertTrue(spool.append(point()))
+        let journal = url.appendingPathExtension("journal")
+        let entries = try FileManager.default.contentsOfDirectory(at: journal, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent != "generation.json" }
+        try Data("garbage".utf8).write(to: entries[0])
+        let restarted = PersistentTrackSpool(url: url)
+        XCTAssertEqual(restarted.pending.count, 1)
+        XCTAssertTrue(restarted.append(point()))
+        XCTAssertEqual(restarted.pending.count, 2)
+    }
+
+    func testUnreadableHeaderIsQuarantinedAndSpoolKeepsAccepting() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = folder.appendingPathComponent("pending.plist")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        XCTAssertTrue(PersistentTrackSpool(url: url).append(point()))
+        try Data("garbage".utf8).write(to: url.appendingPathExtension("journal").appendingPathComponent("generation.json"))
+        let restarted = PersistentTrackSpool(url: url)
+        XCTAssertTrue(restarted.pending.isEmpty)
+        XCTAssertTrue(restarted.append(point()))
+        XCTAssertEqual(restarted.pending.count, 1)
+        XCTAssertEqual(PersistentTrackSpool(url: url).pending.count, 1)
+        let siblings = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertTrue(siblings.contains { $0.contains(".bad-") })
+    }
+
+    func testAcknowledgeIsIdempotentAndSurvivesRemovalFailure() throws {
+        final class FailRemoval: FileManager, @unchecked Sendable {
+            override func removeItem(at url: URL) throws { throw CocoaError(.fileWriteNoPermission) }
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = folder.appendingPathComponent("pending.plist")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let spool = PersistentTrackSpool(url: url, manager: FailRemoval())
+        XCTAssertTrue(spool.append(point()))
+        let accepted = spool.pending
+        XCTAssertTrue(spool.acknowledge(accepted))
+        XCTAssertTrue(spool.pending.isEmpty)
+        XCTAssertTrue(spool.acknowledge(accepted))
+    }
 }

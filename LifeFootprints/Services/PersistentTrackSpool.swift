@@ -37,6 +37,8 @@ final class PersistentTrackSpool: @unchecked Sendable {
     private var diskBytes = 0
     private var error: String?
     private var lastSavedAt: Date?
+    private var verifiedHeaderStamp: Date?
+    private var directoryReady = false
 
     init(url: URL, manager: FileManager = .default,
          maximumRecords: Int = 50_000, maximumBytes: Int = 64 * 1_024 * 1_024) {
@@ -44,7 +46,7 @@ final class PersistentTrackSpool: @unchecked Sendable {
         self.manager = manager
         self.maximumRecords = max(1, maximumRecords)
         self.maximumBytes = max(1_024, maximumBytes)
-        do { try load() } catch { entries = []; self.error = "journalUnreadable" }
+        do { try load() } catch { quarantine() }
     }
 
     var pending: [FootprintDraft] { lock.withLock { entries.map(\.draft) } }
@@ -61,7 +63,6 @@ final class PersistentTrackSpool: @unchecked Sendable {
             do {
                 guard GeoMath.isValid(latitude: draft.latitude, longitude: draft.longitude),
                       draft.timestamp.timeIntervalSince1970.isFinite else { error = "invalidObservation"; return nil }
-                guard error != "journalUnreadable" else { return nil }
                 try ensureCurrentGeneration()
                 guard entries.count < maximumRecords, nextSequence < UInt64.max else { error = "journalFull"; return nil }
                 var accepted = draft
@@ -76,7 +77,7 @@ final class PersistentTrackSpool: @unchecked Sendable {
                 captureIDs.insert(accepted.captureID!)
                 nextSequence += 1
                 diskBytes += data.count
-                error = nil
+                if error != "journalQuarantined" { error = nil }
                 return accepted
             } catch { self.error = "journalWriteFailed"; return nil }
         }
@@ -87,19 +88,20 @@ final class PersistentTrackSpool: @unchecked Sendable {
         lock.withLock {
             do {
                 try ensureCurrentGeneration()
-                guard !committed.isEmpty, entries.map(\.draft).starts(with: committed) else { return false }
+                guard !committed.isEmpty else { return false }
+                let ids = Set(committed.compactMap(\.captureID))
+                let doomed = entries.filter { $0.draft.captureID.map(ids.contains) == true }
                 let now = Date()
                 var header = Header(version: 2, generation: generation)
                 header.lastSavedAt = now
-                try write(try JSONEncoder().encode(header), to: headerURL)
-                lastSavedAt = now
-                for entry in entries.prefix(committed.count) {
-                    let file = file(for: entry)
-                    if manager.fileExists(atPath: file.path) { try manager.removeItem(at: file) }
+                if (try? write(try JSONEncoder().encode(header), to: headerURL)) != nil {
+                    lastSavedAt = now
+                    verifiedHeaderStamp = headerStamp()
                 }
-                for draft in committed { if let id = draft.captureID { captureIDs.remove(id) } }
-                entries.removeFirst(committed.count)
-                diskBytes = try byteCount()
+                for entry in doomed { try? manager.removeItem(at: file(for: entry)) }
+                captureIDs.subtract(ids)
+                entries.removeAll { $0.draft.captureID.map(ids.contains) == true }
+                diskBytes = (try? byteCount()) ?? diskBytes
                 error = nil
                 return true
             } catch { self.error = "journalAckFailed"; return false }
@@ -110,7 +112,7 @@ final class PersistentTrackSpool: @unchecked Sendable {
     func removeAll() -> Bool {
         lock.withLock {
             do {
-                if error != "journalUnreadable" { try ensureCurrentGeneration() }
+                try ensureCurrentGeneration()
                 let replacement = UUID()
                 try write(try JSONEncoder().encode(Header(version: 2, generation: replacement)), to: headerURL)
                 generation = replacement
@@ -123,6 +125,7 @@ final class PersistentTrackSpool: @unchecked Sendable {
                     try? manager.removeItem(at: file)
                 }
                 if manager.fileExists(atPath: url.path) { try? manager.removeItem(at: url) }
+                verifiedHeaderStamp = headerStamp()
                 diskBytes = try byteCount()
                 error = nil
                 return true
@@ -130,15 +133,43 @@ final class PersistentTrackSpool: @unchecked Sendable {
         }
     }
 
+    private func headerStamp() -> Date? {
+        (try? manager.attributesOfItem(atPath: headerURL.path))?[.modificationDate] as? Date
+    }
+
     private func ensureCurrentGeneration() throws {
         if manager.fileExists(atPath: headerURL.path) {
+            if let stamp = headerStamp(), stamp == verifiedHeaderStamp { return }
             let header = try JSONDecoder().decode(Header.self, from: Data(contentsOf: headerURL))
             guard header.version == 2, header.generation == generation else { throw CocoaError(.fileWriteUnknown) }
+            verifiedHeaderStamp = headerStamp()
         } else {
             guard entries.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
             try write(try JSONEncoder().encode(Header(version: 2, generation: generation)), to: headerURL)
+            verifiedHeaderStamp = headerStamp()
             diskBytes = try byteCount()
         }
+    }
+
+    private func quarantine() {
+        let suffix = ".bad-" + UUID().uuidString
+        for item in [directory, url] where manager.fileExists(atPath: item.path) {
+            try? manager.moveItem(at: item, to: item.deletingLastPathComponent()
+                .appendingPathComponent(item.lastPathComponent + suffix))
+        }
+        entries = []
+        captureIDs = []
+        nextSequence = 0
+        diskBytes = 0
+        lastSavedAt = nil
+        verifiedHeaderStamp = nil
+        directoryReady = false
+        generation = UUID()
+        if manager.fileExists(atPath: headerURL.path) {
+            try? write(try JSONEncoder().encode(Header(version: 2, generation: generation)), to: headerURL)
+            verifiedHeaderStamp = headerStamp()
+        }
+        error = "journalQuarantined"
     }
 
     private func load() throws {
@@ -151,23 +182,30 @@ final class PersistentTrackSpool: @unchecked Sendable {
             diskBytes = try byteCount()
             let currentFiles = filenames.filter { $0.lastPathComponent.hasPrefix(generation.uuidString + "--") }
             guard currentFiles.count <= maximumRecords, diskBytes <= maximumBytes else { throw CocoaError(.fileReadTooLarge) }
+            var seenIDs = Set<String>()
+            var seenSequences = Set<UInt64>()
+            var skipped = 0
             for file in currentFiles {
-                let entry = try JSONDecoder().decode(Entry.self, from: Data(contentsOf: file))
-                guard entry.generation == generation, let id = entry.draft.captureID, UUID(uuidString: id) != nil,
+                guard let data = try? Data(contentsOf: file),
+                      let entry = try? JSONDecoder().decode(Entry.self, from: data),
+                      entry.generation == generation, let id = entry.draft.captureID, UUID(uuidString: id) != nil,
                       file.lastPathComponent == self.file(for: entry).lastPathComponent,
                       GeoMath.isValid(latitude: entry.draft.latitude, longitude: entry.draft.longitude),
-                      entry.draft.timestamp.timeIntervalSince1970.isFinite else { throw CocoaError(.fileReadCorruptFile) }
+                      entry.draft.timestamp.timeIntervalSince1970.isFinite,
+                      entry.sequence != UInt64.max,
+                      seenIDs.insert(id).inserted, seenSequences.insert(entry.sequence).inserted else {
+                    skipped += 1
+                    continue
+                }
                 entries.append(entry)
             }
             entries.sort { $0.sequence < $1.sequence }
-            captureIDs = Set(entries.compactMap(\.draft.captureID))
-            guard entries.count <= maximumRecords,
-                  Set(entries.compactMap(\.draft.captureID)).count == entries.count,
-                  Set(entries.map(\.sequence)).count == entries.count,
-                  entries.last?.sequence != UInt64.max else { throw CocoaError(.fileReadCorruptFile) }
+            captureIDs = seenIDs
+            if skipped > 0 { error = "journalEntriesSkipped" }
             nextSequence = (entries.last?.sequence).map { $0 + 1 } ?? 0
             diskBytes = try byteCount()
             guard diskBytes <= maximumBytes else { throw CocoaError(.fileReadTooLarge) }
+            verifiedHeaderStamp = headerStamp()
         } else if manager.fileExists(atPath: directory.path) {
             throw CocoaError(.fileReadCorruptFile)
         } else if manager.fileExists(atPath: url.path) {
@@ -213,11 +251,20 @@ final class PersistentTrackSpool: @unchecked Sendable {
 
     private func byteCount() throws -> Int {
         try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])
+            .filter { $0.lastPathComponent == "generation.json" || $0.lastPathComponent.hasPrefix(generation.uuidString + "--") }
             .reduce(0) { try $0 + ($1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
     }
 
     private func write(_ data: Data, to file: URL) throws {
-        try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        if !directoryReady {
+            try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            directoryReady = true
+        }
+        do {
+            try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch {
+            directoryReady = false
+            throw error
+        }
     }
 }

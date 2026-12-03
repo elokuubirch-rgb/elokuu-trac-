@@ -33,6 +33,8 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     private var backgroundAuthorizationRequestInProgress = false
     private var pendingAuthorizationCompletion: ((Bool) -> Void)?
     private var precisionBurstStopTask: Task<Void, Never>?
+    private var idleDrainTask: Task<Void, Never>?
+    private static let idleDrainDelay: Duration = .seconds(150)
 
     private(set) var authorization: CLAuthorizationStatus = .notDetermined
     private(set) var accuracyAuthorization: CLAccuracyAuthorization = .fullAccuracy
@@ -131,7 +133,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             if isBackgroundLocationEnabled { startStandardUpdates() }
             else { stopStandardUpdates() }
         } else {
-            flushCleanTrack(reason: "lifecycle")
+            flushCleanTrackInBackgroundTask(reason: "lifecycle")
             if !backgroundEnabled { stopStandardUpdates() }
             else {
                 apply(backgroundPolicy.resume(now: Date(), appIsActive: false))
@@ -372,6 +374,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         let routesTrack = LocationCaptureRoutingPolicy.shouldProcessTrack(
             source: sample.source, lastStandardReceivedAt: lastStandardReceivedAt,
             now: sample.receivedAt ?? Date())
+        let stationaryTransitions = pipeline.metrics.stationaryTransitionCount
         let output = pipeline.process(sample, wantsDisplay: wantsDisplay,
                                       wantsTrack: backgroundEnabled && routesTrack,
                                       configuration: configuration)
@@ -396,9 +399,15 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         enqueueFinalized(output.finalizedTrackPoints)
         if let reason = output.segmentBreakReason {
             if reason == .sessionBoundary || reason == .locationRestart {
-                trackWriter.flush(reason: reason.rawValue)
+                trackWriter.submitFlush(reason: reason.rawValue)
             }
             recorder.beginNewSegment(reason)
+        }
+        if backgroundEnabled, routesTrack {
+            if pipeline.metrics.stationaryTransitionCount != stationaryTransitions {
+                flushCleanTrack(reason: "stationary")
+            }
+            scheduleIdleDrain()
         }
         if backgroundEnabled {
             let observedSpeed: Double? = switch output.realtimeDecision {
@@ -456,7 +465,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     private func enqueueFinalized(_ points: [FinalizedTrackPoint]) {
         for point in points {
             let draft = recorder.draft(for: point)
-            trackWriter.append(draft)
+            trackWriter.submit(draft)
             #if DEBUG
             appLog.debug("[Location.Segment] session=\(draft.sessionID ?? "nil") segment=\(draft.segmentID ?? "nil") candidate=\(point.candidateID)")
             #endif
@@ -468,11 +477,42 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         publishLiveTrack()
         evidenceStore?.recordFinalized(points)
         enqueueFinalized(points)
-        trackWriter.flush(reason: reason)
+        trackWriter.submitFlush(reason: reason)
         persistDiagnostics()
         if resetTrackState {
             pipeline.resetTrackState()
             recorder.reset()
+        }
+    }
+
+    private final class BackgroundTaskBox: @unchecked Sendable {
+        var identifier = UIBackgroundTaskIdentifier.invalid
+        @MainActor func end() {
+            guard identifier != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(identifier)
+            identifier = .invalid
+        }
+    }
+
+    private func flushCleanTrackInBackgroundTask(reason: String) {
+        let box = BackgroundTaskBox()
+        box.identifier = UIApplication.shared.beginBackgroundTask(withName: "track-flush") {
+            Task { @MainActor in box.end() }
+        }
+        flushCleanTrack(reason: reason)
+        let writer = trackWriter
+        Task { @MainActor in
+            await writer.waitUntilDrained()
+            box.end()
+        }
+    }
+
+    private func scheduleIdleDrain() {
+        idleDrainTask?.cancel()
+        idleDrainTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.idleDrainDelay)
+            guard !Task.isCancelled, let self, self.backgroundEnabled else { return }
+            self.flushCleanTrack(reason: "idle-drain")
         }
     }
 
@@ -498,6 +538,10 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         guard manager === self.manager else {
             appLog.warning("[Loc] 辅助唤醒定位失败；标准记录链路不被重置")
+            return
+        }
+        if let transient = error as? CLError, transient.code == .locationUnknown || transient.code == .network {
+            appLog.warning("[Loc] 暂时无法定位，等待系统继续: \(error.localizedDescription)")
             return
         }
         flushCleanTrack(reason: "location-restart")

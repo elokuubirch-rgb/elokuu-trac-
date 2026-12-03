@@ -14,6 +14,8 @@ final class TrackPointBatchWriter: @unchecked Sendable {
     private var timer: DispatchWorkItem?
     private var timerGeneration: UInt64 = 0
     private var resetWaiters: [CheckedContinuation<Bool, Never>] = []
+    private var drainWaiters: [CheckedContinuation<Void, Never>] = []
+    private let ioQueue = DispatchQueue(label: "TrackPointBatchWriter.io", qos: .utility)
     private var lastPersistenceFailure: String?
 
     init(spool: PersistentTrackSpool? = nil,
@@ -65,6 +67,27 @@ final class TrackPointBatchWriter: @unchecked Sendable {
         }
         start(work, reason: "count")
         return accepted
+    }
+
+    func submit(_ draft: FootprintDraft) {
+        ioQueue.async { [self] in append(draft) }
+    }
+
+    func submitFlush(reason: String) {
+        ioQueue.async { [self] in flush(reason: reason) }
+    }
+
+    func waitUntilDrained() async {
+        await withCheckedContinuation { continuation in
+            ioQueue.async { [self] in
+                let idle = lock.withLock { () -> Bool in
+                    if container == nil || (buffer.pendingCount == 0 && buffer.inFlight == nil) { return true }
+                    drainWaiters.append(continuation)
+                    return false
+                }
+                if idle { continuation.resume() }
+            }
+        }
     }
 
     func flush(reason: String) {
@@ -132,27 +155,32 @@ final class TrackPointBatchWriter: @unchecked Sendable {
         guard let work else { return }
         Task.detached(priority: .utility) { [self] in
             let saved = await persist(work.batch.drafts, work.container)
-            let completion = lock.withLock { () -> (Work?, [CheckedContinuation<Bool, Never>], Int) in
-                var consumed = saved
+            if saved, self.spool?.acknowledge(work.batch.drafts) == false {
+                appLog.error("[TrackSpool] 数据库已保存，但暂存确认失败；下次恢复将由精确去重保护")
+            }
+            let completion = lock.withLock { () -> (Work?, [CheckedContinuation<Bool, Never>], [CheckedContinuation<Void, Never>], Int) in
                 lastPersistenceFailure = saved ? nil : "databaseWriteFailed"
-                if saved, !buffer.isResetting, self.spool?.acknowledge(work.batch.drafts) == false {
-                    appLog.error("[TrackSpool] 数据库已保存，但暂存确认失败；下次恢复将由精确去重保护")
-                    consumed = false
-                }
-                buffer.complete(batchID: work.batch.id, succeeded: consumed,
+                buffer.complete(batchID: work.batch.id, succeeded: saved,
                                 at: ProcessInfo.processInfo.systemUptime)
                 var waiters: [CheckedContinuation<Bool, Never>] = []
                 if buffer.finishResetIfIdle() {
                     waiters = resetWaiters
                     resetWaiters.removeAll()
                 }
-                return (prepareWorkLocked(), waiters, buffer.pendingCount)
+                let next = prepareWorkLocked()
+                var drained: [CheckedContinuation<Void, Never>] = []
+                if next == nil, buffer.pendingCount == 0, buffer.inFlight == nil {
+                    drained = drainWaiters
+                    drainWaiters.removeAll()
+                }
+                return (next, waiters, drained, buffer.pendingCount)
             }
             for waiter in completion.1 { waiter.resume(returning: true) }
+            for waiter in completion.2 { waiter.resume() }
             if saved {
                 appLog.info("[TrackBatch] \(reason) 已保存 \(work.batch.drafts.count) 点")
             } else {
-                appLog.error("[TrackBatch] \(reason) 保存失败，待重试 \(completion.2) 点")
+                appLog.error("[TrackBatch] \(reason) 保存失败，待重试 \(completion.3) 点")
             }
             start(completion.0, reason: "drain/retry")
         }
