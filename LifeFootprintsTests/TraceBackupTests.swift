@@ -129,11 +129,30 @@ final class TraceBackupTests: XCTestCase {
 
         XCTAssertThrowsError(try TraceBackupService.create(
             from: container, directory: directory, beforePublish: {
-                DataRevisionStore.commit([.trajectory], reason: "backup-test", publish: false)
+                DataRevisionStore.commit([.trajectory], reason: "backup-test", invalidatesDisplay: false)
             })) { error in
                 XCTAssertTrue(error is TraceBackupService.Failure)
         }
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
+    func testRecordingCommitDuringBackupDoesNotFailIt() throws {
+        let container = try makeContainer()
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = "dataRevision.trajectory.v1"
+        let previous = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let previous { UserDefaults.standard.set(previous, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+
+        let file = try TraceBackupService.create(
+            from: container, directory: directory, beforePublish: {
+                DataRevisionStore.commit([.trajectory, .place, .stats], reason: "FootprintStore.trackBatch",
+                                         invalidatesDisplay: false)
+            })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
     }
 
     func testFutureFormatVersionIsRejected() throws {

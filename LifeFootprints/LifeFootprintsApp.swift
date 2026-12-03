@@ -58,7 +58,7 @@ struct LifeFootprintsApp: App {
                 atPath: TraceRestoreRequest.directory(for: configuration.url).path)
         }, cancelRestore: {
             try TraceRestoreRequest.cancel(for: configuration.url)
-        }) {
+        }, deferStart: true) {
             #if DEBUG
             if ProcessInfo.processInfo.environment["FP_UI_TEST"] == "1",
                ProcessInfo.processInfo.environment["FP_STARTUP_FAILURE"] == "1" {
@@ -66,7 +66,7 @@ struct LifeFootprintsApp: App {
             }
             #endif
             let container = try TraceStoreStartup.open(configuration: configuration,
-                                                       finalizeRestore: TraceRestoreMaintenance.finish)
+                                                       finalizeRestore: TraceRestoreMaintenance.finishOnMain)
             #if DEBUG && targetEnvironment(simulator)
             if configuration.isStoredInMemoryOnly,
                ProcessInfo.processInfo.environment["FP_EVIDENCE_FIXTURE"] == "1" {
@@ -78,7 +78,7 @@ struct LifeFootprintsApp: App {
             return container
         }
         _startup = State(initialValue: state)
-        if let container = state.container { Self.startServices(container: container) }
+        Task { @MainActor in await state.start { Self.startServices(container: $0) } }
     }
 
     private static func startServices(container: ModelContainer) {
@@ -131,6 +131,9 @@ struct LifeFootprintsApp: App {
                 .id(appLanguage.rawValue)
                 .environment(\.locale, appLanguage.locale)
                 .modelContainer(container)
+            } else if startup.diagnostic.isEmpty {
+                StoreOpeningView()
+                    .environment(\.locale, appLanguage.locale)
             } else {
                 StoreStartupFailureView(diagnostic: startup.diagnostic, isRetrying: startup.isRetrying,
                                         retry: {

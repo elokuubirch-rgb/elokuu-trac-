@@ -7,7 +7,6 @@ enum TraceStoreStartup {
             .appendingPathComponent("Trace-restore-transaction", isDirectory: true)
     }
 
-    @MainActor
     static func open(configuration: ModelConfiguration = ModelConfiguration(),
                      defaults: UserDefaults = .standard,
                      finalizeRestore: () throws -> Void = {}) throws -> ModelContainer {

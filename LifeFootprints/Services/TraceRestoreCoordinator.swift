@@ -8,7 +8,6 @@ enum TraceRestoreCoordinator {
         let after: TraceRestoreUserState
     }
 
-    @MainActor
     static func open(configuration: ModelConfiguration, defaults: UserDefaults,
                      finalize: () throws -> Void,
                      afterStep: ((Step) throws -> Void)? = nil) throws -> ModelContainer {
@@ -17,6 +16,9 @@ enum TraceRestoreCoordinator {
         let transaction = TraceStoreStartup.transactionDirectory(for: live)
         let request = TraceRestoreRequest.directory(for: live)
         let stateURL = transaction.appendingPathComponent("user-state.json")
+
+        TraceRestoreStoreSwap.discardAbandonedStages(beside: transaction)
+        try TraceRestoreStoreSwap.discardUnjournaledTransaction(at: transaction)
 
         if files.fileExists(atPath: transaction.path) {
             if files.fileExists(atPath: stateURL.path) {
@@ -36,9 +38,6 @@ enum TraceRestoreCoordinator {
                     defaults.set("completed", forKey: "traceRestoreLastOutcome")
                 }
             } else {
-                guard files.fileExists(atPath: transaction.appendingPathComponent("journal.json").path) else {
-                    throw TraceRestoreStoreSwap.Failure.missingJournal
-                }
                 try TraceRestoreStoreSwap.recoverIfNeeded(liveStore: live, in: transaction)
             }
         }
