@@ -19,12 +19,17 @@ struct PhotoAssetMetadata: Sendable {
 @MainActor
 enum PhotoThumbnailGenerator {
     nonisolated private static let cacheEpochs = PhotoCacheEpochs()
+    nonisolated private static let memoryCache = ThumbnailMemoryCache()
 
     nonisolated static func invalidateCachedImages(ids: Set<String>) {
-        for id in ids { cacheEpochs.invalidate(id: id, url: cacheURL(localID: id)) }
+        for id in ids {
+            cacheEpochs.invalidate(id: id, url: cacheURL(localID: id))
+            memoryCache.remove(id: id)
+        }
     }
 
     nonisolated static func clearLocalCache() {
+        memoryCache.removeAll()
         let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Thumbs", isDirectory: true)
         try? FileManager.default.removeItem(at: directory)
@@ -132,7 +137,9 @@ enum PhotoThumbnailGenerator {
             // 无论本地是否有原图，都更新状态，避免死循环重试打爆内存与 CPU
             guard LocalImportCoordinator.shared.isCurrent(token), revision == DataRevisionStore.snapshot().photo else { return }
             record.thumbState = 1
-            try? record.modelContext?.save()
+            do { try record.modelContext?.save() } catch {
+                appLog.error("[Thumb] 缩略图状态保存失败：\(error.localizedDescription, privacy: .public)")
+            }
             done += 1
         }
         appLog.info("[Thumb] 缩略图生成批次：\(done) / \(pending.count)")
@@ -141,10 +148,19 @@ enum PhotoThumbnailGenerator {
     /// 取一张照片的缩略图：文件缓存优先；缺失时 PHImageManager 即时请求
     /// （nonisolated：供照片架等后台线程调用，避免主线程解码；允许网络取 iCloud 缩略图）
     nonisolated static func thumbnailImage(for record: PhotoRecord) async -> UIImage? {
+        let localID = record.localIdentifier
+        let epoch = cacheEpochs.epoch(id: localID)
+        if let cached = memoryCache.image(id: localID, epoch: epoch) { return cached }
         if let path = record.thumbnailPath, let image = UIImage(contentsOfFile: path) {
-            return image
+            let decoded = image.preparingForDisplay() ?? image
+            memoryCache.store(decoded, id: localID, epoch: epoch)
+            return decoded
         }
-        return await fetchThumbnail(localID: record.localIdentifier, allowNetwork: true)
+        guard let fetched = await fetchThumbnail(localID: localID, allowNetwork: true) else { return nil }
+        if cacheEpochs.isCurrent(id: localID, epoch: epoch) {
+            memoryCache.store(fetched, id: localID, epoch: epoch)
+        }
+        return fetched
     }
 
     /// 按 id 直接取图（聚合标记/探索卡牌缩略图后备）。
@@ -152,15 +168,20 @@ enum PhotoThumbnailGenerator {
     /// 随用户浏览节奏写入，避免全量生成导致磁盘写入超限被杀。
     nonisolated static func image(localID: String) async -> UIImage? {
         let epoch = cacheEpochs.epoch(id: localID)
+        if let cached = memoryCache.image(id: localID, epoch: epoch) { return cached }
         let url = cacheURL(localID: localID)
         if let img = UIImage(contentsOfFile: url.path), cacheEpochs.isCurrent(id: localID, epoch: epoch) {
-            return img
+            // 在后台线程先解码，避免首次绘制时在主线程解 JPEG 造成掉帧。
+            let decoded = img.preparingForDisplay() ?? img
+            memoryCache.store(decoded, id: localID, epoch: epoch)
+            return decoded
         }
         guard let img = await fetchThumbnail(localID: localID, allowNetwork: true) else { return nil }
         guard cacheEpochs.isCurrent(id: localID, epoch: epoch) else { return nil }
         if let data = img.jpegData(compressionQuality: 0.75) {
             cacheEpochs.write(data, id: localID, epoch: epoch, url: url)
         }
+        memoryCache.store(img, id: localID, epoch: epoch)
         return img
     }
 
@@ -324,4 +345,39 @@ private final class PhotoCacheEpochs: @unchecked Sendable {
             try? FileManager.default.removeItem(at: url)
         }
     }
+}
+
+/// 已解码缩略图的内存缓存。NSCache 线程安全，系统内存紧张时会自动清理。
+/// 键带上失效纪元，照片被替换后旧图不会再命中。
+private final class ThumbnailMemoryCache: @unchecked Sendable {
+    private let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 300
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+    private let lock = NSLock()
+    private var epochsByID: [String: Int] = [:]
+
+    func image(id: String, epoch: Int) -> UIImage? {
+        cache.object(forKey: Self.key(id, epoch))
+    }
+
+    func store(_ image: UIImage, id: String, epoch: Int) {
+        let pixels = image.size.width * image.scale * image.size.height * image.scale
+        cache.setObject(image, forKey: Self.key(id, epoch), cost: Int(pixels) * 4)
+        lock.withLock { epochsByID[id] = epoch }
+    }
+
+    func remove(id: String) {
+        guard let epoch = lock.withLock({ epochsByID.removeValue(forKey: id) }) else { return }
+        cache.removeObject(forKey: Self.key(id, epoch))
+    }
+
+    func removeAll() {
+        cache.removeAllObjects()
+        lock.withLock { epochsByID.removeAll() }
+    }
+
+    private static func key(_ id: String, _ epoch: Int) -> NSString { "\(id)#\(epoch)" as NSString }
 }

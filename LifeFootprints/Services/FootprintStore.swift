@@ -105,7 +105,10 @@ enum FootprintStore {
                 || d.source == FootprintSource.gps.rawValue
                 || d.source == FootprintSource.csv.rawValue
         }
-        do { try context.save() } catch { return 0 }
+        do { try context.save() } catch {
+            appLog.error("[FootprintStore] 导入保存失败（\(added) 条）：\(error.localizedDescription, privacy: .public)")
+            return 0
+        }
         if added > 0 {
             var domains: DataRevisionDomains = [.place, .stats]
             if insertedTrajectory { domains.insert(.trajectory) }
@@ -314,7 +317,10 @@ enum FootprintStore {
                 || $0.sourceRaw == FootprintSource.csv.rawValue
         }
         for p in all { context.delete(p) }
-        do { try context.save() } catch { return }
+        do { try context.save() } catch {
+            appLog.error("[FootprintStore] 清空足迹保存失败：\(error.localizedDescription, privacy: .public)")
+            return
+        }
         var domains: DataRevisionDomains = [.place, .stats]
         if affectedTrajectory { domains.insert(.trajectory) }
         DataRevisionStore.commit(domains, reason: "FootprintStore.deleteAll")

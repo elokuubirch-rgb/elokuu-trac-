@@ -255,18 +255,21 @@ public enum RoadGeometryCandidateSelector {
 
     private static func score(_ geometry: [RoadGeometryCoordinate],
                               observations: [TrajectoryPoint]) -> Double {
-        guard !observations.isEmpty else { return length(geometry) }
+        guard let first = observations.first, let last = observations.last else { return length(geometry) }
+        // 线段只算一次；原来每个观测点都重建一遍整条线段数组。
+        let segments = geometrySegments(geometry)
         let displacement = observations.reduce(0.0) { total, point in
-            let nearest = geometrySegments(geometry).map { start, end in
-                distance(point: point, to: start, end: end)
-            }.min() ?? .infinity
+            var nearest = Double.infinity
+            for (start, end) in segments {
+                nearest = min(nearest, distance(point: point, to: start, end: end))
+            }
             let accuracy = min(50, max(5, point.horizontalAccuracy ?? 15))
             let normalized = nearest / accuracy
             return total + normalized * normalized
         } / Double(observations.count)
         let direct = GeoMath.distanceMeters(
-            from: (observations.first!.latitude, observations.first!.longitude),
-            to: (observations.last!.latitude, observations.last!.longitude))
+            from: (first.latitude, first.longitude),
+            to: (last.latitude, last.longitude))
         let detour = direct > 1 ? max(0, length(geometry) / direct - 1) : 0
         return displacement + detour * 2
     }

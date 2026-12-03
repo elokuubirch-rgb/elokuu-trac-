@@ -86,7 +86,9 @@ enum RegionService {
                 consecutiveFailures += 1
                 appLog.info("[Region] 网格失败（限速/网络）→ 退避 3s，保持待处理")
             }
-            try? working.save()
+            do { try working.save() } catch {
+                appLog.error("[Region] 地区结果保存失败：\(error.localizedDescription, privacy: .public)")
+            }
             if consecutiveFailures >= 5 { break }
             try? await Task.sleep(nanoseconds: UInt64((outcome == .failure ? 3.0 : 0.4) * 1e9))
         }
