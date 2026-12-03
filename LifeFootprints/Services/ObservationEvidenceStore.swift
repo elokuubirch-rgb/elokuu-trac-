@@ -151,7 +151,7 @@ final class ObservationEvidenceStore {
             && (sample.receivedAt?.timeIntervalSince1970.isFinite ?? true)
     }
 
-    static func fingerprint(_ configuration: LocationFilterConfiguration) throws -> String {
+    nonisolated static func fingerprint(_ configuration: LocationFilterConfiguration) throws -> String {
         let encoder = JSONEncoder()
         guard var object = try JSONSerialization.jsonObject(with: encoder.encode(configuration)) as? [String: Any]
         else { throw CocoaError(.coderInvalidValue) }

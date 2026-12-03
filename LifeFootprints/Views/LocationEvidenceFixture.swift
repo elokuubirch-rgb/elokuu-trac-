@@ -3,7 +3,7 @@ import Foundation
 import SwiftData
 
 enum LocationEvidenceFixture {
-    @MainActor static func seed(container: ModelContainer) throws {
+    static func seed(container: ModelContainer) throws {
         let context = ModelContext(container)
         guard try context.fetchCount(FetchDescriptor<LocationObservation>()) == 0 else { return }
         let fixtureDate = ProcessInfo.processInfo.environment["FP_EVIDENCE_REPROCESS_FIXTURE"] == "1"

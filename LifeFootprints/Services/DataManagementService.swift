@@ -7,7 +7,7 @@ extension Notification.Name {
 
 @MainActor
 enum DataManagementService {
-    private static let deleteBatchSize = 5_000
+    nonisolated private static let deleteBatchSize = 5_000
 
     nonisolated private static func deleteInBatches<Model: PersistentModel>(
         _ type: Model.Type, container: ModelContainer
