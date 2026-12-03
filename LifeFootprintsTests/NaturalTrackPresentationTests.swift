@@ -88,4 +88,20 @@ final class NaturalTrackPresentationTests: XCTestCase {
             presentationSystem: .wgs84, usesPersistentLODCache: false, matchedSegments: [:], includes: { _ in true })
         XCTAssertTrue(result.routes.isEmpty, "A stale segment ID is not evidence of continuous recording")
     }
+
+    func testRouteGeometryPrecomputesBoundsAndClusterContentComparison() {
+        let geometry = ZoomAwareRouteGeometry(coordinates: [
+            CLLocationCoordinate2D(latitude: 22.68, longitude: 113.99),
+            CLLocationCoordinate2D(latitude: 22.69, longitude: 114.00)
+        ])
+        XCTAssertFalse(geometry.boundingMapRect.isNull)
+        XCTAssertTrue(geometry.boundingMapRect.contains(geometry.rawPoints[0]))
+        XCTAssertTrue(ZoomAwareRouteGeometry(coordinates: []).boundingMapRect.isNull)
+        let a = PhotoCluster(id: "1|a", level: .spot, name: "a", count: 2, visits: 1, lat: 1, lon: 2,
+                             isCountryLevel: false, thumbPath: nil, sampleIds: nil)
+        let b = PhotoCluster(id: "1|a", level: .spot, name: "a", count: 3, visits: 1, lat: 1, lon: 2,
+                             isCountryLevel: false, thumbPath: nil, sampleIds: nil)
+        XCTAssertTrue(a.hasSameContent(as: a))
+        XCTAssertFalse(a.hasSameContent(as: b))
+    }
 }
