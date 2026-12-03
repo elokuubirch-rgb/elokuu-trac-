@@ -1088,15 +1088,16 @@ struct MapScreen: View {
                 displayedPlaceRevision = nil
                 SnapshotCache.pointSnapshots = []
                 SnapshotCache.pointRevision = nil
+                clusterIndex = nil
+                clusterMarkers = []
+                markerToken += 1
+                SnapshotCache.clusterIndex = nil
             }
             if change.domains.contains(.photo) {
                 if let selected = navigation.mapPhotoHighlight,
                    PhotoStore.hiddenPhotoIDs().contains(selected.assetID) {
                     navigation.mapPhotoHighlight = nil
                 }
-                clusterIndex = nil
-                clusterMarkers = []
-                markerToken += 1
                 SnapshotCache.clusterIndex = nil
             }
             #if DEBUG
@@ -1870,6 +1871,7 @@ struct MapScreen: View {
                     mainThread: true)
             }
             #endif
+            photoLoadGeneration += 1
             SnapshotCache.clusterIndex = clIndex
             clusterIndex = clIndex
             let count = Double(max(0, months.count - 1))
