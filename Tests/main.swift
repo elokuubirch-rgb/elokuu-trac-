@@ -697,6 +697,7 @@ check(HealthRouteRetryPolicy.stateAfterEmptyResult(
 
 // Current quality-gate → candidate → window-correction and batch-writer contracts.
 runLocationPipelineChecks()
+runLiveTrackChecks()
 runTrackBatchBufferChecks()
 runImportIntegrityChecks()
 

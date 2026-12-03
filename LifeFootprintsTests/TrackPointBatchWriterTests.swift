@@ -193,4 +193,62 @@ final class TrackPointBatchWriterTests: XCTestCase {
         XCTAssertEqual(persisted.map(\.timestamp), [point(0), point(1)].map(\.timestamp))
         XCTAssertEqual(persisted.map(\.longitude), [point(0), point(1)].map(\.longitude))
     }
+
+    func testPersistentSpoolRecoversPendingPointsAfterRelaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("track-spool-\(UUID().uuidString)", isDirectory: true)
+        let url = directory.appendingPathComponent("pending.plist")
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let firstSpool = PersistentTrackSpool(url: url)
+        XCTAssertTrue(firstSpool.append(point(1)))
+        XCTAssertTrue(firstSpool.append(point(2)))
+
+        let recovered = PersistentTrackSpool(url: url)
+        XCTAssertEqual(recovered.pending.map(\.timestamp), [point(1), point(2)].map(\.timestamp))
+        let accepted = recovered.pending
+        XCTAssertTrue(recovered.acknowledge([accepted[0]]))
+        XCTAssertEqual(PersistentTrackSpool(url: url).pending, [accepted[1]])
+        XCTAssertTrue(recovered.acknowledge([accepted[1]]))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testWriterDrainsRecoveredSpoolAfterConfiguration() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("track-writer-recovery-\(UUID().uuidString)",
+                                  isDirectory: true)
+        let url = directory.appendingPathComponent("pending.plist")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = PersistentTrackSpool(url: url)
+        XCTAssertTrue(original.append(point(1)))
+        XCTAssertTrue(original.append(point(2)))
+
+        let probe = BatchPersistenceProbe(automaticResults: [true])
+        let recovered = PersistentTrackSpool(url: url)
+        let writer = TrackPointBatchWriter(spool: recovered) { drafts, _ in
+            await probe.persist(drafts)
+        }
+        let container = try ModelContainer(
+            for: FootprintPoint.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        writer.configure(container: container, retryInitialDelay: 0.05)
+        try await waitUntil { await probe.snapshot().batches.count == 1 }
+        try await waitUntil { recovered.pending.isEmpty }
+        let savedBatches = await probe.snapshot().batches
+        XCTAssertEqual(savedBatches.first?.map(\.timestamp), [point(1), point(2)].map(\.timestamp))
+        XCTAssertEqual(writer.pendingCount, 0)
+        await writer.discardPendingAndWait()
+    }
+
+    func testTrackBatchPersistenceIsIdempotentForSpoolReplay() async throws {
+        let container = try ModelContainer(
+            for: FootprintPoint.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let drafts = [point(1), point(2)]
+        let firstSave = await FootprintStore.persistTrackBatch(drafts, container: container)
+        let replaySave = await FootprintStore.persistTrackBatch(drafts, container: container)
+        XCTAssertTrue(firstSave)
+        XCTAssertTrue(replaySave)
+        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<FootprintPoint>()), 2)
+    }
 }

@@ -418,18 +418,18 @@ final class TrajectoryAndHealthTests: XCTestCase {
         XCTAssertLessThanOrEqual(MemoryLayout<FootprintSnapshot>.stride, 40)
     }
 
-    func testProfessionalLineUsesOneIndexedOverlayAndPreservesThreeStrokeParameters() {
+    func testPersonalLineUsesOneIndexedOverlayAndQuietNaturalStyle() {
         let historical = ProfessionalLineStyle.make(alpha: 0.8, width: 2.6, tag: 0)
         XCTAssertEqual(MapOverlayAmplificationPolicy.overlayCount(forLogicalRouteCount: 900), 1)
         XCTAssertEqual(MapOverlayAmplificationPolicy.polylineCount(forLogicalRouteCount: 900), 0)
-        XCTAssertEqual(historical.casing.alpha, 0.2, accuracy: 0.0001)
+        XCTAssertEqual(historical.casing.alpha, 0, accuracy: 0.0001)
         XCTAssertEqual(historical.casing.width, 5.0, accuracy: 0.0001)
         XCTAssertEqual(historical.casing.tone, .casing)
-        XCTAssertEqual(historical.glow.alpha, 0.09, accuracy: 0.0001)
+        XCTAssertEqual(historical.glow.alpha, 0, accuracy: 0.0001)
         XCTAssertEqual(historical.glow.width, 6.6, accuracy: 0.0001)
         XCTAssertEqual(historical.glow.tone, .glow)
-        XCTAssertEqual(historical.core.alpha, 0.92, accuracy: 0.0001)
-        XCTAssertEqual(historical.core.width, 2.8, accuracy: 0.0001)
+        XCTAssertEqual(historical.core.alpha, 0.65, accuracy: 0.0001)
+        XCTAssertEqual(historical.core.width, 2.4, accuracy: 0.0001)
         XCTAssertEqual(historical.core.tone, .theme)
 
         let workout = ProfessionalLineStyle.workoutOverview

@@ -426,28 +426,6 @@ final class ExploreSession: Identifiable {
     }
 #endif
 
-    func photosOnCurrentLocalDay() -> [PhotoRecord] {
-        guard let currentPhoto else { return [] }
-        let calendar = Calendar.autoupdatingCurrent
-        return PhotoStore.all(in: context)
-            .filter { calendar.isDate($0.timestamp, inSameDayAs: currentPhoto.timestamp) }
-            .sorted { $0.timestamp < $1.timestamp }
-    }
-
-    /// Around Day 只读取当前日期前后指定天数，避免把整个相册带进布局层。
-    func photosAroundCurrentDay(dayRadius: Int) -> [PhotoRecord] {
-        guard let currentPhoto else { return [] }
-        let calendar = Calendar.autoupdatingCurrent
-        let day = calendar.startOfDay(for: currentPhoto.timestamp)
-        guard let lower = calendar.date(byAdding: .day, value: -dayRadius, to: day),
-              let upperStart = calendar.date(byAdding: .day, value: dayRadius + 1, to: day) else { return [] }
-        let descriptor = FetchDescriptor<PhotoRecord>(
-            predicate: #Predicate { $0.timestamp >= lower && $0.timestamp < upperStart },
-            sortBy: [SortDescriptor(\.timestamp)]
-        )
-        return (try? context.fetch(descriptor)) ?? []
-    }
-
     /// 上滑：前往下一个地点。若用户曾下滑回退，优先沿历史向前。
     func requestNextPlace() {
         guard phase == .browsing else { return }

@@ -84,7 +84,8 @@ func runLocationPipelineChecks() {
         gate.evaluate(value, now: base.addingTimeInterval(10),
                       maximumAccuracy: 100, maximumAge: 120, futureTolerance: 5)
     }
-    check(evaluateQuality(sample(10)) == .accept(sample(10)), "质量门-合法点通过")
+    let validSample = sample(10)
+    check(evaluateQuality(validSample) == .accept(validSample), "质量门-合法点通过")
     check(evaluateQuality(sample(9)) == .reject(.outOfOrder), "质量门-时间倒序拒绝")
     check(evaluateQuality(sample(11, accuracy: 250)) == .reject(.poorAccuracy),
           "质量门-低精度拒绝")

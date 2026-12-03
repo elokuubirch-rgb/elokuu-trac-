@@ -197,6 +197,7 @@ private struct MainTabItem: View {
         }
         .buttonStyle(TabItemPressStyle())
         .accessibilityLabel(label)
+        .accessibilityShowsLargeContentViewer { Label(label, systemImage: icon) }
         .accessibilityValue(weight >= 0.999 ? Text("已选择") : Text(""))
         .accessibilityAddTraits(weight >= 0.999 ? .isSelected : [])
     }

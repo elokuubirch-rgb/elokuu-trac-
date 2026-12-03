@@ -31,12 +31,16 @@ public struct FinalizedTrackPoint: Equatable, Sendable {
     public let source: LocationSampleSource
     public let motionState: MotionState
     public let finalConfidence: Double
+    public let observedSpeed: Double?
+    public let receivedAt: Date?
+    public let verticalAccuracy: Double?
 
     public init(candidateID: UUID, coordinate: CLLocationCoordinate2D,
                 timestamp: Date, horizontalAccuracy: Double, altitude: Double,
                 derivedSpeed: Double, course: Double,
                 source: LocationSampleSource, motionState: MotionState,
-                finalConfidence: Double) {
+                finalConfidence: Double, observedSpeed: Double? = nil,
+                receivedAt: Date? = nil, verticalAccuracy: Double? = nil) {
         self.candidateID = candidateID
         self.coordinate = coordinate
         self.timestamp = timestamp
@@ -47,6 +51,9 @@ public struct FinalizedTrackPoint: Equatable, Sendable {
         self.source = source
         self.motionState = motionState
         self.finalConfidence = finalConfidence
+        self.observedSpeed = observedSpeed
+        self.receivedAt = receivedAt
+        self.verticalAccuracy = verticalAccuracy
     }
 
     public static func == (lhs: FinalizedTrackPoint,
@@ -62,6 +69,9 @@ public struct FinalizedTrackPoint: Equatable, Sendable {
             && lhs.source == rhs.source
             && lhs.motionState == rhs.motionState
             && lhs.finalConfidence == rhs.finalConfidence
+            && lhs.observedSpeed == rhs.observedSpeed
+            && lhs.receivedAt == rhs.receivedAt
+            && lhs.verticalAccuracy == rhs.verticalAccuracy
     }
 }
 
@@ -173,7 +183,11 @@ public final class TrackWindowCorrector: @unchecked Sendable {
             altitude: candidate.altitude, derivedSpeed: candidate.derivedSpeed,
             course: candidate.course, source: candidate.source,
             motionState: candidate.motionState,
-            finalConfidence: candidate.realtimeConfidence)
+            finalConfidence: candidate.realtimeConfidence,
+            observedSpeed: candidate.systemSpeed.isFinite && candidate.systemSpeed >= 0
+                ? candidate.systemSpeed : nil,
+            receivedAt: candidate.receivedAt,
+            verticalAccuracy: candidate.verticalAccuracy)
     }
 
     private func isTriSpike(_ p: [TrackCandidate],

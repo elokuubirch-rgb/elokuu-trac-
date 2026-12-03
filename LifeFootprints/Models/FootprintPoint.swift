@@ -22,6 +22,13 @@ final class FootprintPoint {
     /// nil in legacy databases means `.unknown`.
     var sourceCoordinateSystemRaw: String?
     var coordinateTransformVersion: Int?
+    var captureID: String?
+    var receivedAt: Date?
+    var captureChannelRaw: String?
+    var observedSpeed: Double?
+    var verticalAccuracy: Double?
+    var processingVersion: String?
+    var processingConfidence: Double?
 
     init(draft: FootprintDraft) {
         self.latitude = draft.latitude
@@ -39,6 +46,13 @@ final class FootprintPoint {
         self.rawLongitude = draft.wasCoordinateTransformed ? draft.rawLongitude : nil
         self.sourceCoordinateSystemRaw = draft.sourceCoordinateSystem.rawValue
         self.coordinateTransformVersion = draft.coordinateTransformVersion
+        self.captureID = draft.captureID
+        self.receivedAt = draft.receivedAt
+        self.captureChannelRaw = draft.captureChannelRaw
+        self.observedSpeed = draft.observedSpeed
+        self.verticalAccuracy = draft.verticalAccuracy
+        self.processingVersion = draft.processingVersion
+        self.processingConfidence = draft.processingConfidence
     }
 
     var source: FootprintSource {

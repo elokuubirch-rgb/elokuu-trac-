@@ -1,5 +1,6 @@
 import SwiftUI
 import Photos
+import SwiftData
 
 /// 首次启动权限按固定顺序完成，避免多个系统授权弹窗相互覆盖。
 struct OnboardingView: View {
@@ -234,16 +235,14 @@ struct OnboardingView: View {
                 return
             }
 
-            let result = PhotoScanner.scanWithPhotos(shouldContinue: {
-                LocalImportCoordinator.shared.isCurrent(token)
-            }) { done, total in
+            guard LocalImportCoordinator.shared.isCurrent(token) else { return }
+            let sync = await PhotoIndexSyncService.forContainer(container)
+            let saved = await sync.synchronize { done, total in
                 Task { @MainActor in
                     guard LocalImportCoordinator.shared.isCurrent(token) else { return }
                     scanText = total > 0 ? "正在扫描 \(done) / \(total) 张照片" : "正在扫描照片…"
                 }
             }
-            let saved = await PhotoStore.importPhotos(
-                result.photoInfos, container: container, token: token)
             await MainActor.run {
                 guard LocalImportCoordinator.shared.isCurrent(token) else { return }
                 photoResult = saved.status == .completed

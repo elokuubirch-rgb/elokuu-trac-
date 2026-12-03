@@ -93,15 +93,10 @@ struct PhotoExploreView: View {
     #endif
     @State private var highResolutionIDs: Set<String> = []
     @State private var assetMetadata: [String: PhotoAssetMetadata] = [:]
-    @State private var zoomScale: CGFloat = 1
-    @State private var dailyPhotos: [PhotoRecord] = []
-    @State private var showDailyPhotos = false
-    @State private var aroundDayTransitionProgress: CGFloat = 0
     @State private var precisePlaces: [String: String] = [:]
     @State private var preparedLivePhotos: [String: PHLivePhoto] = [:]
     @State private var deletionInProgress = false
     @State private var deletionErrorMessage: String?
-    @Namespace private var aroundDayNamespace
 
     // 设计稿色板
     private let screenBG = Color(red: 0x10 / 255, green: 0x11 / 255, blue: 0x14 / 255)
@@ -187,11 +182,6 @@ struct PhotoExploreView: View {
                             assetMetadata: assetMetadata,
                             highResolutionIDs: highResolutionIDs,
                             preparedLivePhotos: preparedLivePhotos,
-                            aroundDayNamespace: aroundDayNamespace,
-                            showDailyPhotos: showDailyPhotos,
-                            aroundDayTransitionProgress: aroundDayTransitionProgress,
-                            zoomScale: $zoomScale,
-                            dailyPhotos: $dailyPhotos,
                             onTapCard: { },
                             onUserInteractionBegan: { },
                             onRequestThumbnail: { photo in
@@ -260,23 +250,6 @@ struct PhotoExploreView: View {
             }
 
             // Overlays
-            if aroundDayTransitionProgress > 0.01 || showDailyPhotos {
-                DailyPhotoView(
-                    photos: dailyPhotos,
-                    theme: theme,
-                    pendingIDs: session.pendingRemovalIDs,
-                    transitionProgress: showDailyPhotos ? 1 : aroundDayTransitionProgress,
-                    currentPhotoID: session.currentPhoto?.localIdentifier,
-                    transitionNamespace: aroundDayNamespace,
-                    onTogglePending: { session.togglePendingRemoval(id: $0) },
-                    onDismiss: closeAroundDay
-                )
-                .opacity(showDailyPhotos ? 1 : aroundDayTransitionProgress)
-                .scaleEffect(0.96 + (showDailyPhotos ? 1 : aroundDayTransitionProgress) * 0.04)
-                .zIndex(20)
-                .allowsHitTesting(showDailyPhotos)
-            }
-
             if case .done = session.phase {
                 doneOverlay
                     .zIndex(10)
@@ -727,6 +700,11 @@ struct PhotoExploreView: View {
     private var infoBlock: some View {
         Button {
             guard let photo = session.currentPhoto else { return }
+            guard ReviewLocationLogic.canNavigate(
+                hasLocation: photo.hasLocation,
+                latitude: photo.latitude,
+                longitude: photo.longitude
+            ) else { return }
             if let onShowLocation { onShowLocation(photo) }
             else {
                 NotificationCenter.default.post(name: .reviewPhotoLocationRequested, object: nil,
@@ -748,7 +726,10 @@ struct PhotoExploreView: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.white.opacity(0.62))
                         .frame(minHeight: 14)
-                        Text(GeoMath.isValid(latitude: photo.latitude, longitude: photo.longitude) ?
+                        Text(ReviewLocationLogic.canNavigate(
+                            hasLocation: photo.hasLocation,
+                            latitude: photo.latitude,
+                            longitude: photo.longitude) ?
                              LocalizedStringKey("照片原始位置") : LocalizedStringKey("暂无照片定位"))
                             .font(.system(size: 10))
                             .foregroundStyle(.white.opacity(0.62))
@@ -768,6 +749,13 @@ struct PhotoExploreView: View {
             .background(.ultraThinMaterial.opacity(0.72), in: Capsule())
         }
         .buttonStyle(.plain)
+        .disabled(session.currentPhoto.map {
+            !ReviewLocationLogic.canNavigate(
+                hasLocation: $0.hasLocation,
+                latitude: $0.latitude,
+                longitude: $0.longitude
+            )
+        } ?? true)
         #if DEBUG
         .accessibilityIdentifier("review-current-photo")
         .accessibilityValue(session.currentPhoto?.localIdentifier ?? "none")
@@ -785,6 +773,11 @@ struct PhotoExploreView: View {
 
     private func loadPrecisePlaceForCurrentPhoto() {
         guard let photo = session.currentPhoto, precisePlaces[photo.localIdentifier] == nil else { return }
+        guard ReviewLocationLogic.canNavigate(
+            hasLocation: photo.hasLocation,
+            latitude: photo.latitude,
+            longitude: photo.longitude
+        ) else { return }
         let id = photo.localIdentifier
         let latitude = photo.latitude
         let longitude = photo.longitude
@@ -815,15 +808,6 @@ struct PhotoExploreView: View {
         var presenter = root
         while let shown = presenter.presentedViewController { presenter = shown }
         presenter.present(controller, animated: true)
-    }
-
-    private func closeAroundDay() {
-        withAnimation(.easeOut(duration: 0.22)) {
-            showDailyPhotos = false
-            aroundDayTransitionProgress = 0
-            zoomScale = 1
-        }
-        dailyPhotos.removeAll(keepingCapacity: true)
     }
 
     private func deletePendingPhotos() {
@@ -867,10 +851,6 @@ struct PhotoExploreView: View {
     }
 
     private func resetTransientStateForBatchTransition() {
-        zoomScale = 1
-        showDailyPhotos = false
-        aroundDayTransitionProgress = 0
-        dailyPhotos.removeAll(keepingCapacity: false)
         asyncImages.removeAll(keepingCapacity: false)
         backgroundImages.removeAll(keepingCapacity: false)
         highResolutionIDs.removeAll(keepingCapacity: false)
@@ -1147,11 +1127,6 @@ private struct PhotoSwipeCardStack: View {
     let assetMetadata: [String: PhotoAssetMetadata]
     let highResolutionIDs: Set<String>
     let preparedLivePhotos: [String: PHLivePhoto]
-    let aroundDayNamespace: Namespace.ID
-    let showDailyPhotos: Bool
-    let aroundDayTransitionProgress: CGFloat
-    @Binding var zoomScale: CGFloat
-    @Binding var dailyPhotos: [PhotoRecord]
     let onTapCard: () -> Void
     let onUserInteractionBegan: () -> Void
     let onRequestThumbnail: (PhotoRecord) -> Void
@@ -1251,54 +1226,44 @@ private struct PhotoSwipeCardStack: View {
             ? verticalFlyOut * stage.height * 1.35
             : (horizontalDrag == false ? dragY * 0.62 : 0)
         let upwardProgress = min(max(-dragY / max(stage.height * 0.18, 1), 0), 1)
-        let cardScale = (1 - upwardProgress * 0.025) * zoomScale
+        let cardScale = 1 - upwardProgress * 0.025
 
-        let cardContent = photoCard(photo, front: true)
+        return photoCard(photo, front: true)
             .scaleEffect(cardScale)
             .offset(x: dragX, y: currentY)
             .gesture(dragGesture)
-            .simultaneousGesture(zoomGesture)
             .onLongPressGesture(minimumDuration: 0.28, maximumDistance: 24) {
                 beginLivePhoto(for: photo, requiresHold: true, muted: false)
             } onPressingChanged: { pressing in
                 livePressHeld = pressing
                 if !pressing, !session.livePreferences.autoPlayEnabled { pauseLivePhoto() }
             }
-
-        return Group {
-            if showDailyPhotos || aroundDayTransitionProgress > 0.01 {
-                cardContent.matchedGeometryEffect(id: "around-day-\(photo.localIdentifier)",
-                                                   in: aroundDayNamespace, isSource: true)
-            } else {
-                cardContent
+            .task(id: livePlaybackRequest) {
+                guard livePlaybackRequest.isLivePhoto else { return }
+                onPrepareLivePhoto(photo, stage)
+                scheduleAutoPlay(for: photo)
             }
-        }
-        .task(id: livePlaybackRequest) {
-            guard livePlaybackRequest.isLivePhoto else { return }
-            onPrepareLivePhoto(photo, stage)
-            scheduleAutoPlay(for: photo)
-        }
-        .onChange(of: session.livePreferences.muted) { _, muted in
-            if livePhotoMounted { activeLiveMuted = muted }
-        }
-        .overlay {
-            let marked = session.pendingRemovalIDs.contains(photo.localIdentifier)
-            if upwardProgress > 0.30 || marked {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color.red.opacity(marked ? 0.18 : max(0, upwardProgress - 0.3) * 0.28))
-                    VStack(spacing: 7) {
-                        Image(systemName: marked ? "trash.slash.fill" : "trash.fill")
-                            .font(.system(size: 25, weight: .bold))
-                        Text(marked ? "待移除" : "上滑加入待移除")
-                            .font(.system(size: 12, weight: .bold))
+            .onChange(of: session.livePreferences.muted) { _, muted in
+                if livePhotoMounted { activeLiveMuted = muted }
+            }
+            .overlay {
+                let marked = session.pendingRemovalIDs.contains(photo.localIdentifier)
+                if upwardProgress > 0.30 || marked {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.red.opacity(marked ? 0.18 : max(0, upwardProgress - 0.3) * 0.28))
+                        VStack(spacing: 7) {
+                            Image(systemName: marked ? "trash.slash.fill" : "trash.fill")
+                                .font(.system(size: 25, weight: .bold))
+                            Text(marked ? "待移除" : "上滑加入待移除")
+                                .font(.system(size: 12, weight: .bold))
+                        }
+                        .foregroundStyle(.white)
+                        .opacity(marked ? 0.9 : max(0, (upwardProgress - 0.3) / 0.7))
                     }
-                    .foregroundStyle(.white)
-                    .opacity(marked ? 0.9 : max(0, (upwardProgress - 0.3) / 0.7))
+                    .allowsHitTesting(false)
                 }
-                .allowsHitTesting(false)
             }
-        }
     }
 
     private func photoCard(_ photo: PhotoRecord, front: Bool) -> some View {
@@ -1364,10 +1329,7 @@ private struct PhotoSwipeCardStack: View {
         DragGesture(minimumDistance: 6)
             .onChanged { value in
                 guard !gestureCancelledByResize else { return }
-                if horizontalDrag == nil, zoomScale > 1.02 {
-                    zoomScale = 1
-                }
-                guard !isTransitioning, zoomScale <= 1.02 else { return }
+                guard !isTransitioning else { return }
                 if livePhotoPlaying { pauseLivePhoto() }
                 if horizontalDrag == nil {
                     let t = value.translation
@@ -1408,7 +1370,7 @@ private struct PhotoSwipeCardStack: View {
                     dragY = 0
                     return
                 }
-                guard !isTransitioning, zoomScale <= 1.02 else { return }
+                guard !isTransitioning else { return }
                 if horizontalDrag == true {
                     finishHorizontalDrag(value)
                 } else if horizontalDrag == false {
@@ -1504,32 +1466,6 @@ private struct PhotoSwipeCardStack: View {
             dragY = 0
             verticalFlyOut = 0
         }
-    }
-
-    private var zoomGesture: some Gesture {
-        MagnificationGesture(minimumScaleDelta: 0.06)
-            .onChanged { value in
-                pauseLivePhoto()
-                zoomScale = min(max(value, 0.72), 1.04)
-                if value < 0.96 {
-                    if dailyPhotos.isEmpty {
-                        dailyPhotos = session.photosAroundCurrentDay(dayRadius: 5)
-                    }
-                }
-            }
-            .onEnded { value in
-                if value <= 0.82 {
-                    guard !dailyPhotos.isEmpty else { return }
-                    withAnimation(.easeOut(duration: 0.22)) {
-                        zoomScale = 0.72
-                    }
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                } else {
-                    withAnimation(.easeOut(duration: 0.20)) {
-                        zoomScale = 1
-                    }
-                }
-            }
     }
 
     private func pauseLivePhoto() {
@@ -1633,107 +1569,6 @@ private struct LivePhotoPlaybackView: UIViewRepresentable {
                            didEndPlaybackWith playbackStyle: PHLivePhotoViewPlaybackStyle) {
             isPlaying = false
             onFinished()
-        }
-    }
-}
-
-/// 双指放大进入的「当日」页面：只呈现同一自然日的照片，按拍摄时间排列。
-private struct DailyPhotoView: View {
-    let photos: [PhotoRecord]
-    let theme: AppTheme
-    let pendingIDs: Set<String>
-    let transitionProgress: CGFloat
-    let currentPhotoID: String?
-    let transitionNamespace: Namespace.ID
-    let onTogglePending: (String) -> Void
-    let onDismiss: () -> Void
-    private let columns = [GridItem(.adaptive(minimum: 104, maximum: 180), spacing: 3)]
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                LazyVGrid(columns: columns, spacing: 3) {
-                    ForEach(photos, id: \.persistentModelID) { photo in
-                        DailyPhotoCell(photo: photo,
-                                       pending: pendingIDs.contains(photo.localIdentifier),
-                                       isTransitionTarget: photo.localIdentifier == currentPhotoID,
-                                       transitionNamespace: transitionNamespace,
-                                       onTogglePending: { onTogglePending(photo.localIdentifier) })
-                    }
-                }
-                .padding(.horizontal, 3)
-                .padding(.bottom, 24)
-            }
-            .background(Color.black.ignoresSafeArea())
-            .navigationTitle("前后 5 天")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(action: onDismiss) {
-                        Image(systemName: "chevron.left")
-                    }
-                    .tint(theme.color)
-                }
-            }
-        }
-        .preferredColorScheme(.dark)
-        .background(Color.black.opacity(0.88 * transitionProgress).ignoresSafeArea())
-    }
-}
-
-private struct DailyPhotoCell: View {
-    let photo: PhotoRecord
-    let pending: Bool
-    let isTransitionTarget: Bool
-    let transitionNamespace: Namespace.ID
-    let onTogglePending: () -> Void
-    @State private var image: UIImage?
-    @State private var verticalOffset: CGFloat = 0
-
-    var body: some View {
-        ZStack {
-            Color.white.opacity(0.06)
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                ProgressView().controlSize(.small).tint(.white.opacity(0.45))
-            }
-        }
-        .frame(minHeight: 118)
-        .aspectRatio(0.86, contentMode: .fit)
-        .clipped()
-        .matchedGeometryEffect(id: "around-day-\(photo.localIdentifier)",
-                               in: transitionNamespace, isSource: false)
-        .overlay {
-            if pending {
-                Color.red.opacity(0.28)
-                Image(systemName: "trash.fill").foregroundStyle(.white)
-            }
-        }
-        .offset(y: verticalOffset)
-        .gesture(
-            DragGesture(minimumDistance: 8)
-                .onChanged { value in
-                    guard value.translation.height < 0,
-                          abs(value.translation.height) > abs(value.translation.width) else { return }
-                    verticalOffset = max(value.translation.height, -70)
-                }
-                .onEnded { value in
-                    if value.translation.height < -44 {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        onTogglePending()
-                    }
-                    withAnimation(.easeOut(duration: 0.18)) { verticalOffset = 0 }
-                }
-        )
-        .task(id: photo.localIdentifier) {
-            if let path = photo.thumbnailPath, let cached = UIImage(contentsOfFile: path) {
-                image = cached
-            } else {
-                image = await PhotoThumbnailGenerator.previewImage(localID: photo.localIdentifier)
-            }
         }
     }
 }

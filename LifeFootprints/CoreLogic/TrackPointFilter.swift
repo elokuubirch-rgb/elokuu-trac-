@@ -27,13 +27,16 @@ public struct TrackCandidate: Equatable, Sendable {
     public let source: LocationSampleSource
     public let motionState: MotionState
     public let realtimeConfidence: Double
+    public let receivedAt: Date?
+    public let verticalAccuracy: Double?
 
     public init(id: UUID = UUID(), coordinate: CLLocationCoordinate2D,
                 timestamp: Date, horizontalAccuracy: Double, altitude: Double,
                 systemSpeed: Double, derivedSpeed: Double,
                 acceleration: Double?, course: Double,
                 source: LocationSampleSource, motionState: MotionState,
-                realtimeConfidence: Double) {
+                realtimeConfidence: Double, receivedAt: Date? = nil,
+                verticalAccuracy: Double? = nil) {
         self.id = id
         self.coordinate = coordinate
         self.timestamp = timestamp
@@ -46,6 +49,8 @@ public struct TrackCandidate: Equatable, Sendable {
         self.source = source
         self.motionState = motionState
         self.realtimeConfidence = realtimeConfidence
+        self.receivedAt = receivedAt
+        self.verticalAccuracy = verticalAccuracy
     }
 
     public static func == (lhs: TrackCandidate, rhs: TrackCandidate) -> Bool {
@@ -62,6 +67,8 @@ public struct TrackCandidate: Equatable, Sendable {
             && lhs.source == rhs.source
             && lhs.motionState == rhs.motionState
             && lhs.realtimeConfidence == rhs.realtimeConfidence
+            && lhs.receivedAt == rhs.receivedAt
+            && lhs.verticalAccuracy == rhs.verticalAccuracy
     }
 }
 
@@ -156,7 +163,13 @@ public struct TrackPointFilter: Sendable {
         }
 
         if !TrackConnectionPolicy.permitsConnection(
-            source: sample.source, elapsed: elapsed, distance: distance) {
+            source: sample.source, elapsed: elapsed, distance: distance,
+            evidence: .init(previousAccuracy: previous.horizontalAccuracy,
+                            currentAccuracy: sample.horizontalAccuracy,
+                            systemSpeed: sample.systemSpeed,
+                            derivedSpeed: derivedSpeed,
+                            motionState: motion.state,
+                            previousSystemSpeed: previous.systemSpeed)) {
             lastCandidate = candidate
             return .newSegmentCandidate(candidate, .insufficientConnectionEvidence)
         }
@@ -181,11 +194,15 @@ public struct TrackPointFilter: Sendable {
         let accelerationMagnitude = acceleration.map(abs) ?? 0
         let continuityPenalty = min(0.35, accelerationMagnitude / 100)
         return TrackCandidate(
+            id: sample.observationID,
             coordinate: sample.coordinate, timestamp: sample.timestamp,
             horizontalAccuracy: sample.horizontalAccuracy, altitude: sample.altitude,
             systemSpeed: sample.systemSpeed, derivedSpeed: derivedSpeed,
             acceleration: acceleration, course: sample.course,
             source: sample.source, motionState: motion.state,
-            realtimeConfidence: max(0.05, accuracyScore - continuityPenalty))
+            realtimeConfidence: max(0.05, accuracyScore - continuityPenalty),
+            receivedAt: sample.receivedAt,
+            verticalAccuracy: sample.verticalAccuracy.isFinite && sample.verticalAccuracy >= 0
+                ? sample.verticalAccuracy : nil)
     }
 }

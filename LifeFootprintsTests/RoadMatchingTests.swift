@@ -3,6 +3,23 @@ import MapKit
 @testable import LifeFootprints
 
 final class RoadMatchingTests: XCTestCase {
+    func testAutomaticVehicleObservationsRequestVehicleRoadsInsteadOfDefaultWalking() async throws {
+        let base = Date(timeIntervalSince1970: 1_795_000_000)
+        let samples = (0..<3).map { index in
+            TrajectorySample(id: "vehicle-\(index)", source: .coreLocation,
+                sessionID: "auto", segmentID: "auto:segment-v2:0",
+                latitude: 22.68, longitude: 113.99 + Double(index) * 0.001,
+                timestamp: base.addingTimeInterval(Double(index) * 10),
+                horizontalAccuracy: 5, speed: 12)
+        }
+        let provider = ActivityCapturingRoadProvider()
+        let service = RoadMatchingService(provider: provider)
+        _ = await service.matchRecent(trajectories: TrajectoryBuilder.build(samples: samples), since: base)
+        let types = await provider.requestedTypes
+        XCTAssertFalse(types.isEmpty)
+        XCTAssertTrue(types.allSatisfy { $0 == "vehicle" },
+                      "Automatic recording has no explicit activityType; measured movement must reach routing")
+    }
     func testTwoContinuousRecordedPointsProduceAVisibleRoute() {
         let start = Date(timeIntervalSince1970: 1_795_000_000)
         let snapshots = [
@@ -67,8 +84,9 @@ final class RoadMatchingTests: XCTestCase {
     func testRecordedRouteCoreRemainsReadableUnderDots() {
         let style = ProfessionalLineStyle.make(alpha: 0.35, width: 1.6, tag: 0)
 
-        XCTAssertGreaterThanOrEqual(style.core.alpha, 0.9)
-        XCTAssertGreaterThanOrEqual(style.core.width, 2.8)
+        XCTAssertGreaterThanOrEqual(style.core.alpha, 0.45)
+        XCTAssertGreaterThanOrEqual(style.core.width, 1.8)
+        XCTAssertEqual(style.casing.alpha, 0)
     }
 
     func testValidatorAcceptsNearbyRoadAndMapsEveryMeasuredPoint() throws {
@@ -240,6 +258,48 @@ final class RoadMatchingTests: XCTestCase {
         XCTAssertEqual(result.attachments.count, original.count)
     }
 
+    func testServiceSelectsAlternativeThatFitsAllMeasuredPoints() async throws {
+        let segment = makeSegment()
+        let service = RoadMatchingService(
+            provider: AlternativeRoadProvider(),
+            configuration: .init(
+                minimumAnchorDistanceMeters: 1_000,
+                maximumAnchorInterval: 1_000,
+                maximumRequestsPerSegment: 2,
+                maximumSegmentsPerRefresh: 2))
+
+        let result = await service.match(segment: segment, activityType: "walking")
+
+        XCTAssertEqual(result.status, .matched)
+        XCTAssertTrue(result.attachments.allSatisfy { $0.displacementMeters < 10 })
+        XCTAssertEqual(try XCTUnwrap(result.geometry.first).latitude,
+                       22.6800, accuracy: 0.000_001)
+    }
+
+    func testServiceUsesWholeMeasuredTraceProviderBeforePairRouting() async {
+        let segment = makeSegment()
+        let provider = WholeTraceRoadProvider()
+        let service = RoadMatchingService(provider: provider)
+
+        let result = await service.match(segment: segment, activityType: "driving")
+
+        XCTAssertEqual(result.status, .matched)
+        XCTAssertEqual(provider.receivedPointCount, segment.points.count)
+        XCTAssertEqual(provider.pairRequestCount, 0)
+    }
+
+    func testServiceFallsBackToPairRoutingWhenWholeTraceCorrectionFails() async {
+        let segment = makeSegment()
+        let provider = FailingWholeTraceRoadProvider()
+        let service = RoadMatchingService(provider: provider)
+
+        let result = await service.match(segment: segment, activityType: "driving")
+
+        XCTAssertEqual(result.status, .matched)
+        XCTAssertEqual(provider.wholeTraceRequestCount, 1)
+        XCTAssertGreaterThan(provider.pairRequestCount, 0)
+    }
+
     func testUnavailableProviderReturnsExplicitFallbackState() async {
         let segment = makeSegment()
         let service = RoadMatchingService()
@@ -263,7 +323,9 @@ final class RoadMatchingTests: XCTestCase {
             segment: segment, matched: matched)
 
         XCTAssertTrue(display.usesRoadGeometry)
-        XCTAssertEqual(display.line, road)
+        XCTAssertEqual(display.line.first, road.first)
+        XCTAssertEqual(display.line.last, road.last)
+        XCTAssertTrue(matched.attachments.allSatisfy { display.line.contains($0.coordinate) })
         XCTAssertEqual(display.pointCoordinates["p1"]?.latitude, 22.6800)
     }
 
@@ -338,6 +400,16 @@ final class RoadMatchingTests: XCTestCase {
     }
 }
 
+private actor ActivityCapturingRoadProvider: RoadGeometryProvider {
+    var requestedTypes: [String?] = []
+    func roadGeometry(between start: RoadGeometryCoordinate,
+                      and end: RoadGeometryCoordinate,
+                      activityType: String?) async throws -> [RoadGeometryCoordinate] {
+        requestedTypes.append(activityType)
+        return [start, end]
+    }
+}
+
 private struct StraightRoadProvider: RoadGeometryProvider {
     let latitude: Double
 
@@ -360,5 +432,74 @@ private struct VShapedRoadProvider: RoadGeometryProvider {
             latitude: start.latitude + 0.00015,
             longitude: (start.longitude + end.longitude) / 2),
          end]
+    }
+}
+
+private struct AlternativeRoadProvider: RoadGeometryCandidatesProvider {
+    func roadGeometry(between start: RoadGeometryCoordinate,
+                      and end: RoadGeometryCoordinate,
+                      activityType: String?) async throws -> [RoadGeometryCoordinate] {
+        try await roadGeometryCandidates(
+            between: start, and: end, activityType: activityType)[0]
+    }
+
+    func roadGeometryCandidates(between start: RoadGeometryCoordinate,
+                                and end: RoadGeometryCoordinate,
+                                activityType: String?) async throws
+        -> [[RoadGeometryCoordinate]] {
+        [
+            [RoadGeometryCoordinate(latitude: 22.6820, longitude: start.longitude),
+             RoadGeometryCoordinate(latitude: 22.6820, longitude: end.longitude)],
+            [RoadGeometryCoordinate(latitude: 22.6800, longitude: start.longitude),
+             RoadGeometryCoordinate(latitude: 22.6800, longitude: end.longitude)],
+        ]
+    }
+}
+
+private final class WholeTraceRoadProvider: MeasuredTraceGeometryProvider,
+    @unchecked Sendable {
+    private(set) var receivedPointCount = 0
+    private(set) var pairRequestCount = 0
+
+    func roadGeometry(for points: [TrajectoryPoint], activityType: String?) async throws
+        -> [RoadGeometryCoordinate] {
+        receivedPointCount = points.count
+        return [
+            RoadGeometryCoordinate(latitude: 22.6800,
+                                   longitude: points.first!.longitude),
+            RoadGeometryCoordinate(latitude: 22.6800,
+                                   longitude: points.last!.longitude),
+        ]
+    }
+
+    func roadGeometry(between start: RoadGeometryCoordinate,
+                      and end: RoadGeometryCoordinate,
+                      activityType: String?) async throws
+        -> [RoadGeometryCoordinate] {
+        pairRequestCount += 1
+        throw RoadGeometryProviderError.unavailable
+    }
+}
+
+private final class FailingWholeTraceRoadProvider: MeasuredTraceGeometryProvider,
+    @unchecked Sendable {
+    private(set) var wholeTraceRequestCount = 0
+    private(set) var pairRequestCount = 0
+
+    func roadGeometry(for points: [TrajectoryPoint], activityType: String?) async throws
+        -> [RoadGeometryCoordinate] {
+        wholeTraceRequestCount += 1
+        throw RoadGeometryProviderError.unavailable
+    }
+
+    func roadGeometry(between start: RoadGeometryCoordinate,
+                      and end: RoadGeometryCoordinate,
+                      activityType: String?) async throws
+        -> [RoadGeometryCoordinate] {
+        pairRequestCount += 1
+        return [
+            RoadGeometryCoordinate(latitude: 22.6800, longitude: start.longitude),
+            RoadGeometryCoordinate(latitude: 22.6800, longitude: end.longitude),
+        ]
     }
 }

@@ -112,12 +112,12 @@ enum MapCameraCommand: Equatable {
                 && abs(lr.span.longitudeDelta - rr.span.longitudeDelta) < 0.0001
         case (.follow(let lc, let la), .follow(let rc, let ra)):
             return la == ra
-                && abs(lc.latitude - rc.latitude) < 0.0001
-                && abs(lc.longitude - rc.longitude) < 0.0001
+                && abs(lc.latitude - rc.latitude) < 0.0000001
+                && abs(lc.longitude - rc.longitude) < 0.0000001
         case (.center(let lc, let la), .center(let rc, let ra)):
             return la == ra
-                && abs(lc.latitude - rc.latitude) < 0.0001
-                && abs(lc.longitude - rc.longitude) < 0.0001
+                && abs(lc.latitude - rc.latitude) < 0.0000001
+                && abs(lc.longitude - rc.longitude) < 0.0000001
         case (.userTracking(let lh, let la), .userTracking(let rh, let ra)):
             return lh == rh && la == ra
         case (.pitch(let lp, let la), .pitch(let rp, let ra)):
@@ -451,6 +451,15 @@ final class FootprintDotsRenderer: MKOverlayRenderer {
     private let dotsOverlay: FootprintDotsOverlay
     private let renderActivity: MapRenderActivity
     var color: UIColor
+    private let visibilityLock = NSLock()
+    private var dotsVisible = false
+
+    /// Screen-point scale, independent of device pixel density. The dead band
+    /// prevents points flickering while a pinch gesture crosses the threshold.
+    static func shouldShowDots(metersPerScreenPoint: Double, previouslyVisible: Bool) -> Bool {
+        guard metersPerScreenPoint.isFinite, metersPerScreenPoint > 0 else { return false }
+        return metersPerScreenPoint <= (previouslyVisible ? 0.75 : 0.6)
+    }
 
     init(overlay: FootprintDotsOverlay, color: UIColor,
          renderActivity: MapRenderActivity) {
@@ -462,6 +471,14 @@ final class FootprintDotsRenderer: MKOverlayRenderer {
 
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         guard renderActivity.isActive else { return }
+        let metersPerPoint = MKMetersPerMapPointAtLatitude(dotsOverlay.coordinate.latitude)
+            / max(Double(zoomScale), Double.leastNonzeroMagnitude)
+        visibilityLock.lock()
+        dotsVisible = Self.shouldShowDots(metersPerScreenPoint: metersPerPoint,
+                                         previouslyVisible: dotsVisible)
+        let visible = dotsVisible
+        visibilityLock.unlock()
+        guard visible else { return }
         let expanded = mapRect.insetBy(dx: -16 / Double(zoomScale), dy: -16 / Double(zoomScale))
         var groups = Array(repeating: [CGPoint](), count: 4)
         for index in groups.indices {
@@ -472,18 +489,12 @@ final class FootprintDotsRenderer: MKOverlayRenderer {
                 groups[index].append(point(for: mapPoint))
             }
         }
-        let sizes: [CGFloat] = [6, 7.5, 9, 11]
-        let opacities: [CGFloat] = [0.72, 0.85, 0.95, 1]
+        let sizes: [CGFloat] = [3.2, 3.6, 4, 4.4]
+        let opacities: [CGFloat] = [0.72, 0.78, 0.84, 0.88]
         for index in groups.indices where !groups[index].isEmpty {
             let points = groups[index]
             let size = sizes[index] / zoomScale
-            if index >= 2 {
-                fill(points, radius: size, color: color.withAlphaComponent(index == 3 ? 0.22 : 0.12),
-                     context: context)
-            }
-            fill(points, radius: size * 0.72, color: UIColor.black.withAlphaComponent(0.72), context: context)
-            fill(points, radius: size * 0.55, color: UIColor.white.withAlphaComponent(0.9), context: context)
-            fill(points, radius: size * 0.38, color: color.withAlphaComponent(opacities[index]), context: context)
+            fill(points, radius: size, color: color.withAlphaComponent(opacities[index]), context: context)
         }
     }
 
@@ -520,16 +531,16 @@ struct ProfessionalLineStyle: Equatable {
         Self(
             tag: tag,
             casing: MapLineStrokeStyle(
-                alpha: tag == 0 ? 0.2 : min(0.82, 0.5 + alpha * 0.3),
+                alpha: tag == 0 ? 0 : min(0.82, 0.5 + alpha * 0.3),
                 width: tag == 0 ? width + 2.4 : width + 4.2,
                 tone: .casing),
             glow: MapLineStrokeStyle(
-                alpha: tag == 0 ? 0.09 : 0.12 + alpha * 0.08,
+                alpha: tag == 0 ? 0 : 0.12 + alpha * 0.08,
                 width: tag == 0 ? width + 4 : width + 8,
                 tone: .glow),
             core: MapLineStrokeStyle(
-                alpha: tag == 0 ? max(0.92, min(alpha, 1)) : max(alpha, 0.82),
-                width: tag == 0 ? max(width, 2.8) : max(width, 2.8),
+                alpha: tag == 0 ? min(0.65, max(alpha, 0.45)) : max(alpha, 0.82),
+                width: tag == 0 ? min(2.4, max(width, 1.8)) : max(width, 2.8),
                 tone: .theme))
     }
 
@@ -966,11 +977,8 @@ final class ProfessionalPolylineRenderer: MKOverlayPathRenderer {
         if let cached = levelPaths[level.maximumMapPointError] { return cached }
         let mapPoints = level.points
         guard mapPoints.count >= 2 else { return nil }
-        let routePath = CGMutablePath()
-        routePath.move(to: point(for: mapPoints[0]))
-        for index in 1..<mapPoints.count {
-            routePath.addLine(to: point(for: mapPoints[index]))
-        }
+        guard let routePath = NaturalRoutePath.make(points: mapPoints,
+            curved: style.tag == 0, convert: { point(for: $0) }) else { return nil }
         levelPaths[level.maximumMapPointError] = routePath
         return routePath
     }
@@ -1154,11 +1162,9 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
         pathCacheLock.unlock()
         if let cached { return cached }
         guard level.points.count >= 2 else { return nil }
-        let result = CGMutablePath()
-        result.move(to: point(for: level.points[0]))
-        for point in level.points.dropFirst() {
-            result.addLine(to: self.point(for: point))
-        }
+        guard let result = NaturalRoutePath.make(points: level.points,
+            curved: routeGroup.entries[routeIndex].style.tag == 0,
+            convert: { point(for: $0) }) else { return nil }
         pathCacheLock.lock()
         let shared = levelPaths[key] ?? result
         levelPaths[key] = shared
@@ -1250,7 +1256,9 @@ struct FootprintMapView: UIViewRepresentable {
     var highlightedPhoto: MapPhotoHighlight?
     /// 通过 DisplayLocationFilter 平滑/静止锁定后的地图位置。
     var stableLocation: CLLocationCoordinate2D?
-    var track: [CLLocationCoordinate2D]
+    var liveTrack: LiveTrackSnapshot = .empty
+    var liveHistoryCoordinates: [LiveTrackMeasurementKey: CoordinateValue] = [:]
+    var reduceMotion = false
     var showPhotos: Bool
     var showDots: Bool
     var showLines: Bool
@@ -1308,6 +1316,12 @@ struct FootprintMapView: UIViewRepresentable {
     }
 
     func makeCoordinator() -> MapCoordinator { MapCoordinator(self) }
+
+    static func dismantleUIView(_ mapView: MKMapView, coordinator: MapCoordinator) {
+        coordinator.stopAnimations()
+        coordinator.cancelPendingRoutePresentation(on: mapView)
+        mapView.delegate = nil
+    }
 
     func makeUIView(context: Context) -> MKMapView {
         let mapView = MKMapView()
@@ -1453,12 +1467,13 @@ struct FootprintMapView: UIViewRepresentable {
             c.lastShowLines = showLines
             c.lastShowWorkouts = showWorkouts
             c.lastShowPhotos = showPhotos
-            c.lastTrackCount = track.count
             let expectedToken = contentToken
+            let historyCoordinates = liveHistoryCoordinates
             reconcileRoutePresentation(on: mapView, context: c) { [weak mapView, weak c] in
                 guard let mapView, let c, c.lastContentToken == expectedToken else { return }
-                replaceTrackLines(mapView, context: c)
                 replaceDotsOverlay(on: mapView, context: c)
+                c.committedLiveHistoryCoordinates = historyCoordinates
+                c.updateLiveTrack(on: mapView)
                 replacePhotoAnnotations(on: mapView, context: c, full: true)
             }
         } else {
@@ -1550,11 +1565,8 @@ struct FootprintMapView: UIViewRepresentable {
             c.lastMarkerToken = markerToken
             replacePhotoAnnotations(on: mapView, context: c)
         }
-        // 3) 实时轨迹（每次定位更新增量重建）
-        if track.count != c.lastTrackCount {
-            c.lastTrackCount = track.count
-            replaceTrackLines(mapView, context: c)
-        }
+        // Real measurements publish independently of historical layer preparation.
+        c.updateLiveTrack(on: mapView)
     }
 
     private func replaceDotsOverlay(on mapView: MKMapView, context c: MapCoordinator) {
@@ -1836,36 +1848,6 @@ struct FootprintMapView: UIViewRepresentable {
         }
     }
 
-    private func replaceTrackLines(_ mapView: MKMapView, context c: MapCoordinator) {
-        let removed = mapView.overlays.filter { c.tag(of: $0) == 1 || c.tag(of: $0) == 2 }
-        for overlay in removed { c.overlayStyles.removeValue(forKey: ObjectIdentifier(overlay)) }
-        #if DEBUG
-        PerformanceDiagnostics.count("MapKit.overlays.remove", by: removed.count)
-        c.diagnosticMutationCount += removed.count
-        #endif
-        if !removed.isEmpty { mapView.removeOverlays(removed) }
-        guard track.count >= 2 else { return }
-        addProfessionalLine(track.map(displayedCoordinate), alpha: 1, width: 4,
-                            tag: 1, to: mapView, context: c)
-    }
-
-    /// 专业运动地图三次 stroke：视觉参数与顺序不变，但只创建一个共享 geometry overlay。
-    private func addProfessionalLine(_ coordinates: [CLLocationCoordinate2D], alpha: CGFloat,
-                                     width: CGFloat, tag: Int, to mapView: MKMapView,
-                                     context c: MapCoordinator) {
-        guard coordinates.count >= 2 else { return }
-        let overlay = ZoomAwareRouteOverlay(
-            geometry: ZoomAwareRouteGeometry(coordinates: coordinates))
-        #if DEBUG
-        PerformanceDiagnostics.count("MapKit.routeOverlay.create")
-        PerformanceDiagnostics.count("MapKit.overlays.add")
-        c.diagnosticMutationCount += 1
-        #endif
-        c.overlayStyles[ObjectIdentifier(overlay)] = .make(
-            alpha: alpha, width: width, tag: tag)
-        mapView.addOverlay(overlay, level: .aboveLabels)
-    }
-
     /// 与 SwiftUI 版一致的频次样式
     private func lineOpacity(_ freq: Int) -> CGFloat {
         switch freq {
@@ -2046,7 +2028,8 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
     var lastShowWorkouts = true
     var lastShowPhotos = true
     var lastMarkerToken = -1
-    var lastTrackCount = -1
+    private(set) var liveTrackPresentation: LiveTrackMapPresentation?
+    var committedLiveHistoryCoordinates: [LiveTrackMeasurementKey: CoordinateValue] = [:]
     var lastCamera: MapCameraCommand = .none
     var lastRegionTime = Date.distantPast
     var overlayStyles: [ObjectIdentifier: ProfessionalLineStyle] = [:]
@@ -2068,6 +2051,8 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
     var lastMapConfigurationKey = ""
     private var reviewHighlight: ReviewPhotoHighlightAnnotation?
     private var stableLocationAnnotation: StableLocationAnnotation?
+    private var stableLocationTarget: CLLocationCoordinate2D?
+    private let stableLocationAnimator = MapFrameAnimator()
     let renderActivity = MapRenderActivity()
     private var lifecycleObservers: [NSObjectProtocol] = []
     #if DEBUG
@@ -2092,7 +2077,7 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         let wash = QuietMapWashOverlay()
         let firstDataOverlay = mapView.overlays.first {
             $0 is FootprintDotsOverlay || $0 is GroupedRouteOverlay
-                || $0 is ZoomAwareRouteOverlay
+                || $0 is ZoomAwareRouteOverlay || $0 is LiveTrackOverlay
         }
         if let firstDataOverlay {
             mapView.insertOverlay(wash, below: firstDataOverlay)
@@ -2116,6 +2101,7 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
             object: nil, queue: .main
         ) { [weak self] _ in
             guard let self else { return }
+            MainActor.assumeIsolated { self.stopAnimations() }
             let changed = self.renderActivity.setActive(false)
             #if DEBUG
             PerformanceDiagnostics.event(
@@ -2152,8 +2138,37 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
     }
 
     func tag(of overlay: MKOverlay) -> Int {
+        if overlay is LiveTrackOverlay { return 1 }
         if let routeGroup = overlay as? GroupedRouteOverlay { return routeGroup.tag }
         return overlayStyles[ObjectIdentifier(overlay)]?.tag ?? -1
+    }
+
+    func updateLiveTrack(on mapView: MKMapView) {
+        let snapshot = parent.liveTrack.handingOff(to: committedLiveHistoryCoordinates)
+        if liveTrackPresentation == nil, !snapshot.points.isEmpty {
+            let presentation = LiveTrackMapPresentation(mapView: mapView, activity: renderActivity)
+            liveTrackPresentation = presentation
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["FP_LIVE_TRACK_FIXTURE"] == "1" {
+                LiveTrackFixtureMetrics.presentation = presentation
+                LiveTrackFixtureMetrics.overlayCreations += 1
+            }
+            #endif
+            mapView.addOverlay(presentation.overlay, level: .aboveLabels)
+            #if DEBUG
+            diagnosticMutationCount += 1
+            PerformanceDiagnostics.count("MapKit.liveOverlay.create")
+            #endif
+        }
+        liveTrackPresentation?.update(snapshot, system: parent.presentationSystem,
+            color: parent.themeColor, showDots: parent.showDots, showLines: parent.showLines,
+            reduceMotion: parent.reduceMotion || UIAccessibility.isReduceMotionEnabled,
+            convert: parent.displayedCoordinate)
+    }
+
+    func stopAnimations() {
+        stableLocationAnimator.finish()
+        liveTrackPresentation?.finishAnimation()
     }
 
     func cancelPendingRoutePresentation(on mapView: MKMapView) {
@@ -2244,6 +2259,8 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         guard !usesNativeUserLocation,
               let coordinate,
               CLLocationCoordinate2DIsValid(coordinate) else {
+            stableLocationAnimator.finish()
+            stableLocationTarget = nil
             if let old = stableLocationAnnotation {
                 mapView.removeAnnotation(old)
                 stableLocationAnnotation = nil
@@ -2256,15 +2273,36 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         }
 
         if let annotation = stableLocationAnnotation {
-            guard abs(annotation.coordinate.latitude - coordinate.latitude) > 0.0000001
-                    || abs(annotation.coordinate.longitude - coordinate.longitude) > 0.0000001
+            if parent.reduceMotion || UIAccessibility.isReduceMotionEnabled {
+                stableLocationAnimator.finish()
+            }
+            guard stableLocationTarget.map({
+                abs($0.latitude - coordinate.latitude) > 0.0000001
+                    || abs($0.longitude - coordinate.longitude) > 0.0000001
+            }) ?? true
             else { return }
-            annotation.coordinate = coordinate
+            stableLocationTarget = coordinate
+            stableLocationAnimator.cancel()
+            // Interpolation changes only the display marker, never the recorded measurements.
+            let from = MKMapPoint(annotation.coordinate), to = MKMapPoint(coordinate)
+            guard !parent.reduceMotion, !UIAccessibility.isReduceMotionEnabled,
+                  renderActivity.isActive, from.distance(to: to) < 500 else {
+                stableLocationAnimator.finish()
+                annotation.coordinate = coordinate
+                return
+            }
+            stableLocationAnimator.animate(framesPerSecond: mapView.window?.windowScene?.screen.maximumFramesPerSecond ?? 60) {
+                [weak annotation] progress in
+                annotation?.coordinate = MKMapPoint(
+                    x: from.x + (to.x - from.x) * progress,
+                    y: from.y + (to.y - from.y) * progress).coordinate
+            }
             return
         }
 
         let annotation = StableLocationAnnotation(coordinate: coordinate)
         stableLocationAnnotation = annotation
+        stableLocationTarget = coordinate
         mapView.addAnnotation(annotation)
         #if DEBUG
         PerformanceDiagnostics.count("MapKit.annotations.add")
@@ -2275,6 +2313,9 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
     // MARK: MKMapViewDelegate
 
     func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+        if let presentation = liveTrackPresentation, overlay === presentation.overlay {
+            return presentation.renderer
+        }
         if overlay is QuietMapWashOverlay {
             return QuietMapWashRenderer(overlay: overlay)
         }
@@ -2399,6 +2440,9 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
             activeGestures.insert(gestureID)
             userInteracting = !activeGestures.isEmpty
             if !wasInteracting, let mapView = g.view as? MKMapView {
+                if mapView.userTrackingMode != .none {
+                    mapView.setUserTrackingMode(.none, animated: false)
+                }
                 parent.onCameraMoved(parent.canonicalCoordinate(mapView.centerCoordinate))
             }
         case .ended, .cancelled, .failed:

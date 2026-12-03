@@ -30,6 +30,14 @@ public enum ReviewCompletionLogic {
     }
 }
 
+/// 回顾照片只有携带有效 GPS 时才能跳转到地图。
+public enum ReviewLocationLogic {
+    public static func canNavigate(hasLocation: Bool, latitude: Double, longitude: Double) -> Bool {
+        hasLocation && latitude.isFinite && longitude.isFinite
+            && abs(latitude) <= 90 && abs(longitude) <= 180
+    }
+}
+
 /// V2 地图统一时间范围。地图的足迹、运动与照片必须消费同一个选择结果。
 public enum MapTimeScope: Hashable, Sendable {
     case all

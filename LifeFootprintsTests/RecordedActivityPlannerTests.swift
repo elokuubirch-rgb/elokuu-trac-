@@ -2,6 +2,21 @@ import XCTest
 @testable import LifeFootprints
 
 final class RecordedActivityPlannerTests: XCTestCase {
+    func testInferredWalkingToVehicleChangeStartsAnotherActivity() {
+        let base = Date(timeIntervalSince1970: 1_795_000_000)
+        let samples = (0..<6).map { index in
+            TrajectorySample(id: "mode-\(index)", source: .coreLocation,
+                sessionID: "auto", segmentID: index < 3 ? "walk" : "vehicle",
+                latitude: 22.68, longitude: 113.99 + Double(index) * 0.0002,
+                timestamp: base.addingTimeInterval(Double(index) * 15),
+                horizontalAccuracy: 5, speed: index < 3 ? 1.4 : 12)
+        }
+        let plan = RecordedActivityPlanner.plan(trajectories: TrajectoryBuilder.build(samples: samples))
+        XCTAssertEqual(plan.activities.count, 2)
+        XCTAssertEqual(plan.activities.map(\.activityType), ["walking", "vehicle"])
+        XCTAssertEqual(plan.boundaryDecisions.first?.reason, .activityChanged)
+        XCTAssertTrue(plan.roadBridges.isEmpty)
+    }
     func testOneWalkSurvivesLocationRestartAndRequestsShortRoadBridge() {
         let samples = [
             sample("a", seconds: 0, longitude: 113.9900,

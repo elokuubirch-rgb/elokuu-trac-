@@ -19,9 +19,16 @@ struct SettingsScreen: View {
     @State private var csvImport: CSVImportPresentation?
     @State private var showClearConfirm = false
     @State private var showClearTrajectoryCacheConfirm = false
+    @State private var showEvidenceConsent = false
+    @AppStorage(ObservationEvidenceStore.enabledKey) private var rawEvidenceEnabled = false
+    @State private var evidenceCount = 0
+    @State private var evidenceFailure: ObservationEvidenceStore.Failure?
     @State private var exportDocument: ExportDocument?
+    @State private var temporaryExportURL: URL?
+    @State private var exportTask: Task<Void, Never>?
     @State private var customMapSources: [CustomMapSource] = []
     @State private var locationService = LocationService.shared
+    @State private var recordingStatus = TrackPointBatchWriter.shared.recordingStatus
     @State private var trajectoryCacheSnapshot =
         PersistentTrajectoryCache.shared.diskSnapshot()
 
@@ -55,13 +62,19 @@ struct SettingsScreen: View {
                 Button("取消", role: .cancel) {}
                 Button("清除所有数据", role: .destructive) { resetAllLocalData() }
             } message: {
-                Text("这会删除 Trace 保存在本机的照片索引、足迹、运动路线、回顾记录、导入数据以及相关缓存。\n\n不会删除系统相册中的原始照片，也不会删除 Apple 健康中的原始数据。")
+                Text("这会删除 Trace 保存在本机的照片索引、足迹、运动路线、回顾记录、导入数据、原始定位证据与处理原因，以及相关缓存。\n\n不会删除系统相册中的原始照片，也不会删除 Apple 健康中的原始数据。")
             }
             .alert("清理轨迹缓存？", isPresented: $showClearTrajectoryCacheConfirm) {
                 Button("取消", role: .cancel) {}
                 Button("清理", role: .destructive) { clearTrajectoryCache() }
             } message: {
                 Text("不会删除足迹、照片或运动记录。下次打开地图时可能需要重新生成轨迹缓存。")
+            }
+            .alert("保留原始定位证据？", isPresented: $showEvidenceConsent) {
+                Button("取消", role: .cancel) {}
+                Button("开启留存") { rawEvidenceEnabled = true }
+            } message: {
+                Text("将保留被过滤的定位样本，包含位置、时间和精度。最多 5 万条或 32 MiB 样本载荷；达到上限停止新增并提示，不自动过期或删除。关闭只停止新增，已保存样本仍保留，并包含在完整备份中。")
             }
             .fileImporter(isPresented: $showImporter,
                           allowedContentTypes: [.commaSeparatedText, .plainText, .data],
@@ -75,11 +88,24 @@ struct SettingsScreen: View {
                     csvImport = nil
                 }
             }
-            .sheet(item: $exportDocument) { document in
+            .sheet(item: $exportDocument, onDismiss: {
+                if let temporaryExportURL {
+                    try? FileManager.default.removeItem(at: temporaryExportURL)
+                    self.temporaryExportURL = nil
+                }
+            }) { document in
                 ActivityShareSheet(items: [document.url])
             }
         }
         .preferredColorScheme(.dark)
+        .task {
+            while !Task.isCancelled {
+                recordingStatus = TrackPointBatchWriter.shared.recordingStatus
+                evidenceCount = ObservationEvidenceStore.shared.recordCount
+                evidenceFailure = ObservationEvidenceStore.shared.failure
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            }
+        }
         .onAppear {
             #if DEBUG
             PerformanceDiagnostics.event("SettingsScreen.onAppear")
@@ -128,6 +154,35 @@ struct SettingsScreen: View {
 
             SettingsLabel("最近位置回调", value: lastLocationCallbackText)
 
+            SettingsLabel("待保存记录", value: (recordingStatus?.pendingCount ?? 0).formatted())
+            SettingsLabel("最近成功保存", value: recordingStatus?.lastSavedAt.map {
+                $0.formatted(date: .abbreviated, time: .shortened)
+            } ?? String(localized: "尚未收到"))
+            if let error = recordingStatus?.lastError {
+                SettingsLabel("记录保存异常", subtitle: recordingFailureSubtitle(error))
+                ShareLink(item: "Trace recording\nPending: \(recordingStatus?.pendingCount ?? 0)\nError: \(error)") {
+                    Label("分享诊断信息", systemImage: "square.and.arrow.up")
+                }
+            }
+
+            Toggle(isOn: Binding(get: { rawEvidenceEnabled }, set: { enabled in
+                if enabled { showEvidenceConsent = true } else { rawEvidenceEnabled = false }
+            })) {
+                SettingsLabel("原始定位证据", subtitle: "包括被过滤样本；仅本机留存，不自动删除")
+            }
+            .accessibilityIdentifier("raw-evidence-toggle")
+            SettingsLabel("已留存观测", value: evidenceCount.formatted())
+            if let evidenceFailure {
+                Text(evidenceFailureText(evidenceFailure))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            NavigationLink { ObservationEvidenceView() } label: {
+                Label("按日期检查定位证据", systemImage: "list.bullet.clipboard")
+            }
+            .accessibilityIdentifier("observation-evidence-link")
+            Text("轨迹 CSV 只导出已保存实测点；原始观测和过滤原因包含在完整备份中。")
+                .font(.footnote).foregroundStyle(.secondary)
+
             Toggle(isOn: Binding(
                 get: { healthAutomaticSync },
                 set: { updateHealthAutomaticSync($0) }
@@ -136,6 +191,14 @@ struct SettingsScreen: View {
             }
             .disabled(!HealthKitService.isAvailable || busyText != nil)
             .accessibilityIdentifier("health-auto-sync-toggle")
+        }
+    }
+
+    private func evidenceFailureText(_ error: ObservationEvidenceStore.Failure) -> LocalizedStringKey {
+        switch error {
+        case .capacity: "原始观测已达容量上限，停止新增；已有观测和实测轨迹仍保留"
+        case .invalidSample: "无效数值样本未留存；实测轨迹仍独立处理"
+        case .unavailable, .writeFailed, .identityConflict: "原始观测留存异常；请重试或先创建完整备份"
         }
     }
 
@@ -153,6 +216,15 @@ struct SettingsScreen: View {
             return String(localized: "后台低功耗")
         case .recovering:
             return String(localized: "正在恢复")
+        }
+    }
+
+    private func recordingFailureSubtitle(_ error: String) -> LocalizedStringKey {
+        switch error {
+        case "journalFull": "待写队列已满，请保持应用打开以完成保存"
+        case "databaseWriteFailed": "数据库写入失败，已暂存的记录将自动重试"
+        case "journalAckFailed": "记录已入库，暂存确认将在重试后完成"
+        default: "暂存文件不可用，新样本尚未被接受；请重试或导出诊断"
         }
     }
 
@@ -201,7 +273,7 @@ struct SettingsScreen: View {
 
     @ViewBuilder
     private var dataBackupSection: some View {
-        Section("数据与备份") {
+        Section {
             Button { rescan() } label: {
                 SettingsLabel("重新扫描相册", subtitle: "更新 Trace 中的照片索引",
                               showsChevron: true)
@@ -217,11 +289,30 @@ struct SettingsScreen: View {
             .accessibilityIdentifier("import-csv")
 
             Button { exportCSV() } label: {
-                SettingsLabel("导出备份", subtitle: "导出 Trace 保存的数据",
+                SettingsLabel("导出轨迹 CSV", subtitle: "从本机数据库导出足迹与运动路线",
                               showsChevron: true)
             }
             .disabled(busyText != nil)
-            .accessibilityIdentifier("export-backup")
+            .accessibilityIdentifier("export-tracks-csv")
+
+            Button { exportBackup() } label: {
+                SettingsLabel("创建 Trace 备份", subtitle: "保存记录、偏好与回顾状态",
+                              showsChevron: true)
+            }
+            .disabled(busyText != nil)
+            .accessibilityIdentifier("export-trace-backup")
+
+            NavigationLink {
+                RestoreBackupView()
+            } label: {
+                SettingsLabel("恢复 Trace 备份", subtitle: "校验备份并替换本机数据", showsChevron: true)
+            }
+            .disabled(busyText != nil)
+            .accessibilityIdentifier("restore-trace-backup")
+        } header: {
+            Text("数据与备份")
+        } footer: {
+            Text("备份不含相册原图，且未加密；请保存到可信位置。")
         }
     }
 
@@ -305,6 +396,10 @@ struct SettingsScreen: View {
                     Text(busyText)
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
+                    if exportTask != nil {
+                        Button("取消导出") { exportTask?.cancel() }
+                            .buttonStyle(.bordered)
+                    }
                 }
                 .padding(24)
                 .background(.ultraThinMaterial,
@@ -332,16 +427,15 @@ struct SettingsScreen: View {
                 }
                 return
             }
-            let result = PhotoScanner.scanWithPhotos(shouldContinue: {
-                LocalImportCoordinator.shared.isCurrent(token)
-            }) { done, total in
+            guard LocalImportCoordinator.shared.isCurrent(token) else { return }
+            let sync = await PhotoIndexSyncService.forContainer(container)
+            let saved = await sync.synchronize { done, total in
                 guard total > 0 else { return }
                 Task { @MainActor in
                     guard LocalImportCoordinator.shared.isCurrent(token) else { return }
                     scanProgress = min(1, Double(done) / Double(total))
                 }
             }
-            let saved = await PhotoStore.importPhotos(result.photoInfos, container: container, token: token)
             await MainActor.run {
                 guard LocalImportCoordinator.shared.isCurrent(token) else { return }
                 busyText = nil
@@ -388,12 +482,41 @@ struct SettingsScreen: View {
     }
 
     private func exportCSV() {
-        do {
-            exportDocument = ExportDocument(
-                url: try FootprintStore.exportCSV(SnapshotCache.pointSnapshots))
-        } catch {
-            resultAlert = SettingsResultAlert(
-                title: "导出失败", message: error.localizedDescription)
+        beginExport(status: String(localized: "正在导出轨迹…")) {
+            try FootprintExportService.exportCSV(from: $0)
+        }
+    }
+
+    private func exportBackup() {
+        beginExport(status: String(localized: "正在创建备份…")) {
+            try TraceBackupService.create(from: $0)
+        }
+    }
+
+    private func beginExport(
+        status: String,
+        operation: @escaping @Sendable (ModelContainer) throws -> URL
+    ) {
+        guard busyText == nil else { return }
+        busyText = status
+        let container = context.container
+        exportTask = Task.detached(priority: .userInitiated) {
+            let result = Result { try operation(container) }
+            await MainActor.run {
+                exportTask = nil
+                busyText = nil
+                switch result {
+                case .success(let url):
+                    temporaryExportURL = url
+                    exportDocument = ExportDocument(url: url)
+                case .failure(is CancellationError):
+                    break
+                case .failure(let error):
+                    resultAlert = SettingsResultAlert(
+                        title: String(localized: "导出失败"),
+                        message: error.localizedDescription)
+                }
+            }
         }
     }
 

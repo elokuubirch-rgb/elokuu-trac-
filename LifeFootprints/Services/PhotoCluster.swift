@@ -139,7 +139,8 @@ struct ClusterIndex {
             cell[key] = c
         }
 
-        for r in records where r.regionState == 1 {
+        for r in records where r.regionState == 1 && ReviewLocationLogic.canNavigate(
+            hasLocation: r.hasLocation, latitude: r.latitude, longitude: r.longitude) {
             let province = r.provinceName ?? r.countryName ?? "未知"
             // 无省份归属 → 国家集群（点击后按 country 级别探索全部照片）
             let isCountry = r.provinceName == nil && r.countryName != nil

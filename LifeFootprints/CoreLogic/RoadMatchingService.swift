@@ -6,6 +6,18 @@ public protocol RoadGeometryProvider: Sendable {
                       activityType: String?) async throws -> [RoadGeometryCoordinate]
 }
 
+public protocol RoadGeometryCandidatesProvider: RoadGeometryProvider {
+    func roadGeometryCandidates(between start: RoadGeometryCoordinate,
+                                and end: RoadGeometryCoordinate,
+                                activityType: String?) async throws
+        -> [[RoadGeometryCoordinate]]
+}
+
+public protocol MeasuredTraceGeometryProvider: RoadGeometryProvider {
+    func roadGeometry(for points: [TrajectoryPoint], activityType: String?) async throws
+        -> [RoadGeometryCoordinate]
+}
+
 public enum RoadGeometryProviderError: Error {
     case unavailable
     case noRoute
@@ -64,7 +76,10 @@ public actor RoadMatchingService {
         let eligible = trajectories
             .filter { $0.source == .coreLocation && $0.endTime >= since }
             .flatMap { trajectory in
-                trajectory.segments.map { (segment: $0, activityType: trajectory.activityType) }
+                trajectory.segments.map {
+                    (segment: $0, activityType: trajectory.activityType
+                        ?? RecordedActivityPlanner.inferredActivityType(points: $0.points))
+                }
             }
             .filter { $0.segment.points.count >= 2 }
             .sorted { $0.segment.endTime > $1.segment.endTime }
@@ -140,6 +155,21 @@ public actor RoadMatchingService {
 
     public func match(segment: TrajectorySegment, activityType: String?) async
         -> RoadMatchedSegment {
+        if let measuredTraceProvider = provider as? any MeasuredTraceGeometryProvider {
+            do {
+                let correctedGeometry = try await measuredTraceProvider.roadGeometry(
+                    for: segment.points, activityType: activityType)
+                let corrected = RoadMatchValidator.validate(
+                    segment: segment, geometry: correctedGeometry, policy: policy)
+                if corrected.usesRoadGeometry {
+                    return corrected
+                }
+            } catch {
+                // The measured-trace service is an optional enhancement. Continue
+                // through the existing pair-routing path so its local/provider
+                // fallback remains available when correction cannot be used.
+            }
+        }
         let anchors = anchorPoints(segment.points)
         guard anchors.count >= 2 else {
             return RoadMatchValidator.validate(segment: segment, geometry: [])
@@ -150,9 +180,24 @@ public actor RoadMatchingService {
                 if Task.isCancelled {
                     return RoadMatchValidator.providerUnavailable(segment: segment)
                 }
-                let part = try await provider.roadGeometry(
-                    between: coordinate(start), and: coordinate(end),
-                    activityType: activityType)
+                let part: [RoadGeometryCoordinate]
+                if let candidateProvider = provider as? any RoadGeometryCandidatesProvider {
+                    let candidates = try await candidateProvider.roadGeometryCandidates(
+                        between: coordinate(start), and: coordinate(end),
+                        activityType: activityType)
+                    let observations = segment.points.filter {
+                        $0.timestamp >= start.timestamp && $0.timestamp <= end.timestamp
+                    }
+                    guard let selected = RoadGeometryCandidateSelector.select(
+                        candidates: candidates, observations: observations) else {
+                        throw RoadGeometryProviderError.noRoute
+                    }
+                    part = selected
+                } else {
+                    part = try await provider.roadGeometry(
+                        between: coordinate(start), and: coordinate(end),
+                        activityType: activityType)
+                }
                 guard part.count >= 2 else { throw RoadGeometryProviderError.noRoute }
                 if let last = geometry.last, last == part.first {
                     geometry.append(contentsOf: part.dropFirst())
@@ -191,5 +236,70 @@ public actor RoadMatchingService {
 
     private func coordinate(_ point: TrajectoryPoint) -> RoadGeometryCoordinate {
         RoadGeometryCoordinate(latitude: point.latitude, longitude: point.longitude)
+    }
+}
+
+/// Selects among provider routes using every measured point in the anchor span.
+/// This remains a display-only derived decision; final validation still decides
+/// whether any road geometry is safe to show.
+public enum RoadGeometryCandidateSelector {
+    public static func select(candidates: [[RoadGeometryCoordinate]],
+                              observations: [TrajectoryPoint])
+        -> [RoadGeometryCoordinate]? {
+        candidates.filter { geometry in
+            geometry.count >= 2 && geometry.allSatisfy {
+                GeoMath.isValid(latitude: $0.latitude, longitude: $0.longitude)
+            }
+        }.min { score($0, observations: observations) < score($1, observations: observations) }
+    }
+
+    private static func score(_ geometry: [RoadGeometryCoordinate],
+                              observations: [TrajectoryPoint]) -> Double {
+        guard !observations.isEmpty else { return length(geometry) }
+        let displacement = observations.reduce(0.0) { total, point in
+            let nearest = geometrySegments(geometry).map { start, end in
+                distance(point: point, to: start, end: end)
+            }.min() ?? .infinity
+            let accuracy = min(50, max(5, point.horizontalAccuracy ?? 15))
+            let normalized = nearest / accuracy
+            return total + normalized * normalized
+        } / Double(observations.count)
+        let direct = GeoMath.distanceMeters(
+            from: (observations.first!.latitude, observations.first!.longitude),
+            to: (observations.last!.latitude, observations.last!.longitude))
+        let detour = direct > 1 ? max(0, length(geometry) / direct - 1) : 0
+        return displacement + detour * 2
+    }
+
+    private static func geometrySegments(_ geometry: [RoadGeometryCoordinate])
+        -> [(RoadGeometryCoordinate, RoadGeometryCoordinate)] {
+        Array(zip(geometry, geometry.dropFirst()))
+    }
+
+    private static func distance(point: TrajectoryPoint,
+                                 to start: RoadGeometryCoordinate,
+                                 end: RoadGeometryCoordinate) -> Double {
+        let latitudeScale = 111_000.0
+        let longitudeScale = latitudeScale
+            * cos((start.latitude + end.latitude) * .pi / 360)
+        let px = (point.longitude - start.longitude) * longitudeScale
+        let py = (point.latitude - start.latitude) * latitudeScale
+        let ex = (end.longitude - start.longitude) * longitudeScale
+        let ey = (end.latitude - start.latitude) * latitudeScale
+        let lengthSquared = ex * ex + ey * ey
+        let t = lengthSquared > 0
+            ? min(1, max(0, (px * ex + py * ey) / lengthSquared)) : 0
+        let latitude = start.latitude + (end.latitude - start.latitude) * t
+        let longitude = start.longitude + (end.longitude - start.longitude) * t
+        return GeoMath.distanceMeters(
+            from: (point.latitude, point.longitude), to: (latitude, longitude))
+    }
+
+    private static func length(_ geometry: [RoadGeometryCoordinate]) -> Double {
+        geometrySegments(geometry).reduce(0) { total, pair in
+            total + GeoMath.distanceMeters(
+                from: (pair.0.latitude, pair.0.longitude),
+                to: (pair.1.latitude, pair.1.longitude))
+        }
     }
 }

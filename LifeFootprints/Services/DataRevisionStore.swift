@@ -12,6 +12,7 @@ struct DataRevisionDomains: OptionSet, Sendable, Equatable {
     static let photo = Self(rawValue: 1 << 1)
     static let place = Self(rawValue: 1 << 2)
     static let stats = Self(rawValue: 1 << 3)
+    static let evidence = Self(rawValue: 1 << 4)
 }
 
 struct DataRevisionSnapshot: Equatable, Sendable {
@@ -19,6 +20,7 @@ struct DataRevisionSnapshot: Equatable, Sendable {
     let photo: Int
     let place: Int
     let stats: Int
+    var evidence: Int = 0
 }
 
 struct DataRevisionChange: Sendable {
@@ -35,6 +37,7 @@ enum DataRevisionStore {
     private static let photoKey = "dataRevision.photo.v1"
     private static let placeKey = "dataRevision.place.v1"
     private static let statsKey = "dataRevision.stats.v1"
+    private static let evidenceKey = "dataRevision.evidence.v1"
     private static let displaySafetyKey = "dataRevision.displaySafety.v1"
 
     static func displaySafetyRevision(defaults: UserDefaults = .standard) -> Int {
@@ -63,6 +66,7 @@ enum DataRevisionStore {
             if domains.contains(.photo) { defaults.set(previous.photo + 1, forKey: photoKey) }
             if domains.contains(.place) { defaults.set(previous.place + 1, forKey: placeKey) }
             if domains.contains(.stats) { defaults.set(previous.stats + 1, forKey: statsKey) }
+            if domains.contains(.evidence) { defaults.set(previous.evidence + 1, forKey: evidenceKey) }
             return DataRevisionChange(
                 domains: domains, previous: previous,
                 current: snapshotUnlocked(defaults: defaults), reason: reason)
@@ -89,7 +93,8 @@ enum DataRevisionStore {
             trajectory: defaults.integer(forKey: trajectoryKey),
             photo: defaults.integer(forKey: photoKey),
             place: defaults.integer(forKey: placeKey),
-            stats: defaults.integer(forKey: statsKey))
+            stats: defaults.integer(forKey: statsKey),
+            evidence: defaults.integer(forKey: evidenceKey))
     }
 }
 

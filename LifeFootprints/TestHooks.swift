@@ -455,6 +455,17 @@ enum TestHooks {
                 record.regionState = 1
                 record.thumbState = 1
                 context.insert(record)
+                if env["FP_PHOTO_INDEX_FIXTURE"] == "1" {
+                    let entry = PhotoLibraryIndexEntry(id: id)
+                    entry.isScreenshot = count % 3 == 0
+                    entry.isLivePhoto = count % 3 == 1
+                    entry.isSelfie = count % 3 == 2
+                    context.insert(entry)
+                    if entry.isScreenshot {
+                        record.hasLocation = false
+                        record.regionState = 2
+                    }
+                }
                 count += 1
             }
         }

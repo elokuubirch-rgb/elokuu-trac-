@@ -1,5 +1,6 @@
 import Foundation
 import CoreLocation
+import UIKit
 
 enum BackgroundLocationRuntimeState {
     case disabled
@@ -12,17 +13,25 @@ enum BackgroundLocationRuntimeState {
 
 /// Core Location 生命周期适配器。显示、轨迹质量和采样策略均委托给独立领域对象。
 @Observable
-final class LocationService: NSObject, CLLocationManagerDelegate {
+@MainActor
+final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate {
     static let shared = LocationService()
 
-    private let manager = CLLocationManager()
+    private let manager: CLLocationManager
+    // Dedicated managers make callback provenance observable; didUpdateLocations
+    // itself does not identify standard versus significant-change delivery.
+    private let wakeManager: CLLocationManager
+    private let defaults: UserDefaults
+    private let trackWriter: TrackPointBatchWriter
+    private let evidenceStore: ObservationEvidenceStore?
+    private var lastStandardReceivedAt: Date?
     private let configuration = LocationFilterConfiguration()
     private var pipeline = CoreLocationPipeline()
     private var recorder = AutomaticTrajectoryRecorder()
     private var backgroundPolicy = BackgroundTrackingPolicy()
     private var altitudeSmoother = AltitudeSmoother(windowSize: 5)
     private var standardUpdatesActive = false
-    private var appIsActive = true
+    private var appIsActive: Bool
     private var requestedAlwaysUpgrade = false
     private var backgroundAuthorizationRequestInProgress = false
     private var pendingAuthorizationCompletion: ((Bool) -> Void)?
@@ -32,10 +41,12 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     private(set) var accuracyAuthorization: CLAccuracyAuthorization = .fullAccuracy
     /// 兼容现有地图调用；该值现在只来自 DisplayLocationFilter，而非 raw GPS。
     private(set) var location: CLLocation?
+    /// Bounded real measurements, published before the correction/persistence batch completes.
+    private(set) var liveTrackSnapshot = LiveTrackSnapshot.empty
     private(set) var smoothedAltitude: Double = 0
     private(set) var altitudeHistory: [Double] = []
     private(set) var trackingState: BackgroundTrackingState = .lowPower
-    private(set) var backgroundEnabled = UserDefaults.standard.bool(forKey: "bgFootprints")
+    private(set) var backgroundEnabled: Bool
     private(set) var lastLocationCallbackAt: Date?
     private(set) var systemLocationPaused = false
 
@@ -57,16 +68,33 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    private override init() {
+    private override convenience init() {
+        self.init(manager: CLLocationManager(), wakeManager: CLLocationManager(),
+                  defaults: .standard,
+                  initialAppIsActive: UIApplication.shared.applicationState == .active,
+                  evidenceStore: .shared)
+    }
+
+    init(manager: CLLocationManager, wakeManager: CLLocationManager,
+         defaults: UserDefaults, initialAppIsActive: Bool = true,
+         trackWriter: TrackPointBatchWriter = .shared,
+         evidenceStore: ObservationEvidenceStore?) {
+        self.manager = manager
+        self.wakeManager = wakeManager
+        self.defaults = defaults
+        self.trackWriter = trackWriter
+        self.evidenceStore = evidenceStore
+        appIsActive = initialAppIsActive
+        backgroundEnabled = defaults.bool(forKey: "bgFootprints")
         super.init()
         manager.delegate = self
-        manager.pausesLocationUpdatesAutomatically = true
+        wakeManager.delegate = self
         manager.showsBackgroundLocationIndicator = false
         configureForegroundDisplay()
         // 旧版曾持久化未经统一质量门处理的 raw last sample；升级后明确清除。
         for key in ["bgLastLat", "bgLastLon", "bgLastTime", "bgLastSpeed",
                     "bgLastAltitude", "bgLastAccuracy"] {
-            UserDefaults.standard.removeObject(forKey: key)
+            defaults.removeObject(forKey: key)
         }
     }
 
@@ -78,9 +106,8 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         }
         #endif
         updateAuthorizationDiagnostics()
-        if appIsActive, isBackgroundLocationEnabled {
-            configureForegroundDisplay()
-            startStandardUpdates()
+        if isBackgroundLocationEnabled {
+            apply(backgroundPolicy.resume(now: Date(), appIsActive: appIsActive))
         } else {
             stopStandardUpdates()
         }
@@ -89,16 +116,18 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     }
 
     func restoreBackgroundMonitoring() {
-        backgroundEnabled = UserDefaults.standard.bool(forKey: "bgFootprints")
+        backgroundEnabled = defaults.bool(forKey: "bgFootprints")
         updateAuthorizationDiagnostics()
         guard isBackgroundLocationEnabled else {
             if backgroundEnabled {
                 backgroundEnabled = false
-                UserDefaults.standard.set(false, forKey: "bgFootprints")
+                defaults.set(false, forKey: "bgFootprints")
             }
             return
         }
         startBackgroundMonitoring()
+        apply(backgroundPolicy.resume(now: Date(), appIsActive: appIsActive))
+        persistDiagnostics()
     }
 
     func setAppActive(_ active: Bool) {
@@ -111,20 +140,21 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
             flushCleanTrack(reason: "lifecycle")
             if !backgroundEnabled { stopStandardUpdates() }
             else {
-                apply(.init(state: .lowPower, wantsStandardUpdates: true,
-                            desiredAccuracy: kCLLocationAccuracyHundredMeters,
-                            distanceFilter: 100))
+                apply(backgroundPolicy.resume(now: Date(), appIsActive: false))
             }
         }
         if isBackgroundLocationEnabled { startBackgroundMonitoring() }
+        persistDiagnostics()
     }
 
     private func configureForegroundDisplay() {
-        manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
-        manager.distanceFilter = 8
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.distanceFilter = 3
         manager.activityType = .otherNavigation
-        manager.pausesLocationUpdatesAutomatically = true
-        manager.allowsBackgroundLocationUpdates = false
+        // Recording is one continuous activity across scene transitions. Core
+        // Location must see background eligibility before the first start.
+        manager.pausesLocationUpdatesAutomatically = !isBackgroundLocationEnabled
+        manager.allowsBackgroundLocationUpdates = isBackgroundLocationEnabled
     }
 
     func setBackgroundFootprints(_ enabled: Bool) {
@@ -146,12 +176,12 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
             finishAuthorizationRequest(enabled: true)
         case .notDetermined:
             backgroundEnabled = false
-            UserDefaults.standard.set(false, forKey: "bgFootprints")
+            defaults.set(false, forKey: "bgFootprints")
             requestedAlwaysUpgrade = false
             manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse:
             backgroundEnabled = false
-            UserDefaults.standard.set(false, forKey: "bgFootprints")
+            defaults.set(false, forKey: "bgFootprints")
             // 每次明确点击“开启后台位置”都允许重新尝试系统升级。
             requestedAlwaysUpgrade = false
             requestAlwaysAuthorizationIfNeeded()
@@ -169,11 +199,11 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
 
     func disableBackgroundLocation() {
         backgroundEnabled = false
-        UserDefaults.standard.set(false, forKey: "bgFootprints")
+        defaults.set(false, forKey: "bgFootprints")
         requestedAlwaysUpgrade = false
         backgroundAuthorizationRequestInProgress = false
-        manager.stopMonitoringVisits()
-        manager.stopMonitoringSignificantLocationChanges()
+        wakeManager.stopMonitoringVisits()
+        wakeManager.stopMonitoringSignificantLocationChanges()
         manager.allowsBackgroundLocationUpdates = false
         stopStandardUpdates()
         flushCleanTrack(reason: "tracking-disabled", resetTrackState: true)
@@ -182,11 +212,13 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
 
     private func enableBackgroundLocation() {
         backgroundEnabled = true
-        UserDefaults.standard.set(true, forKey: "bgFootprints")
+        defaults.set(true, forKey: "bgFootprints")
         requestedAlwaysUpgrade = false
         if appIsActive {
             configureForegroundDisplay()
             startStandardUpdates()
+        } else {
+            apply(backgroundPolicy.resume(now: Date(), appIsActive: false))
         }
         startBackgroundMonitoring()
         appLog.info("[Loc] 后台位置已开启")
@@ -199,30 +231,34 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         completion?(enabled)
     }
 
-    func prepareForLocalDataReset() async {
+    func prepareForLocalDataReset() async throws {
         // 清空数据不是普通“关闭记录”：这里禁止 flush，避免删除后被在途批次写回。
         backgroundEnabled = false
-        UserDefaults.standard.set(false, forKey: "bgFootprints")
+        defaults.set(false, forKey: "bgFootprints")
         requestedAlwaysUpgrade = false
         backgroundAuthorizationRequestInProgress = false
         pendingAuthorizationCompletion = nil
         precisionBurstStopTask?.cancel()
-        manager.stopMonitoringVisits()
-        manager.stopMonitoringSignificantLocationChanges()
+        wakeManager.stopMonitoringVisits()
+        wakeManager.stopMonitoringSignificantLocationChanges()
         manager.allowsBackgroundLocationUpdates = false
         if !appIsActive { stopStandardUpdates() }
-        await TrackPointBatchWriter.shared.discardPendingAndWait()
+        guard await trackWriter.discardPendingAndWait() else {
+            throw CocoaError(.fileWriteUnknown)
+        }
         pipeline.reset()
+        publishLiveTrack()
         recorder.reset()
+        lastStandardReceivedAt = nil
         location = nil
         altitudeHistory.removeAll()
     }
 
     private func startBackgroundMonitoring() {
         guard authorization == .authorizedAlways else { return }
-        manager.startMonitoringVisits()
+        wakeManager.startMonitoringVisits()
         if CLLocationManager.significantLocationChangeMonitoringAvailable() {
-            manager.startMonitoringSignificantLocationChanges()
+            wakeManager.startMonitoringSignificantLocationChanges()
         }
         appLog.info("[Loc] 后台低功耗唤醒已开启（visit + significant-change）")
     }
@@ -238,6 +274,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         guard !standardUpdatesActive else { return }
         manager.startUpdatingLocation()
         standardUpdatesActive = true
+        persistDiagnostics()
     }
 
     private func stopStandardUpdates() {
@@ -245,17 +282,23 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         manager.stopUpdatingLocation()
         standardUpdatesActive = false
         manager.allowsBackgroundLocationUpdates = false
+        persistDiagnostics()
     }
 
     private func apply(_ directive: BackgroundSamplingDirective) {
         trackingState = directive.state
         manager.desiredAccuracy = directive.desiredAccuracy
         manager.distanceFilter = directive.distanceFilter
-        manager.activityType = directive.state == .moving ? .fitness : .other
-        let backgroundPrecision = !appIsActive && backgroundEnabled
-            && authorization == .authorizedAlways && directive.wantsStandardUpdates
-        manager.pausesLocationUpdatesAutomatically = !backgroundPrecision
-        manager.allowsBackgroundLocationUpdates = backgroundPrecision
+        switch directive.travelMode {
+        case .automotive: manager.activityType = .automotiveNavigation
+        case .pedestrian: manager.activityType = .fitness
+        case .unknown: manager.activityType = directive.state == .moving ? .fitness : .other
+        }
+        let continuousRecording = isBackgroundLocationEnabled && directive.wantsStandardUpdates
+        manager.pausesLocationUpdatesAutomatically = !continuousRecording
+        manager.allowsBackgroundLocationUpdates = continuousRecording
+        // An adaptive background directive must not reduce foreground trace density.
+        if appIsActive { configureForegroundDisplay() }
         if directive.wantsStandardUpdates { startStandardUpdates() }
         else if !appIsActive { stopStandardUpdates() }
         if directive.state == .confirmingMovement, !appIsActive {
@@ -282,12 +325,12 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
                 enableBackgroundLocation()
             } else if backgroundEnabled {
                 startBackgroundMonitoring()
-                if appIsActive { startStandardUpdates() }
+                apply(backgroundPolicy.resume(now: Date(), appIsActive: appIsActive))
             }
             finishAuthorizationRequest(enabled: isBackgroundLocationEnabled)
         case .authorizedWhenInUse:
             backgroundEnabled = false
-            UserDefaults.standard.set(false, forKey: "bgFootprints")
+            defaults.set(false, forKey: "bgFootprints")
             stopStandardUpdates()
             if backgroundAuthorizationRequestInProgress {
                 requestAlwaysAuthorizationIfNeeded()
@@ -311,11 +354,13 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         lastLocationCallbackAt = Date()
-        systemLocationPaused = false
+        let source: LocationSampleSource = manager === self.manager ? .standard : .significantChange
+        if source == .standard {
+            systemLocationPaused = false
+            lastStandardReceivedAt = lastLocationCallbackAt
+        }
         // 同批回调可能包含缓存点；按时间顺序逐个进入质量门，不能只拿最后一个。
         for coreLocation in locations.sorted(by: { $0.timestamp < $1.timestamp }) {
-            let source: LocationSampleSource = standardUpdatesActive
-                ? .standard : .significantChange
             process(RawLocationSample(coreLocation, source: source),
                     wantsDisplay: appIsActive)
         }
@@ -330,14 +375,24 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         else { timestamp = Date() }
         let sample = RawLocationSample(
             latitude: visit.coordinate.latitude, longitude: visit.coordinate.longitude,
-            timestamp: timestamp, horizontalAccuracy: visit.horizontalAccuracy, source: .visit)
+            timestamp: timestamp, horizontalAccuracy: visit.horizontalAccuracy,
+            source: .visit, receivedAt: lastLocationCallbackAt)
         process(sample, wantsDisplay: false)
     }
 
     private func process(_ sample: RawLocationSample, wantsDisplay: Bool) {
+        if backgroundEnabled {
+            evidenceStore?.capture(sample, configuration: configuration)
+        }
+        let routesTrack = LocationCaptureRoutingPolicy.shouldProcessTrack(
+            source: sample.source, lastStandardReceivedAt: lastStandardReceivedAt,
+            now: sample.receivedAt ?? Date())
         let output = pipeline.process(sample, wantsDisplay: wantsDisplay,
-                                      wantsTrack: backgroundEnabled,
+                                      wantsTrack: backgroundEnabled && routesTrack,
                                       configuration: configuration)
+        publishLiveTrack()
+        if routesTrack { evidenceStore?.record(output, for: sample) }
+        else { evidenceStore?.recordSkipped(sample, reason: "auxiliaryWakeOnly") }
         if let display = output.displayLocation {
             let isFirst = location == nil
             location = CLLocation(
@@ -356,15 +411,27 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         enqueueFinalized(output.finalizedTrackPoints)
         if let reason = output.segmentBreakReason {
             if reason == .sessionBoundary || reason == .locationRestart {
-                TrackPointBatchWriter.shared.flush(reason: reason.rawValue)
+                trackWriter.flush(reason: reason.rawValue)
             }
             recorder.beginNewSegment(reason)
         }
         if backgroundEnabled {
+            let observedSpeed: Double? = switch output.realtimeDecision {
+            case .candidate(let point), .newSegmentCandidate(let point, _):
+                point.horizontalAccuracy <= 35
+                    ? (point.systemSpeed >= 0 ? point.systemSpeed : point.derivedSpeed) : nil
+            case .reject, nil:
+                output.trackQualityRejection == nil && sample.horizontalAccuracy <= 35
+                    && sample.speed.isFinite && sample.speed >= 0 ? sample.speed : nil
+            }
             let directive = backgroundPolicy.observe(
                 source: sample.source, motion: output.motion?.state,
-                now: sample.timestamp, appIsActive: appIsActive)
+                now: sample.timestamp, appIsActive: appIsActive,
+                speed: observedSpeed)
             apply(directive)
+        }
+        if pipeline.metrics.rawSampleCount.isMultiple(of: 25) {
+            persistDiagnostics()
         }
         #if DEBUG
         appLog.debug("[Location.Raw] t=\(sample.timestamp.timeIntervalSince1970) lat=\(sample.latitude) lon=\(sample.longitude) acc=\(sample.horizontalAccuracy)m systemSpeed=\(sample.speed)m/s source=\(sample.source.rawValue)")
@@ -404,7 +471,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     private func enqueueFinalized(_ points: [FinalizedTrackPoint]) {
         for point in points {
             let draft = recorder.draft(for: point)
-            TrackPointBatchWriter.shared.append(draft)
+            trackWriter.append(draft)
             #if DEBUG
             appLog.debug("[Location.Segment] session=\(draft.sessionID ?? "nil") segment=\(draft.segmentID ?? "nil") candidate=\(point.candidateID)")
             #endif
@@ -412,39 +479,69 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     }
 
     private func flushCleanTrack(reason: String, resetTrackState: Bool = false) {
-        enqueueFinalized(pipeline.flushTrack())
-        TrackPointBatchWriter.shared.flush(reason: reason)
+        let points = pipeline.flushTrack()
+        publishLiveTrack()
+        evidenceStore?.recordFinalized(points)
+        enqueueFinalized(points)
+        trackWriter.flush(reason: reason)
+        persistDiagnostics()
         if resetTrackState {
             pipeline.resetTrackState()
             recorder.reset()
         }
     }
 
+    private func publishLiveTrack() {
+        let snapshot = pipeline.liveTrackSnapshot
+        if snapshot.revision != liveTrackSnapshot.revision {
+            liveTrackSnapshot = snapshot
+        }
+    }
+
+    private func persistDiagnostics() {
+        LocationDiagnosticsStore.shared.save(.init(
+            schemaVersion: 1, updatedAt: Date(), lastCallbackAt: lastLocationCallbackAt,
+            backgroundEnabled: backgroundEnabled,
+            standardUpdatesActive: standardUpdatesActive,
+            systemLocationPaused: systemLocationPaused,
+            trackingState: trackingState.rawValue, metrics: pipeline.metrics,
+            authorizationRaw: Int(authorization.rawValue), appIsActive: appIsActive,
+            allowsBackgroundLocationUpdates: manager.allowsBackgroundLocationUpdates,
+            pausesLocationUpdatesAutomatically: manager.pausesLocationUpdatesAutomatically))
+    }
+
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        guard manager === self.manager else {
+            appLog.warning("[Loc] 辅助唤醒定位失败；标准记录链路不被重置")
+            return
+        }
         flushCleanTrack(reason: "location-restart")
         pipeline.resetTrackState()
         recorder.markLocationRestart()
         appLog.error("[Loc] 定位失败: \(error.localizedDescription)")
         if let locationError = error as? CLError, locationError.code == .denied { return }
-        guard !appIsActive, isBackgroundLocationEnabled else { return }
-        standardUpdatesActive = false
+        guard isBackgroundLocationEnabled else { return }
+        stopStandardUpdates()
         apply(.init(state: .lowPower, wantsStandardUpdates: true,
                     desiredAccuracy: kCLLocationAccuracyHundredMeters,
                     distanceFilter: 100))
     }
 
     func locationManagerDidPauseLocationUpdates(_ manager: CLLocationManager) {
+        guard manager === self.manager else { return }
         systemLocationPaused = true
         appLog.warning("[Loc] 系统暂停定位，尝试恢复低功耗后台采样")
-        guard !appIsActive, isBackgroundLocationEnabled else { return }
-        standardUpdatesActive = false
+        guard isBackgroundLocationEnabled else { return }
+        stopStandardUpdates()
         apply(.init(state: .lowPower, wantsStandardUpdates: true,
                     desiredAccuracy: kCLLocationAccuracyHundredMeters,
                     distanceFilter: 100))
     }
 
     func locationManagerDidResumeLocationUpdates(_ manager: CLLocationManager) {
+        guard manager === self.manager else { return }
         systemLocationPaused = false
+        persistDiagnostics()
         appLog.info("[Loc] 系统已恢复定位")
     }
 }

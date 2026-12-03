@@ -30,12 +30,14 @@ public struct RoadPointAttachment: Codable, Equatable, Sendable {
     public let pointID: String
     public let coordinate: RoadGeometryCoordinate
     public let displacementMeters: Double
+    public let geometryProgressMeters: Double?
 
     public init(pointID: String, coordinate: RoadGeometryCoordinate,
-                displacementMeters: Double) {
+                displacementMeters: Double, geometryProgressMeters: Double? = nil) {
         self.pointID = pointID
         self.coordinate = coordinate
         self.displacementMeters = displacementMeters
+        self.geometryProgressMeters = geometryProgressMeters
     }
 }
 
@@ -63,6 +65,29 @@ public struct RoadMatchedSegment: Codable, Equatable, Sendable {
 
     public var usesRoadGeometry: Bool {
         status == .matched && geometry.count >= 2
+    }
+
+    /// Insert projected dots as line anchors before interpolation. Their stored
+    /// measurements remain unchanged; dots and curves choose the same geometry.
+    public var displayLine: [RoadGeometryCoordinate] {
+        guard usesRoadGeometry,
+              attachments.allSatisfy({ $0.geometryProgressMeters != nil }) else { return geometry }
+        var vertices: [(Double, RoadGeometryCoordinate)] = []
+        var progress = 0.0
+        for index in geometry.indices {
+            if index > 0 {
+                progress += GeoMath.distanceMeters(
+                    from: (geometry[index - 1].latitude, geometry[index - 1].longitude),
+                    to: (geometry[index].latitude, geometry[index].longitude))
+            }
+            vertices.append((progress, geometry[index]))
+        }
+        vertices += attachments.compactMap { attachment in
+            attachment.geometryProgressMeters.map { ($0, attachment.coordinate) }
+        }
+        return vertices.sorted { $0.0 < $1.0 }.reduce(into: []) { line, vertex in
+            if line.last != vertex.1 { line.append(vertex.1) }
+        }
     }
 }
 
@@ -104,7 +129,7 @@ public struct RoadMatchedDisplayGeometry: Equatable, Sendable {
                 usesRoadGeometry: false)
         }
         return RoadMatchedDisplayGeometry(
-            line: matched.geometry, pointCoordinates: attached,
+            line: matched.displayLine, pointCoordinates: attached,
             usesRoadGeometry: true)
     }
 }
@@ -133,7 +158,7 @@ public struct RoadMatchPolicy: Equatable, Sendable {
 }
 
 public enum RoadMatchValidator {
-    public static let algorithmVersion = 2
+    public static let algorithmVersion = 4
 
     public static func validate(segment: TrajectorySegment,
                                 geometry: [RoadGeometryCoordinate],
@@ -154,7 +179,8 @@ public enum RoadMatchValidator {
                 on: geometry)
             return (attachment: RoadPointAttachment(
                 pointID: point.id, coordinate: nearest.coordinate,
-                displacementMeters: nearest.distance),
+                displacementMeters: nearest.distance,
+                geometryProgressMeters: nearest.progress),
                 progress: nearest.progress)
         }
         let attachments = projected.map(\.attachment)

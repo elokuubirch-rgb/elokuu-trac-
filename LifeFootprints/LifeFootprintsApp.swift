@@ -14,7 +14,7 @@ struct LifeFootprintsApp: App {
     }
 
     /// 共享容器：后台足迹通知的入库观察者使用
-    private let container: ModelContainer
+    @State private var startup: TraceAppStartup
 
     init() {
         MapStartupDiagnostics.shared.mark(.processStarted)
@@ -41,35 +41,64 @@ struct LifeFootprintsApp: App {
         AppLanguage.syncAppleLanguages(languageRaw)
         appLog.info("[App] 语言=\(languageRaw)")
 
-        do {
-            #if DEBUG && targetEnvironment(simulator)
-            // 删除回归使用隔离内存库，避免多次测试消费同一批照片后再也没有下一组。
-            let isolatedReviewTest = fp["FP_UI_TEST"] == "1"
-                && fp["FP_ISOLATED_REVIEW_STORE"] == "1"
-            if isolatedReviewTest {
-                ReviewHistoryStore.reset()
-                ReviewSessionPersistence.reset()
-                UserDefaults.standard.set(10, forKey: "reviewGroupSize")
-                container = try ModelContainer(
-                    for: FootprintPoint.self, PhotoRecord.self, WorkoutRecord.self,
-                    WorkoutRouteRecord.self, WorkoutRoutePoint.self,
-                    configurations: ModelConfiguration(isStoredInMemoryOnly: true))
-            } else {
-                container = try ModelContainer(for: FootprintPoint.self, PhotoRecord.self,
-                                               WorkoutRecord.self, WorkoutRouteRecord.self,
-                                               WorkoutRoutePoint.self)
-            }
-            #else
-            container = try ModelContainer(for: FootprintPoint.self, PhotoRecord.self,
-                                           WorkoutRecord.self, WorkoutRouteRecord.self,
-                                           WorkoutRoutePoint.self)
-            #endif
-        } catch {
-            fatalError("无法初始化数据容器: \(error)")
+        let configuration: ModelConfiguration
+        #if DEBUG && targetEnvironment(simulator)
+        // 删除回归使用隔离内存库，避免多次测试消费同一批照片后再也没有下一组。
+        let isolatedReviewTest = fp["FP_UI_TEST"] == "1"
+            && fp["FP_ISOLATED_REVIEW_STORE"] == "1"
+        if isolatedReviewTest {
+            UserDefaults.standard.set(false, forKey: ObservationEvidenceStore.enabledKey)
+            ReviewHistoryStore.reset()
+            ReviewSessionPersistence.reset()
+            UserDefaults.standard.set(10, forKey: "reviewGroupSize")
+            configuration = ModelConfiguration(isStoredInMemoryOnly: true)
+        } else {
+            configuration = ModelConfiguration()
         }
+        #else
+        configuration = ModelConfiguration()
+        #endif
+        let state = TraceAppStartup(pendingRestore: {
+            !configuration.isStoredInMemoryOnly && FileManager.default.fileExists(
+                atPath: TraceRestoreRequest.directory(for: configuration.url).path)
+        }, cancelRestore: {
+            try TraceRestoreRequest.cancel(for: configuration.url)
+        }) {
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["FP_UI_TEST"] == "1",
+               ProcessInfo.processInfo.environment["FP_STARTUP_FAILURE"] == "1" {
+                throw NSError(domain: "Trace.StartupTest", code: 1)
+            }
+            #endif
+            let container = try TraceStoreStartup.open(configuration: configuration,
+                                                       finalizeRestore: TraceRestoreMaintenance.finish)
+            #if DEBUG && targetEnvironment(simulator)
+            if configuration.isStoredInMemoryOnly,
+               ProcessInfo.processInfo.environment["FP_EVIDENCE_FIXTURE"] == "1" {
+                try LocationEvidenceFixture.seed(container: container)
+            }
+            #endif
+            AppLanguage.syncAppleLanguages(UserDefaults.standard.string(forKey: "appLanguage")
+                                           ?? AppLanguage.simplifiedChinese.rawValue)
+            return container
+        }
+        _startup = State(initialValue: state)
+        if let container = state.container { Self.startServices(container: container) }
+    }
 
+    private static func startServices(container: ModelContainer) {
+        ReviewHistoryStore.configure(container: container)
         // 自动轨迹经质量过滤后小批量原子入库；失败批次由 writer 保留并重试。
         TrackPointBatchWriter.shared.configure(container: container)
+        ObservationEvidenceStore.shared.configure(container: container)
+        // Automatic reconciliation never requests a new permission.
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["FP_UI_TEST"] != "1" {
+            PhotoIndexSyncService.configure(container: container)
+        }
+        #else
+        PhotoIndexSyncService.configure(container: container)
+        #endif
         #if DEBUG
         StorageAuditDiagnostics.runIfRequested()
         #endif
@@ -92,29 +121,63 @@ struct LifeFootprintsApp: App {
         let _ = PerformanceDiagnostics.event("LifeFootprintsApp.body")
         #endif
         WindowGroup {
-            Group {
-                #if DEBUG
-                if TestHooks.performanceLargeScaleSeed {
-                    PerformanceLargeScaleSeedView(container: container)
-                } else if onboarded {
-                    MainTabView()
-                } else {
-                    OnboardingView { onboarded = true }
+            if let container = startup.container {
+                Group {
+                    #if DEBUG
+                    #if targetEnvironment(simulator)
+                    if ProcessInfo.processInfo.environment["FP_LIVE_TRACK_FIXTURE"] == "1" {
+                        LiveTrackFixtureView()
+                    } else if ProcessInfo.processInfo.environment["FP_NATURAL_TRACK_FIXTURE"] == "1" {
+                        NaturalTrackFixtureView()
+                    } else {
+                        normalContent(container: container)
+                    }
+                    #else
+                    normalContent(container: container)
+                    #endif
+                    #else
+                    if onboarded { MainTabView() } else { OnboardingView { onboarded = true } }
+                    #endif
                 }
-                #else
-                if onboarded {
-                    MainTabView()
-                } else {
-                    OnboardingView { onboarded = true }
-                }
-                #endif
+                .id(appLanguage.rawValue)
+                .environment(\.locale, appLanguage.locale)
+                .modelContainer(container)
+            } else {
+                StoreStartupFailureView(diagnostic: startup.diagnostic, isRetrying: startup.isRetrying,
+                                        retry: {
+                    Task { await startup.retry { Self.startServices(container: $0) } }
+                }, cancelPendingRestore: startup.canCancelPendingRestore ? {
+                    Task { await startup.cancelPendingRestore { Self.startServices(container: $0) } }
+                } : nil)
+                .environment(\.locale, appLanguage.locale)
             }
-            .environment(\.locale, appLanguage.locale)
-            // SwiftUI 的部分系统容器会缓存本地化文本，语言切换时重建根视图。
-            .id(appLanguage.rawValue)
         }
-        .modelContainer(container)
     }
+
+    #if DEBUG
+    @ViewBuilder private func normalContent(container: ModelContainer) -> some View {
+                    #if targetEnvironment(simulator)
+                    if ProcessInfo.processInfo.environment["FP_UI_TEST"] == "1",
+                       ProcessInfo.processInfo.environment["FP_ISOLATED_REVIEW_STORE"] == "1",
+                       ProcessInfo.processInfo.environment["FP_PHOTOKIT_FIXTURE"] == "1" {
+                        PhotoKitIndexFixtureView(container: container)
+                    } else {
+                        defaultContent(container: container)
+                    }
+                    #else
+                    defaultContent(container: container)
+                    #endif
+    }
+    @ViewBuilder private func defaultContent(container: ModelContainer) -> some View {
+                    if TestHooks.performanceLargeScaleSeed {
+                        PerformanceLargeScaleSeedView(container: container)
+                    } else if onboarded {
+                        MainTabView()
+                    } else {
+                        OnboardingView { onboarded = true }
+                    }
+    }
+    #endif
 }
 
 #if DEBUG

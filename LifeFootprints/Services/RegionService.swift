@@ -50,8 +50,9 @@ enum RegionService {
     /// 成功 400ms 限速；失败退避 3s，连续 5 次失败即停本轮。
     static func geocodeNextBatch(in context: ModelContext) async -> Int {
         guard let token = LocalImportCoordinator.shared.capture() else { return 0 }
-        let allPending = (try? context.fetch(FetchDescriptor<PhotoRecord>())) ?? []
-        let pending = allPending.filter { $0.regionState == 0 }
+        let working = ModelContext(context.container)
+        working.autosaveEnabled = false
+        let pending = PhotoStore.mapPhotosInBackground(in: working).filter { $0.regionState == 0 }
         guard !pending.isEmpty else { return 0 }
         var gridMap: [String: [PhotoRecord]] = [:]
         for r in pending {
@@ -85,7 +86,7 @@ enum RegionService {
                 consecutiveFailures += 1
                 appLog.info("[Region] 网格失败（限速/网络）→ 退避 3s，保持待处理")
             }
-            try? context.save()
+            try? working.save()
             if consecutiveFailures >= 5 { break }
             try? await Task.sleep(nanoseconds: UInt64((outcome == .failure ? 3.0 : 0.4) * 1e9))
         }

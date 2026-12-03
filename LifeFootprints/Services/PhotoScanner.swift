@@ -7,8 +7,20 @@ struct PhotoScanResult {
     var photoInfos: [PhotoInfo]
 }
 
-/// 相册扫描：读取照片中的 GPS 位置
+/// 相册扫描：索引全部照片，并保留其可选 GPS 状态。
 enum PhotoScanner {
+
+    static func info(for asset: PHAsset, selfieIDs: Set<String>?) -> PhotoInfo? {
+        guard let date = asset.creationDate else { return nil }
+        let coordinate = asset.location?.coordinate
+        return PhotoInfo(localIdentifier: asset.localIdentifier,
+            latitude: coordinate?.latitude ?? 0, longitude: coordinate?.longitude ?? 0,
+            timestamp: date, hasLocation: coordinate != nil,
+            isScreenshot: asset.mediaSubtypes.contains(.photoScreenshot),
+            isLivePhoto: asset.mediaSubtypes.contains(.photoLive),
+            isSelfie: selfieIDs.map { $0.contains(asset.localIdentifier) },
+            modificationDate: asset.modificationDate)
+    }
 
     /// 请求相册权限（支持「选中的照片」受限模式）。
     /// 先同步查询当前状态：已授权时直接返回，避免系统异步回调挂起。
@@ -28,7 +40,7 @@ enum PhotoScanner {
         }
     }
 
-    /// 扫描相册中带 GPS 位置的照片（仅读取元数据，不解码图片），
+    /// 扫描相册照片（仅读取元数据，不解码图片），
     /// 只产出照片地理元数据；不再把照片坐标写入 FootprintPoint。
     static func scanWithPhotos(shouldContinue: @escaping () -> Bool = { true },
                                progress: @escaping (Int, Int) -> Void) -> PhotoScanResult {
@@ -42,13 +54,18 @@ enum PhotoScanner {
         assets.enumerateObjects { asset, index, stop in
             guard shouldContinue() else { stop.pointee = true; return }
             if index.isMultiple(of: 300) { progress(index, total) }
-            guard let location = asset.location, let date = asset.creationDate else { return }
-            let lat = location.coordinate.latitude
-            let lon = location.coordinate.longitude
-            infos.append(PhotoInfo(localIdentifier: asset.localIdentifier, latitude: lat, longitude: lon, timestamp: date))
+            guard let date = asset.creationDate else { return }
+            let coordinate = asset.location?.coordinate
+            infos.append(PhotoInfo(
+                localIdentifier: asset.localIdentifier,
+                latitude: coordinate?.latitude ?? 0,
+                longitude: coordinate?.longitude ?? 0,
+                timestamp: date,
+                hasLocation: coordinate != nil
+            ))
         }
         if shouldContinue() { progress(total, total) }
-        appLog.info("[Scan] 含位置照片数: \(infos.count)")
+        appLog.info("[Scan] 已索引照片数: \(infos.count)，含位置: \(infos.lazy.filter(\.hasLocation).count)")
         return PhotoScanResult(photoInfos: infos)
     }
 }

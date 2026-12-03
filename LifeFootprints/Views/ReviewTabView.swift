@@ -57,6 +57,9 @@ struct ReviewTabView: View {
     @State private var menuPresented = false
     @State private var previewImages: [String: UIImage] = [:]
     @State private var overviewLoadGeneration = 0
+    @State private var candidateTask: Task<Void, Never>?
+    @State private var candidateGeneration = 0
+    @State private var candidateCount: Int?
     /// 当前 Session 里正在/最后浏览的组索引（持久化，重启可恢复）
     @State private var currentGroupIndex: Int? = nil
 
@@ -139,10 +142,12 @@ struct ReviewTabView: View {
             #endif
             // 数据入库只在总览态幂等刷新；正在浏览照片组时绝不打断，也不重洗当前 Session。
             guard case .overview = mode else { return }
-            prepareSessionIfNeeded()
+            buildNewSession(preservingExisting: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: .localDataReset)) { _ in
             overviewLoadGeneration += 1
+            candidateTask?.cancel()
+            candidateGeneration += 1
             mode = .overview
             openedGroupID = nil
             currentGroupIndex = nil
@@ -158,6 +163,7 @@ struct ReviewTabView: View {
             }
             loadPreviewImages()
         }
+        .onDisappear { candidateTask?.cancel(); candidateGeneration += 1 }
     }
 
     private var overview: some View {
@@ -216,7 +222,7 @@ struct ReviewTabView: View {
                     Image(systemName: menuPresented ? "chevron.up" : "chevron.down")
                         .font(.system(size: 10, weight: .bold))
                     Text(mediaFilter.title).font(.system(size: 14, weight: .semibold))
-                    Text("\(groups.reduce(0) { $0 + $1.photoIDs.count })")
+                    Text(candidateCount.map { String($0) } ?? "—")
                         .font(.system(size: 12, weight: .bold, design: .rounded)).foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 13).frame(height: 40)
@@ -224,6 +230,8 @@ struct ReviewTabView: View {
                 .overlay(Capsule().stroke(.white.opacity(0.13)))
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("review-media-filter")
+            .accessibilityValue(candidateCount.map { String($0) } ?? "loading")
 
             if menuPresented {
                 VStack(alignment: .leading, spacing: 2) {
@@ -238,6 +246,7 @@ struct ReviewTabView: View {
                             .padding(.horizontal, 12).frame(height: 39)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("review-filter-\(filter.rawValue)")
                     }
                 }
                 .padding(6).frame(width: 176)
@@ -257,18 +266,51 @@ struct ReviewTabView: View {
     }
 
     private func prepareSessionIfNeeded() {
-        guard needsNewSession else { return }
+        guard needsNewSession, candidateTask == nil else { return }
         buildNewSession()
     }
 
     /// 生成新一轮 Session：
     /// 候选池(当前筛选) → 排除当前 Session 已用 → 近期去重分层排序 → 按 reviewGroupSize 分三组。
-    private func buildNewSession() {
-        guard LocalImportCoordinator.shared.capture() != nil else { return }
-        let records = PhotoStore.all(in: context)
-        let allowed = Set(PhotoThumbnailGenerator.matchingIDs(records.map(\.localIdentifier), filter: mediaFilter))
-        let candidates = records.filter { allowed.contains($0.localIdentifier) }
-        guard !candidates.isEmpty else {
+    private func buildNewSession(preservingExisting: Bool = false, openWhenReady: Bool = false) {
+        guard let token = LocalImportCoordinator.shared.capture() else { return }
+        candidateTask?.cancel()
+        candidateGeneration += 1
+        let generation = candidateGeneration
+        let filter = mediaFilter
+        let container = context.container
+        let revision = DataRevisionStore.snapshot().photo
+        candidateTask = Task {
+            let worker = Task.detached(priority: .userInitiated) {
+                PhotoStore.reviewIDsInBackground(filter: filter, in: ModelContext(container))
+            }
+            let ids = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: { worker.cancel() }
+            guard !Task.isCancelled, generation == candidateGeneration, filter == mediaFilter,
+                  LocalImportCoordinator.shared.isCurrent(token) else { return }
+            guard revision == DataRevisionStore.snapshot().photo else {
+                buildNewSession(preservingExisting: preservingExisting, openWhenReady: openWhenReady); return
+            }
+            candidateTask = nil
+            candidateCount = ids.count
+            if preservingExisting, !groups.isEmpty {
+                let allowed = Set(ids)
+                groups = groups.compactMap { group in
+                    let visible = group.photoIDs.filter { allowed.contains($0) }
+                    guard !visible.isEmpty else { return nil }
+                    return ReviewOverviewGroup(title: group.title, photoIDs: visible,
+                        previewID: group.previewID, completed: group.completed)
+                }
+                if !groups.isEmpty { saveSession(); loadPreviewImages(); return }
+            }
+            publishSession(candidateIDs: ids)
+            if openWhenReady { openRenewedFirstGroup() }
+        }
+    }
+
+    private func publishSession(candidateIDs: [String]) {
+        guard !candidateIDs.isEmpty else {
             withAnimation(.easeInOut(duration: 0.35)) { groups = [] }
             currentGroupIndex = nil
             saveSession()
@@ -277,17 +319,17 @@ struct ReviewTabView: View {
         let exclude = Set(groups.flatMap(\.photoIDs))   // 当前（已完成）Session 已用的照片
         let history = ReviewHistoryStore.history()
         let ordered = ReviewSessionLogic.orderedCandidates(
-            candidates: candidates.map(\.localIdentifier),
+            candidates: candidateIDs,
             history: history,
             excludeIDs: exclude,
             recentInterval: reviewRecentDedupEnabled ? ReviewHistoryStore.recentDedupInterval : nil,
             now: Date().timeIntervalSince1970)
         let size = ReviewSessionLogic.clampedGroupSize(reviewGroupSize)
         let plans = ReviewSessionLogic.buildGroups(orderedIDs: ordered, groupSize: size)
-        let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.localIdentifier, $0) })
+        let allowed = Set(candidateIDs)
         withAnimation(.easeInOut(duration: 0.35)) {
             groups = plans.compactMap { plan in
-                let ids = plan.photoIDs.filter { byID[$0] != nil }
+                let ids = plan.photoIDs.filter { allowed.contains($0) }
                 guard let first = ids.first else { return nil }
                 return ReviewOverviewGroup(title: plan.title, photoIDs: ids, previewID: first, completed: false)
             }
@@ -313,9 +355,13 @@ struct ReviewTabView: View {
                                        completed: savedGroup.completed)
         }
         if !validGroups.isEmpty {
+            candidateTask?.cancel()
+            candidateTask = nil
+            candidateGeneration += 1
             groups = validGroups
             currentGroupIndex = UserDefaults.standard.object(forKey: Self.sessionIndexKey) as? Int
             loadPreviewImages()
+            buildNewSession(preservingExisting: true)
         }
     }
 
@@ -375,21 +421,7 @@ struct ReviewTabView: View {
         }
         guard let idx = currentGroupIndex, idx + 1 < groups.count else {
             // 当前轮次全部刷完：从最新 PhotoStore 自动构建新一轮 Session
-            buildNewSession()
-            if let firstGroup = groups.first, !firstGroup.photoIDs.isEmpty {
-                currentGroupIndex = 0
-                saveSession()
-                let next = ExploreSession(level: RegionLevel.country, regionName: firstGroup.title,
-                                          context: context, source: .globalReview)
-                next.loadPhotos(ids: firstGroup.photoIDs, preservingOrder: true)
-                session = next
-                openedGroupID = firstGroup.id
-                onImmersiveChanged(true)
-                withAnimation(.easeOut(duration: reduceMotion ? 0.14 : 0.20)) { mode = .group(firstGroup.id) }
-                preloadNextGroup(after: firstGroup.id)
-            } else {
-                returnToOverview()
-            }
+            buildNewSession(openWhenReady: true)
             return
         }
         let nextGroup = groups[idx + 1]
@@ -403,6 +435,20 @@ struct ReviewTabView: View {
         onImmersiveChanged(true)
         withAnimation(.easeOut(duration: reduceMotion ? 0.14 : 0.20)) { mode = .group(nextGroup.id) }
         preloadNextGroup(after: nextGroup.id)
+    }
+
+    private func openRenewedFirstGroup() {
+        guard let first = groups.first, !first.photoIDs.isEmpty else { returnToOverview(); return }
+        currentGroupIndex = 0
+        saveSession()
+        let next = ExploreSession(level: RegionLevel.country, regionName: first.title,
+                                  context: context, source: .globalReview)
+        next.loadPhotos(ids: first.photoIDs, preservingOrder: true)
+        session = next
+        openedGroupID = first.id
+        onImmersiveChanged(true)
+        withAnimation(.easeOut(duration: reduceMotion ? 0.14 : 0.20)) { mode = .group(first.id) }
+        preloadNextGroup(after: first.id)
     }
 
     /// 当前组浏览期间预热下一组（Prepared ≠ Reviewed，不计回顾历史）。

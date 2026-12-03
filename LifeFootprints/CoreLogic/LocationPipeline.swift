@@ -7,8 +7,9 @@ public enum LocationSampleSource: String, Codable, Hashable, Sendable {
     case visit
 }
 
-/// Core Location 回调的短生命周期值投影。原始样本只在流水线内流动，不持久化。
-public struct RawLocationSample: Equatable, Sendable {
+/// A stable measurement identity, shared by evidence and finalized track points.
+public struct RawLocationSample: Codable, Equatable, Sendable {
+    public let observationID: UUID
     public let latitude: Double
     public let longitude: Double
     public let timestamp: Date
@@ -18,6 +19,8 @@ public struct RawLocationSample: Equatable, Sendable {
     public let course: Double
     public let horizontalAccuracy: Double
     public let source: LocationSampleSource
+    /// Callback reception time; nil where historical reception time is unknown.
+    public let receivedAt: Date?
     public var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
@@ -26,7 +29,9 @@ public struct RawLocationSample: Equatable, Sendable {
     public init(latitude: Double, longitude: Double, timestamp: Date,
                 altitude: Double = 0, speed: Double = -1, course: Double = -1,
                 horizontalAccuracy: Double, verticalAccuracy: Double = -1,
-                source: LocationSampleSource) {
+                source: LocationSampleSource, receivedAt: Date? = nil,
+                observationID: UUID = UUID()) {
+        self.observationID = observationID
         self.latitude = latitude
         self.longitude = longitude
         self.timestamp = timestamp
@@ -36,6 +41,7 @@ public struct RawLocationSample: Equatable, Sendable {
         self.course = course
         self.horizontalAccuracy = horizontalAccuracy
         self.source = source
+        self.receivedAt = receivedAt
     }
 
     public init(_ location: CLLocation, source: LocationSampleSource) {
@@ -44,11 +50,11 @@ public struct RawLocationSample: Equatable, Sendable {
                   timestamp: location.timestamp, altitude: location.altitude,
                   speed: location.speed, course: location.course,
                   horizontalAccuracy: location.horizontalAccuracy,
-                  verticalAccuracy: location.verticalAccuracy, source: source)
+                  verticalAccuracy: location.verticalAccuracy, source: source, receivedAt: Date())
     }
 }
 
-public struct SegmentGapProfile: Equatable, Sendable {
+public struct SegmentGapProfile: Codable, Equatable, Sendable {
     public var maximumTimeGap: TimeInterval
     public var maximumDistanceGap: Double
     public init(maximumTimeGap: TimeInterval, maximumDistanceGap: Double) {
@@ -57,7 +63,7 @@ public struct SegmentGapProfile: Equatable, Sendable {
     }
 }
 
-public struct PostFilterConfiguration: Equatable, Sendable {
+public struct PostFilterConfiguration: Codable, Equatable, Sendable {
     public var windowPointCount: Int = 5
     public var windowMaxDuration: TimeInterval = 3 * 60
     public var triSpikeEnabled = true
@@ -81,7 +87,7 @@ public struct PostFilterConfiguration: Equatable, Sendable {
 }
 
 /// 所有定位阈值的单一入口。产品调参不再散落在 delegate、地图和过滤器中。
-public struct LocationFilterConfiguration: Equatable, Sendable {
+public struct LocationFilterConfiguration: Codable, Equatable, Sendable {
     public var displayMaxAccuracy: Double = 150
     public var trackMaxAccuracy: Double = 100
     public var maximumDisplayAge: TimeInterval = 120
@@ -423,48 +429,109 @@ public enum BackgroundTrackingState: String, Sendable {
     case lowPower, confirmingMovement, moving, stationary
 }
 
+public enum BackgroundTravelMode: String, Equatable, Sendable {
+    case unknown, pedestrian, automotive
+}
+
 public struct BackgroundSamplingDirective: Equatable, Sendable {
     public let state: BackgroundTrackingState
     public let wantsStandardUpdates: Bool
     public let desiredAccuracy: Double
     public let distanceFilter: Double
+    public let travelMode: BackgroundTravelMode
+
+    public init(state: BackgroundTrackingState, wantsStandardUpdates: Bool,
+                desiredAccuracy: Double, distanceFilter: Double,
+                travelMode: BackgroundTravelMode = .unknown) {
+        self.state = state
+        self.wantsStandardUpdates = wantsStandardUpdates
+        self.desiredAccuracy = desiredAccuracy
+        self.distanceFilter = distanceFilter
+        self.travelMode = travelMode
+    }
 }
 
 /// 只决定系统采样模式，不参与轨迹点质量判定。
 public struct BackgroundTrackingPolicy: Sendable {
     private(set) var state: BackgroundTrackingState = .lowPower
     private var precisionBurstUntil: Date?
+    private var travelMode: BackgroundTravelMode = .unknown
+    private var fastEvidenceCount = 0
+    private var slowEvidenceCount = 0
+    private var lastMotion: MotionState?
+    private var lastObservedAt: Date?
     public init() {}
 
     public mutating func observe(source: LocationSampleSource, motion: MotionState?, now: Date,
-                                 appIsActive: Bool) -> BackgroundSamplingDirective {
+                                 appIsActive: Bool, speed: Double? = nil)
+        -> BackgroundSamplingDirective {
+        lastMotion = motion
+        lastObservedAt = now
         if source == .significantChange || source == .visit {
             state = .confirmingMovement; precisionBurstUntil = now.addingTimeInterval(120)
         } else if motion == .moving {
             state = .moving; precisionBurstUntil = nil
+        } else if let speed, speed.isFinite, speed >= 1.2 {
+            // The motion window cannot bootstrap itself from very sparse callbacks.
+            // Only a quality-gated speed may enter this bounded precision burst.
+            state = .confirmingMovement; precisionBurstUntil = now.addingTimeInterval(120)
         } else if precisionBurstUntil.map({ $0 > now }) == true {
             state = .confirmingMovement
         } else if motion == .stationary {
             state = .stationary
         } else { state = .lowPower }
+        updateTravelMode(speed: speed, motion: motion)
         // 开启后台记录后始终保留一条低功耗标准定位链路。visit 与
         // significant-change 仍用于系统终止后的唤醒，但不再是后台唯一数据源。
         let wantsStandard = true
         switch state {
         case .moving, .confirmingMovement:
+            let filter = travelMode == .automotive ? 20.0 : 8.0
             return .init(state: state, wantsStandardUpdates: wantsStandard,
-                         desiredAccuracy: kCLLocationAccuracyNearestTenMeters, distanceFilter: 8)
+                         desiredAccuracy: kCLLocationAccuracyNearestTenMeters,
+                         distanceFilter: filter, travelMode: travelMode)
         case .stationary:
             return .init(state: state, wantsStandardUpdates: wantsStandard,
-                         desiredAccuracy: kCLLocationAccuracyHundredMeters, distanceFilter: 75)
+                         desiredAccuracy: kCLLocationAccuracyHundredMeters,
+                         distanceFilter: 75, travelMode: travelMode)
         case .lowPower:
             return .init(state: state, wantsStandardUpdates: wantsStandard,
-                         desiredAccuracy: kCLLocationAccuracyHundredMeters, distanceFilter: 100)
+                         desiredAccuracy: kCLLocationAccuracyHundredMeters,
+                         distanceFilter: 100, travelMode: travelMode)
+        }
+    }
+
+    public mutating func resume(now: Date, appIsActive: Bool) -> BackgroundSamplingDirective {
+        let recentMotion = lastObservedAt.map { now.timeIntervalSince($0) <= 120
+            && now >= $0 } == true ? lastMotion : nil
+        return observe(source: .standard, motion: recentMotion, now: now,
+                       appIsActive: appIsActive)
+    }
+
+    private mutating func updateTravelMode(speed: Double?, motion: MotionState?) {
+        guard motion == .moving, let speed, speed.isFinite, speed >= 0 else {
+            if motion == .stationary {
+                fastEvidenceCount = 0
+                slowEvidenceCount = 0
+            }
+            return
+        }
+        if speed >= 8 {
+            fastEvidenceCount += 1
+            slowEvidenceCount = 0
+            if fastEvidenceCount >= 2 { travelMode = .automotive }
+        } else if speed <= 3.5 {
+            slowEvidenceCount += 1
+            fastEvidenceCount = 0
+            if slowEvidenceCount >= 3 { travelMode = .pedestrian }
+        } else {
+            fastEvidenceCount = 0
+            slowEvidenceCount = 0
         }
     }
 }
 
-public struct LocationPipelineMetrics: Equatable, Sendable {
+public struct LocationPipelineMetrics: Codable, Equatable, Sendable {
     public var rawSampleCount = 0
     public var qualityRejectedCount = 0
     public var displayAcceptedCount = 0
@@ -480,6 +547,8 @@ public struct LocationPipelineMetrics: Equatable, Sendable {
     public var newSegmentCount = 0
     public var stationaryTransitionCount = 0
     public var movingTransitionCount = 0
+    public var qualityRejectionsByReason: [String: Int] = [:]
+    public var realtimeRejectionsByReason: [String: Int] = [:]
 
     // 保留旧诊断字段的只读语义，避免破坏现有 DEBUG 工具。
     public var rawCount: Int { rawSampleCount }
@@ -520,6 +589,8 @@ public struct CoreLocationPipeline: Sendable {
     private var trackFilter = TrackPointFilter()
     private var corrector = TrackWindowCorrector()
     private var lastTrackMotionState: MotionState?
+    private var liveTrack = LiveTrackBuffer()
+    public var liveTrackSnapshot: LiveTrackSnapshot { liveTrack.snapshot }
     public private(set) var metrics = LocationPipelineMetrics()
     public init() {}
 
@@ -533,6 +604,7 @@ public struct CoreLocationPipeline: Sendable {
         corrector.resetForNewSegment()
         lastTrackMotionState = nil
         metrics = .init()
+        liveTrack.reset()
     }
 
     /// 结束一次记录会话：调用方必须先 `flushTrack()` 保留窗口尾部。
@@ -542,12 +614,14 @@ public struct CoreLocationPipeline: Sendable {
         trackFilter.reset()
         corrector.resetForNewSegment()
         lastTrackMotionState = nil
+        liveTrack.startNewSegment()
     }
 
     /// 窗口尾部没有足够反证，全部升级为 Finalized KEEP。
     public mutating func flushTrack() -> [FinalizedTrackPoint] {
         let points = corrector.flush()
         metrics.finalizedCount += points.count
+        liveTrack.finalize(points)
         return points
     }
 
@@ -602,6 +676,9 @@ public struct CoreLocationPipeline: Sendable {
                 switch decision {
                 case .reject:
                     metrics.realtimeRejectedCount += 1
+                    if case .reject(let reason) = decision {
+                        metrics.realtimeRejectionsByReason[reason.rawValue, default: 0] += 1
+                    }
                 case .candidate(let candidate):
                     metrics.candidateCount += 1
                     let correction = corrector.push(
@@ -628,15 +705,18 @@ public struct CoreLocationPipeline: Sendable {
             case .reject(let reason):
                 trackRejection = reason
                 metrics.qualityRejectedCount += 1
+                metrics.qualityRejectionsByReason[reason.rawValue, default: 0] += 1
             }
         }
-        return .init(
+        let output = LocationPipelineOutput(
             displayLocation: display, displayDecision: displayDecision,
             displayRejection: displayRejection, displayMotion: displayMotion,
             realtimeDecision: realtimeDecision,
             trackQualityRejection: trackRejection, trackMotion: trackMotion,
             postFilterOutput: postOutput, finalizedTrackPoints: finalized,
             segmentBreakReason: segmentBreakReason)
+        liveTrack.consume(output)
+        return output
     }
 
     private mutating func registerMotionTransition(to next: MotionState) {
@@ -701,10 +781,10 @@ public struct AutomaticTrajectoryRecorder: Sendable {
             let stamp = Int64((point.timestamp.timeIntervalSince1970 * 1_000).rounded())
             sessionID = "auto:\(stamp):\(UUID().uuidString.lowercased())"
             segmentIndex = 0
-            segmentID = "\(sessionID!):segment:0"
+            segmentID = "\(sessionID!):segment-v2:0"
         } else if pendingBoundary != nil {
             segmentIndex += 1
-            segmentID = "\(sessionID!):segment:\(segmentIndex)"
+            segmentID = "\(sessionID!):segment-v2:\(segmentIndex)"
         }
         pendingBoundary = nil
         let resolvedSessionID = sessionID!
@@ -719,6 +799,13 @@ public struct AutomaticTrajectoryRecorder: Sendable {
             horizontalAccuracy: point.horizontalAccuracy,
             speed: point.derivedSpeed,
             course: point.course >= 0 ? point.course : nil,
-            sourceCoordinateSystem: .wgs84)
+            sourceCoordinateSystem: .wgs84,
+            captureID: point.candidateID.uuidString,
+            receivedAt: point.receivedAt,
+            captureChannelRaw: point.source.rawValue,
+            observedSpeed: point.observedSpeed,
+            verticalAccuracy: point.verticalAccuracy,
+            processingVersion: "location-pipeline-v3",
+            processingConfidence: point.finalConfidence)
     }
 }

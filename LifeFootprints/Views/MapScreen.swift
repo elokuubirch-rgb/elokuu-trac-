@@ -144,7 +144,7 @@ struct MapScreen: View {
     @State private var timeScope: MapTimeScope = .all
     /// 原生地图相机指令（单向：SwiftUI 发指令，MKMapView 执行）
     @State private var cameraCommand: MapCameraCommand = .none
-    @State private var followsUser = true
+    @State private var followsUser = false
     @State private var tapToast: String?
     /// 底部照片架（点击照片标记弹出，Apple Maps 地点卡风格）
     private let tapHaptic = UIImpactFeedbackGenerator(style: .light)
@@ -232,6 +232,15 @@ struct MapScreen: View {
         return Calendar.current.date(byAdding: .month, value: 1, to: months[idx])
     }
 
+    private var visibleLiveTrack: LiveTrackSnapshot {
+        // The newest timeline position includes measurements not saved into a month yet.
+        let includesPresent = months.isEmpty || Int(monthIndex.rounded()) >= months.count - 1
+        let cutoff = includesPresent ? nil : cutoffDate
+        return LocationService.shared.liveTrackSnapshot.selecting { timestamp in
+            (cutoff.map { timestamp < $0 } ?? true) && timeScope.contains(timestamp)
+        }
+    }
+
     /// 时间轴过滤 + 万级数据降采样（>2500 按步长抽样，保持时间序）与线/点图层
     /// 全部由后台任务重算后缓存（P0：body 求值零重活，见 DerivedLayers）。
     // MARK: - 派生图层缓存（P0-2）
@@ -253,6 +262,7 @@ struct MapScreen: View {
         var routes: [RouteLine] = []
         var workoutRoutes: [RouteLine] = []
         var dots: [FootprintDot] = []
+        var liveHistoryCoordinates: [LiveTrackMeasurementKey: CoordinateValue] = [:]
     }
 
     struct RouteBuildResult {
@@ -356,7 +366,7 @@ struct MapScreen: View {
         roadMatchVersion += 1
         guard !trajectories.isEmpty else { return }
         let startOfToday = Calendar.current.startOfDay(for: Date())
-        let service = RoadMatchingService(provider: MapKitRoadGeometryProvider())
+        let service = RoadMatchingService(provider: RoadMatchingProviderFactory.make())
         roadMatchTask = Task(priority: .utility) {
             if let cached = RoadMatchedGeometryStore.shared.load(dataRevision: revision) {
                 guard !Task.isCancelled,
@@ -465,6 +475,22 @@ struct MapScreen: View {
         }
         layers.workoutRoutes = workoutRoutes.routes
 
+        // Only a bounded recent seam is needed for the live/history hand-off.
+        var recentGPS: [FootprintSnapshot] = []
+        for snapshot in snapshots.reversed() where isInWindow(snapshot)
+            && snapshot.source == FootprintSource.gps.rawValue {
+            let attached = attachedCoordinates[snapshotPointID(snapshot)]
+            layers.liveHistoryCoordinates[.init(latitude: snapshot.lat, longitude: snapshot.lon,
+                timestamp: snapshot.t)] = attached.map {
+                    CoordinateValue(latitude: $0.latitude, longitude: $0.longitude)
+                } ?? CoordinateValue(latitude: snapshot.lat, longitude: snapshot.lon)
+            if recentGPS.count < 32,
+               MapLayerSemantics.isFootprintDot(snapshot, workoutSourceVisible: showWorkouts) {
+                recentGPS.append(snapshot)
+            }
+            if layers.liveHistoryCoordinates.count >= 1_024 { break }
+        }
+
         #if DEBUG
         var logicalTrajectoryIDs = Set<String>()
         var trajectorySegmentIDs = Set<String>()
@@ -490,9 +516,19 @@ struct MapScreen: View {
             visible, workoutSourceVisible: showWorkouts)
         let buckets = freqBuckets(of: dotSnapshots)
         // 流畅优先：≤600 点采样（保持密度观感）
-        let step = max(1, dotSnapshots.count / 600)
+        let sampledDotCapacity = max(1, 600 - recentGPS.count)
+        let step = max(1, (dotSnapshots.count + sampledDotCapacity - 1) / sampledDotCapacity)
+        let recentKeys = Set(recentGPS.map {
+            LiveTrackMeasurementKey(latitude: $0.lat, longitude: $0.lon, timestamp: $0.t)
+        })
         var dots: [FootprintDot] = []
-        for (index, s) in dotSnapshots.enumerated() where index % step == 0 {
+        let sampled = dotSnapshots.enumerated().compactMap { index, snapshot -> FootprintSnapshot? in
+            guard index % step == 0, !recentKeys.contains(.init(
+                latitude: snapshot.lat, longitude: snapshot.lon, timestamp: snapshot.t)) else { return nil }
+            return snapshot
+        }
+        // Recent measured anchors survive history sampling when the live layer hands them over.
+        for (index, s) in (sampled + recentGPS.reversed()).enumerated() {
             let attached = attachedCoordinates[snapshotPointID(s)]
             let canonical = attached.map {
                 CoordinateValue(latitude: $0.latitude, longitude: $0.longitude)
@@ -606,7 +642,7 @@ struct MapScreen: View {
                let matched = matchedSegments[segmentID], matched.usesRoadGeometry,
                Set(matched.attachments.map(\.pointID)) == Set(currentPointIDs) {
                 roadAttachedPointIDs.formUnion(currentPointIDs)
-                renderCoordinates = matched.geometry.map { coordinate in
+                renderCoordinates = matched.displayLine.map { coordinate in
                     let displayed = MapCoordinatePresentation.display(
                         CoordinateValue(latitude: coordinate.latitude,
                                         longitude: coordinate.longitude),
@@ -630,11 +666,12 @@ struct MapScreen: View {
             if let p = prev {
                 let gap = s.t.timeIntervalSince(p.t)
                 let dist = GeoMath.distanceMeters(from: (p.lat, p.lon), to: (s.lat, s.lon))
-                // 真实轨迹判据：45 分钟内移动 ≤3km（步行/骑行/驾车的连续记录）
-                // 超界即断线——不同城市/时段的点绝不相连（消除杂乱蜘蛛网）
+                // An explicit historical ID does not authorize a line through a
+                // long/unordered gap. This affects display only, never stored points.
                 let crossedDomainBoundary = MapLayerSemantics.crossesTrajectoryBoundary(p, s)
                 let legacyNeedsInference = !MapLayerSemantics.hasExplicitTrajectoryBoundary(p, s)
-                if crossedDomainBoundary || (legacyNeedsInference
+                let unsafeGap = gap <= 0 || (!workout && (gap > 5 * 60 || dist > 5_000))
+                if crossedDomainBoundary || unsafeGap || (legacyNeedsInference
                     && (gap > 45 * 60 || dist > 3000)) {
                     flush()
                 }
@@ -757,6 +794,25 @@ struct MapScreen: View {
         }
     }
 
+    @ViewBuilder
+    private var locationDetailsCard: some View {
+        if locationDetailsVisible, let loc = LocationService.shared.location {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("当前位置").fontWeight(.semibold)
+                Text(String(format: NSLocalizedString("精度 ±%dm", comment: "Location horizontal accuracy"),
+                            Int(loc.horizontalAccuracy)))
+                Text(loc.timestamp.formatted(date: .omitted, time: .standard))
+            }
+            .multilineTextAlignment(.leading)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.primary.opacity(0.85))
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.white.opacity(0.1)))
+            .transition(.opacity)
+        }
+    }
+
     // MARK: - Body
 
     var body: some View {
@@ -777,8 +833,9 @@ struct MapScreen: View {
                 // 普通浏览只显示 DisplayLocationFilter 的稳定位置；
                 // 指南针跟随期间由 MapKit 暂时接管系统蓝点。
                 stableLocation: LocationService.shared.location?.coordinate,
-                // Current Location 不能自动形成实时历史线。
-                track: [],
+                liveTrack: visibleLiveTrack,
+                liveHistoryCoordinates: derivedLayers.liveHistoryCoordinates,
+                reduceMotion: reduceMotion,
                 showPhotos: showPhotos,
                 showDots: showDots,
                 showLines: showLines,
@@ -827,66 +884,52 @@ struct MapScreen: View {
                 scheduleReload()
             }
 
-            // 定位详情只在用户主动点击定位后短暂出现，不长期占据地图。
-            if !chromeHidden, locationDetailsVisible, let loc = LocationService.shared.location {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("当前位置").fontWeight(.semibold)
-                    Text(String(format: NSLocalizedString("精度 ±%dm", comment: "Location horizontal accuracy"),
-                                Int(loc.horizontalAccuracy)))
-                    Text(loc.timestamp.formatted(date: .omitted, time: .standard))
-                }
-                .multilineTextAlignment(.leading)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.primary.opacity(0.85))
-                .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.white.opacity(0.1)))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .padding(.leading, 16)
-                .padding(.top, 58)
-                .transition(.opacity)
-            }
-
             // 顶栏（纯净模式隐藏）
             if !chromeHidden {
-            HStack(alignment: .center, spacing: 12) {
-                if navigation.suspendedReviewContext != nil {
-                    Button(action: navigation.returnToReview) {
-                        Label("回到回顾", systemImage: "chevron.left")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 11)
-                            .frame(height: 44)
-                            .background(.regularMaterial, in: Capsule())
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.15)))
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 12) {
+                        if navigation.suspendedReviewContext != nil {
+                            Button(action: navigation.returnToReview) {
+                                Label("回到回顾", systemImage: "chevron.left")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 11)
+                                    .frame(height: 44)
+                                    .background(.regularMaterial, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(.white.opacity(0.15)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        VStack(alignment: .leading, spacing: 5) {
+                            timeScopeMenu
+                            LiveRecordingStatusView(color: theme.color)
+                            locationDetailsCard
+                        }
+                        Spacer(minLength: 16)
+                        layerButton
                     }
-                    .buttonStyle(.plain)
+
+                    if let highlight = highlightedReviewPhoto,
+                       !timeScope.contains(highlight.timestamp) {
+                        HStack(spacing: 10) {
+                            Text("照片不在当前时间范围")
+                                .font(.caption.weight(.medium))
+                            Button("显示全部时间") {
+                                timeScope = .all
+                                lastClusterCenter = nil
+                                loadOriginalPhotoLayer()
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .background(.regularMaterial, in: Capsule())
+                        .frame(maxWidth: .infinity, alignment: .top)
+                    }
                 }
-                timeScopeMenu
-                Spacer(minLength: 16)
-                layerButton
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
             }
 
-            if !chromeHidden, let highlight = highlightedReviewPhoto,
-               !timeScope.contains(highlight.timestamp) {
-                HStack(spacing: 10) {
-                    Text("照片不在当前时间范围")
-                        .font(.caption.weight(.medium))
-                    Button("显示全部时间") {
-                        timeScope = .all
-                        lastClusterCenter = nil
-                        loadOriginalPhotoLayer()
-                    }
-                    .font(.caption.weight(.semibold))
-                }
-                .padding(.horizontal, 12)
-                .frame(height: 44)
-                .background(.regularMaterial, in: Capsule())
-                .frame(maxWidth: .infinity, alignment: .top)
-                .padding(.top, 60)
-            }
 
             // 纯净模式仍保留一个低干扰、可聚焦的恢复入口；地图单击与快捷手势继续可用。
             if chromeHidden {
@@ -1372,25 +1415,12 @@ struct MapScreen: View {
         }
     }
 
-    /// 用户手势拖动/缩放镜头 → 迟滞判断是否脱离跟随
+    /// Every deliberate map gesture returns control to the user.
     private func handleCameraMoved(_ center: CLLocationCoordinate2D) {
         navigationFocusPending = false
-        if headingFollowEnabled {
-            headingFollowEnabled = false
-            followsUser = false
-            appLog.info("[Camera] 用户拖动地图 → 退出朝向跟随")
-            return
-        }
-        guard let loc = LocationService.shared.location else { return }
-        let d = GeoMath.distanceMeters(from: (center.latitude, center.longitude),
-                                       to: (loc.coordinate.latitude, loc.coordinate.longitude))
-        // 迟滞切换（300m 开 / 150m 关）：减少状态翻转
-        if d > 300, followsUser {
-            followsUser = false
-            appLog.info("[Camera] 用户拖动地图（偏离 GPS \(Int(d))m）→ 显示「回到当前位置」")
-        } else if d < 150, !followsUser {
-            followsUser = true
-        }
+        headingFollowEnabled = false
+        followsUser = false
+        cameraCommand = .none
     }
 
     /// 点击照片标记 → 直接进入照片查看器（单张直接看该张，多张按组左右浏览）。
@@ -1412,6 +1442,7 @@ struct MapScreen: View {
                 return []
             }
             return PhotoStore.all(in: context).compactMap { photo in
+                guard photo.hasLocation else { return nil }
                 let provinceKey = photo.provinceName ?? photo.countryName ?? "未知"
                 return provinceKey == key ? photo.localIdentifier : nil
             }
@@ -1421,6 +1452,7 @@ struct MapScreen: View {
             let provinceKey = parts[1]
             let cityKey = parts[2]
             return PhotoStore.all(in: context).compactMap { photo in
+                guard photo.hasLocation else { return nil }
                 let photoProvince = photo.provinceName ?? photo.countryName ?? "未知"
                 let photoCity = photo.cityName ?? photo.provinceName ?? photoProvince
                 return photoProvince == provinceKey && photoCity == cityKey
@@ -1736,10 +1768,10 @@ struct MapScreen: View {
             photoContext.autosaveEnabled = false
             #if DEBUG
             let allPhotoRows = PerformanceDiagnostics.measure("SwiftData.photo.fetch") {
-                (try? photoContext.fetch(FetchDescriptor<PhotoRecord>())) ?? []
+                PhotoStore.mapPhotosInBackground(in: photoContext)
             }
             #else
-            let allPhotoRows = (try? photoContext.fetch(FetchDescriptor<PhotoRecord>())) ?? []
+            let allPhotoRows = PhotoStore.mapPhotosInBackground(in: photoContext)
             #endif
             let phRows = allPhotoRows.filter { selectedScope.contains($0.timestamp) }
             #if DEBUG
@@ -1916,7 +1948,7 @@ struct MapScreen: View {
         Task.detached(priority: .userInitiated) {
             let photoContext = ModelContext(container)
             photoContext.autosaveEnabled = false
-            guard let rows = try? photoContext.fetch(FetchDescriptor<PhotoRecord>()) else { return }
+            let rows = PhotoStore.mapPhotosInBackground(in: photoContext)
             let index = ClusterIndex.build(records: rows.filter { scope.contains($0.timestamp) })
             await MainActor.run {
                 guard generation == photoLoadGeneration,
@@ -2122,7 +2154,7 @@ struct MapScreen: View {
         appLog.info("[Camera] 回到当前位置: \(String(format: "%.5f", coord.latitude)),\(String(format: "%.5f", coord.longitude))")
         headingFollowEnabled = false
         followsUser = true
-        cameraCommand = .follow(coord, animated: !reduceMotion)
+        cameraCommand = .userTracking(followHeading: false, animated: !reduceMotion)
         revealLocationDetails()
     }
 

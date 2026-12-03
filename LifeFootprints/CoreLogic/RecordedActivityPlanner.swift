@@ -87,7 +87,8 @@ public enum RecordedActivityPlanner {
                 trajectory.segments.compactMap { segment -> (TrajectorySegment, String?)? in
                     guard !segment.points.isEmpty else { return nil }
                     if let since, segment.endTime < since { return nil }
-                    return (segment, trajectory.activityType)
+                    return (segment, trajectory.activityType
+                        ?? inferredActivityType(points: segment.points))
                 }
             }
             .sorted {
@@ -225,16 +226,38 @@ public enum RecordedActivityPlanner {
         return 16
     }
 
+    /// Conservative movement hypothesis, not a sensor-confirmed activity label.
+    /// A single fast fix, poor accuracy, or mixed modes must remain unknown.
+    public static func inferredActivityType(points: [TrajectoryPoint]) -> String? {
+        let observations = points.suffix(20).filter {
+            guard let speed = $0.speed, let accuracy = $0.horizontalAccuracy else { return false }
+            return speed.isFinite && speed > 0.4 && speed < 45
+                && accuracy.isFinite && accuracy >= 0 && accuracy <= 35
+        }
+        guard observations.count >= 3,
+              let first = observations.first, let last = observations.last,
+              last.timestamp.timeIntervalSince(first.timestamp) >= 20 else { return nil }
+        let speeds = observations.compactMap(\.speed).sorted()
+        let median = speeds[speeds.count / 2]
+        let mode: String
+        let supporting: Int
+        if median >= 8 {
+            mode = "vehicle"
+            supporting = speeds.filter { $0 >= 8 }.count
+        } else if median < 3 {
+            mode = "walking"
+            supporting = speeds.filter { $0 < 3 }.count
+        } else {
+            // Running and cycling overlap; speed alone cannot identify either.
+            return nil
+        }
+        guard Double(supporting) / Double(speeds.count) >= 0.8 else { return nil }
+        return mode
+    }
+
     private static func inferredActivityType(
         in segments: [(TrajectorySegment, String?)]
     ) -> String? {
-        let speeds = segments.suffix(3).flatMap { $0.0.points.suffix(20) }
-            .compactMap(\.speed).filter { $0.isFinite && $0 > 0.4 && $0 < 45 }
-            .sorted()
-        guard speeds.count >= 3 else { return nil }
-        let median = speeds[speeds.count / 2]
-        if median >= 8 { return "vehicle" }
-        if median >= 3 { return "cycling" }
-        return "walking"
+        inferredActivityType(points: segments.suffix(3).flatMap { $0.0.points.suffix(20) })
     }
 }

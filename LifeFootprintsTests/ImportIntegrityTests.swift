@@ -155,4 +155,35 @@ final class ImportIntegrityTests: XCTestCase {
         XCTAssertEqual(records.first?.timestamp, moved.timestamp)
         XCTAssertEqual(records.first?.regionState, 0)
     }
+
+    func testPhotoWithoutLocationIsImportedForReview() async throws {
+        let container = try container()
+        let screenshot = PhotoInfo(
+            localIdentifier: "screenshot-without-location",
+            latitude: 0,
+            longitude: 0,
+            timestamp: Date(timeIntervalSince1970: 200),
+            hasLocation: false
+        )
+
+        let result = await PhotoStore.importPhotos([screenshot], container: container)
+
+        XCTAssertEqual(result.added, 1)
+        let record = try XCTUnwrap(ModelContext(container)
+            .fetch(FetchDescriptor<PhotoRecord>()).first)
+        XCTAssertFalse(record.hasLocation)
+        XCTAssertEqual(record.regionState, 2, "无位置照片不应进入逆地理或地图聚合队列")
+        XCTAssertTrue(PhotoStore.all(in: ModelContext(container)).contains {
+            $0.localIdentifier == screenshot.localIdentifier
+        })
+    }
+
+    func testLocationNavigationRejectsPhotoWithoutLocation() {
+        XCTAssertFalse(ReviewLocationLogic.canNavigate(
+            hasLocation: false, latitude: 0, longitude: 0
+        ))
+        XCTAssertTrue(ReviewLocationLogic.canNavigate(
+            hasLocation: true, latitude: 31.2, longitude: 121.4
+        ))
+    }
 }

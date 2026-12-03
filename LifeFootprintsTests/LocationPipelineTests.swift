@@ -53,13 +53,27 @@ final class LocationPipelineTests: XCTestCase {
         XCTAssertEqual(decision, .reject(.poorAccuracy))
     }
 
+    func testPipelineDiagnosticsSeparateQualityAndRealtimeRejections() {
+        var pipeline = CoreLocationPipeline()
+        _ = pipeline.process(sample(accuracy: 180), now: base,
+                             wantsDisplay: false, wantsTrack: true)
+        _ = pipeline.process(sample(seconds: 1), now: base.addingTimeInterval(1),
+                             wantsDisplay: false, wantsTrack: true)
+        _ = pipeline.process(sample(seconds: 2, eastMeters: 0.2),
+                             now: base.addingTimeInterval(2),
+                             wantsDisplay: false, wantsTrack: true)
+        XCTAssertEqual(pipeline.metrics.qualityRejectionsByReason["poorAccuracy"], 1)
+        XCTAssertEqual(pipeline.metrics.realtimeRejectionsByReason["duplicate"], 1)
+    }
+
     func testQualityGateRejectsOutOfOrderSample() {
         var gate = LocationQualityGate()
-        XCTAssertEqual(gate.evaluate(sample(seconds: 10),
+        let first = sample(seconds: 10)
+        XCTAssertEqual(gate.evaluate(first,
                                      now: base.addingTimeInterval(10),
                                      maximumAccuracy: 100, maximumAge: 120,
                                      futureTolerance: 5),
-                       .accept(sample(seconds: 10)))
+                       .accept(first))
         XCTAssertEqual(gate.evaluate(sample(seconds: 9),
                                      now: base.addingTimeInterval(10),
                                      maximumAccuracy: 100, maximumAge: 120,
@@ -96,6 +110,58 @@ final class LocationPipelineTests: XCTestCase {
             XCTAssertEqual(reason, .insufficientConnectionEvidence)
             XCTAssertEqual(point.coordinate.latitude, 31 + 1_000 / 111_000.0, accuracy: 0.0000001)
         }
+    }
+
+    func testReliableWalkingGapStaysInSameSegment() {
+        var filter = TrackPointFilter()
+        let motion = MotionObservation(state: .moving, centerLatitude: 31,
+                                       centerLongitude: 121, dynamicRadius: 12)
+        _ = filter.evaluate(sample(accuracy: 5, speed: 1.5),
+                            motion: motion, configuration: .init())
+        let result = filter.evaluate(
+            sample(seconds: 75, eastMeters: 110, accuracy: 8, speed: 1.5),
+            motion: motion, configuration: .init())
+        guard case .candidate = result else {
+            return XCTFail("可靠的步行稀疏点应保持连续段")
+        }
+    }
+
+    func testSparseUnknownMotionUsesConsistentSpeedButNotContradictoryEvidence() {
+        let motion = MotionObservation(state: .unknown, centerLatitude: 31,
+                                       centerLongitude: 121, dynamicRadius: 12)
+        var filter = TrackPointFilter()
+        _ = filter.evaluate(sample(speed: 1.5), motion: motion, configuration: .init())
+        guard case .candidate = filter.evaluate(sample(seconds: 75, eastMeters: 110, speed: 1.5),
+                                                motion: motion, configuration: .init()) else {
+            return XCTFail("Consistent quality-gated walking evidence must not form singleton segments")
+        }
+        var contradictory = TrackPointFilter()
+        _ = contradictory.evaluate(sample(speed: 12), motion: motion, configuration: .init())
+        guard case .newSegmentCandidate(_, .insufficientConnectionEvidence) = contradictory.evaluate(
+            sample(seconds: 40, eastMeters: 20, speed: 12), motion: motion, configuration: .init()) else {
+            return XCTFail("Contradictory speed/displacement must retain the gap")
+        }
+    }
+
+    func testBackgroundTransitionPreservesRecentMovingPrecisionAndExpiresOldEvidence() {
+        var policy = BackgroundTrackingPolicy()
+        _ = policy.observe(source: .standard, motion: .moving, now: base,
+                           appIsActive: true, speed: 1.5)
+        XCTAssertEqual(policy.resume(now: base.addingTimeInterval(10), appIsActive: false).state, .moving)
+        XCTAssertEqual(policy.resume(now: base.addingTimeInterval(200), appIsActive: false).state, .lowPower)
+    }
+
+    func testAuxiliaryWakeDoesNotInterruptHealthyStandardStream() {
+        for source: LocationSampleSource in [.significantChange, .visit] {
+            XCTAssertFalse(LocationCaptureRoutingPolicy.shouldProcessTrack(
+                source: source, lastStandardReceivedAt: base, now: base.addingTimeInterval(10)))
+            XCTAssertTrue(LocationCaptureRoutingPolicy.shouldProcessTrack(
+                source: source, lastStandardReceivedAt: base, now: base.addingTimeInterval(61)))
+            XCTAssertTrue(LocationCaptureRoutingPolicy.shouldProcessTrack(
+                source: source, lastStandardReceivedAt: nil, now: base))
+        }
+        XCTAssertTrue(LocationCaptureRoutingPolicy.shouldProcessTrack(
+            source: .standard, lastStandardReceivedAt: base, now: base.addingTimeInterval(10)))
     }
 
     func testTriSpikeIsRemovedWithoutFabricatingCoordinate() {
@@ -296,7 +362,7 @@ final class LocationPipelineTests: XCTestCase {
         XCTAssertEqual(output.trackQualityRejection, .poorAccuracy)
     }
 
-    func testSignificantChangeStartsBoundedPrecisionConfirmation() {
+    func testSignificantChangeStartsBoundedPrecisionConfirmationThenKeepsLowPowerStandardUpdates() {
         var policy = BackgroundTrackingPolicy()
         let initial = policy.observe(source: .significantChange, motion: .unknown,
                                      now: base, appIsActive: false)
@@ -306,7 +372,48 @@ final class LocationPipelineTests: XCTestCase {
                                      now: base.addingTimeInterval(121),
                                      appIsActive: false)
         XCTAssertEqual(expired.state, .stationary)
-        XCTAssertFalse(expired.wantsStandardUpdates)
+        XCTAssertTrue(expired.wantsStandardUpdates)
+    }
+
+    func testBackgroundSamplingRequiresRepeatedSpeedEvidenceBeforeDrivingMode() {
+        var policy = BackgroundTrackingPolicy()
+        let first = policy.observe(source: .standard, motion: .moving,
+                                   now: base, appIsActive: false, speed: 14)
+        XCTAssertNotEqual(first.travelMode, .automotive)
+        let second = policy.observe(source: .standard, motion: .moving,
+                                    now: base.addingTimeInterval(5),
+                                    appIsActive: false, speed: 13)
+        XCTAssertEqual(second.travelMode, .automotive)
+        XCTAssertEqual(second.distanceFilter, 20)
+
+        _ = policy.observe(source: .standard, motion: .moving,
+                           now: base.addingTimeInterval(10), appIsActive: false, speed: 1.5)
+        _ = policy.observe(source: .standard, motion: .moving,
+                           now: base.addingTimeInterval(15), appIsActive: false, speed: 1.4)
+        let walking = policy.observe(source: .standard, motion: .moving,
+                                     now: base.addingTimeInterval(20),
+                                     appIsActive: false, speed: 1.3)
+        XCTAssertEqual(walking.travelMode, .pedestrian)
+        XCTAssertEqual(walking.distanceFilter, 8)
+    }
+
+    func testReliableSpeedStartsPrecisionBeforeSparseMotionWindowCanConfirmMovement() {
+        var policy = BackgroundTrackingPolicy()
+        let first = policy.observe(source: .standard, motion: .unknown,
+                                   now: base, appIsActive: false, speed: 12)
+        XCTAssertEqual(first.state, .confirmingMovement)
+        XCTAssertLessThanOrEqual(first.distanceFilter, 8)
+        let expired = policy.observe(source: .standard, motion: .stationary,
+                                     now: base.addingTimeInterval(121), appIsActive: false, speed: 0)
+        XCTAssertEqual(expired.state, .stationary)
+    }
+
+    func testRawObservationIdentitySurvivesCandidateAndFinalizedPoint() throws {
+        let raw = sample(accuracy: 5, speed: 1.5)
+        var pipeline = CoreLocationPipeline()
+        _ = pipeline.process(raw, now: base, wantsDisplay: false, wantsTrack: true, configuration: .init())
+        let finalized = try XCTUnwrap(pipeline.flushTrack().first)
+        XCTAssertEqual(finalized.candidateID, raw.observationID)
     }
 
     func testRecorderOnlyConvertsFinalizedPointsAndPreservesBoundaries() {

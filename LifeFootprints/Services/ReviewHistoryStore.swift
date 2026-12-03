@@ -1,40 +1,57 @@
 import Foundation
+import SwiftData
+import os
 
 /// 回顾历史持久化：photoID → lastReviewedAt / reviewCount。
 /// 只有照片真正在 Viewer 展示（didPresentPhoto）才更新；预加载/封面/生成组都不算。
 @MainActor
 enum ReviewHistoryStore {
-    private static let key = "reviewPhotoHistoryV1"
+    private static var container: ModelContainer?
+    private static var defaults: UserDefaults = .standard
+    private static var lastGoodHistory: [String: ReviewHistoryEntry] = [:]
+    private(set) static var lastFailure: Error?
+    private static let log = Logger(subsystem: "com.footprints.LifeFootprints", category: "review-history")
+
+    static func configure(container: ModelContainer?, defaults: UserDefaults = .standard) {
+        self.container = container
+        self.defaults = defaults
+        lastGoodHistory = [:]
+        lastFailure = nil
+    }
 
     /// 近期不重复回顾的固定间隔（v1：30 天）。
     static let recentDedupInterval: TimeInterval = 30 * 86_400
 
     static func history() -> [String: ReviewHistoryEntry] {
-        guard let data = UserDefaults.standard.data(forKey: key),
-              let dict = try? JSONDecoder().decode([String: ReviewHistoryEntry].self, from: data) else {
-            return [:]
+        guard let container else { return [:] }
+        do {
+            lastGoodHistory = try ReviewHistoryPersistence.snapshot(in: container, defaults: defaults)
+            lastFailure = nil
+        } catch {
+            lastFailure = error
+            log.error("Review history read failed; will retry: \(error.localizedDescription, privacy: .public)")
         }
-        return dict
+        return lastGoodHistory
     }
 
     /// 批量记录“真正看过”（追加 reviewCount，更新 lastReviewedAt）。
-    static func recordReviewed(photoIDs: [String], at date: Date) {
-        guard !photoIDs.isEmpty else { return }
-        var dict = history()
-        let timestamp = date.timeIntervalSince1970
-        for id in photoIDs {
-            var entry = dict[id] ?? ReviewHistoryEntry()
-            entry.lastReviewedAt = timestamp
-            entry.reviewCount += 1
-            dict[id] = entry
-        }
-        if let data = try? JSONEncoder().encode(dict) {
-            UserDefaults.standard.set(data, forKey: key)
+    @discardableResult static func recordReviewed(photoIDs: [String], at date: Date) -> Bool {
+        guard !photoIDs.isEmpty, let container, LocalImportCoordinator.shared.capture() != nil else { return false }
+        do {
+            try ReviewHistoryPersistence.record(photoIDs: photoIDs, at: date, in: container, defaults: defaults)
+            lastFailure = nil
+            return true
+        } catch {
+            lastFailure = error
+            log.error("Review history save failed; will retry: \(error.localizedDescription, privacy: .public)")
+            return false
         }
     }
 
     static func reset() {
-        UserDefaults.standard.removeObject(forKey: key)
+        defaults.removeObject(forKey: ReviewHistoryPersistence.legacyKey)
+        lastGoodHistory = [:]
+        lastFailure = nil
     }
 }
 

@@ -10,6 +10,8 @@ final class PhotoRecord {
     var longitude: Double
     var timestamp: Date
     var altitude: Double
+    /// 截屏等资源通常没有 GPS；它们仍参与全局回顾，但不能进入地图定位流程。
+    var hasLocation: Bool = true
 
     var countryName: String?
     var provinceName: String?
@@ -21,14 +23,15 @@ final class PhotoRecord {
     var thumbState: Int
 
     init(localIdentifier: String, latitude: Double, longitude: Double, timestamp: Date,
-         altitude: Double = 0, thumbnailPath: String? = nil) {
+         altitude: Double = 0, thumbnailPath: String? = nil, hasLocation: Bool = true) {
         self.localIdentifier = localIdentifier
         self.latitude = latitude
         self.longitude = longitude
         self.timestamp = timestamp
         self.altitude = altitude
+        self.hasLocation = hasLocation
         self.thumbnailPath = thumbnailPath
-        self.regionState = 0
+        self.regionState = hasLocation ? 0 : 2
         self.thumbState = thumbnailPath == nil ? 0 : 1
     }
 

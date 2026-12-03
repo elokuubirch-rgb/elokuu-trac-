@@ -10,6 +10,12 @@ struct PhotoInfo: Sendable {
     var latitude: Double
     var longitude: Double
     var timestamp: Date
+    var hasLocation: Bool = true
+    var isScreenshot: Bool = false
+    var isLivePhoto: Bool = false
+    /// nil means the system did not expose selfie album membership (e.g. limited).
+    var isSelfie: Bool? = nil
+    var modificationDate: Date? = nil
 }
 
 /// 照片仓储：入库去重、按行政区筛选/分组、同级候选、区域质心。
@@ -34,6 +40,9 @@ enum PhotoStore {
     // MARK: - 内存索引（P0-3：点击路径零 DB I/O）
 
     private static var indexBuilt = false
+    private static var indexedContainer: ModelContainer?
+    private static var indexContext: ModelContext?
+    private static var indexedRevision = -1
     private static var indexedAll: [PhotoRecord] = []
     private static var indexedByID: [String: PhotoRecord] = [:]
     /// level -> 区域名 -> 按时间排序的照片
@@ -45,15 +54,20 @@ enum PhotoStore {
         #if DEBUG
         let startedAt = CACurrentMediaTime()
         #endif
-        let hidden = hiddenPhotoIDs()
-        let all = allIncludingHidden(in: context).filter { !hidden.contains($0.localIdentifier) }
+        let fresh = ModelContext(context.container)
+        fresh.autosaveEnabled = false
+        indexContext = fresh
+        indexedContainer = context.container
+        indexedRevision = DataRevisionStore.snapshot().photo
+        let all = availableInBackground(in: fresh)
         indexedAll = all
         indexedByID = Dictionary(uniqueKeysWithValues: all.map { ($0.localIdentifier, $0) })
         var byRegion: [String: [String: [PhotoRecord]]] = [:]
         var regionList: [String: [(name: String, count: Int, lat: Double, lon: Double)]] = [:]
         for level in [RegionLevel.country, RegionLevel.province, RegionLevel.city, RegionLevel.district] {
             var groups: [String: [PhotoRecord]] = [:]
-            for record in all {
+            for record in all where ReviewLocationLogic.canNavigate(
+                hasLocation: record.hasLocation, latitude: record.latitude, longitude: record.longitude) {
                 if let name = record.regionName(at: level) { groups[name, default: []].append(record) }
             }
             byRegion[level] = groups.mapValues { $0.sorted { $0.timestamp < $1.timestamp } }
@@ -73,6 +87,8 @@ enum PhotoStore {
 
     static func invalidateIndex() {
         indexBuilt = false
+        indexContext = nil
+        indexedContainer = nil
     }
 
     static func resetLocalState() {
@@ -85,7 +101,8 @@ enum PhotoStore {
     }
 
     private static func ensureIndex(_ context: ModelContext) {
-        guard !indexBuilt else { return }
+        guard !indexBuilt || indexedContainer !== context.container
+                || indexedRevision != DataRevisionStore.snapshot().photo else { return }
         rebuildIndex(in: context)
     }
 
@@ -138,7 +155,8 @@ enum PhotoStore {
             let record = PhotoRecord(localIdentifier: info.localIdentifier,
                                      latitude: info.latitude,
                                      longitude: info.longitude,
-                                     timestamp: info.timestamp)
+                                     timestamp: info.timestamp,
+                                     hasLocation: info.hasLocation)
             context.insert(record)
             added += 1
         }
@@ -156,7 +174,10 @@ enum PhotoStore {
     }
 
     static func importPhotos(_ infos: [PhotoInfo], container: ModelContainer,
-                             token suppliedToken: LocalImportCoordinator.Token? = nil) async -> LocalImportResult {
+                             token suppliedToken: LocalImportCoordinator.Token? = nil,
+                             librarySnapshot: PhotoLibrarySnapshot? = nil,
+                             ticket: PhotoSyncTicket? = nil,
+                             sourceIsCurrent: @escaping @Sendable () -> Bool = { true }) async -> LocalImportResult {
         let coordinator = LocalImportCoordinator.shared
         guard let token = suppliedToken ?? coordinator.capture() else {
             return LocalImportResult(status: .cancelled)
@@ -171,11 +192,13 @@ enum PhotoStore {
                 let hidden = hiddenPhotoIDs()
                 var result = LocalImportResult()
                 for (index, info) in infos.enumerated() {
-                    if index.isMultiple(of: 256), !coordinator.isCurrent(token) {
-                        throw LocalImportCoordinator.Failure.invalidated
+                    if index.isMultiple(of: 256),
+                       !coordinator.isCurrent(token) || ticket?.isCurrent == false {
+                        throw CancellationError()
                     }
-                    guard GeoMath.isValid(latitude: info.latitude, longitude: info.longitude),
-                          info.timestamp.timeIntervalSince1970.isFinite else {
+                    guard info.timestamp.timeIntervalSince1970.isFinite,
+                          (!info.hasLocation || GeoMath.isValid(
+                            latitude: info.latitude, longitude: info.longitude)) else {
                         result.invalid += 1
                         continue
                     }
@@ -185,21 +208,23 @@ enum PhotoStore {
                     }
                     if let record = existing[info.localIdentifier] {
                         if record.latitude != info.latitude || record.longitude != info.longitude
-                            || record.timestamp != info.timestamp {
+                            || record.timestamp != info.timestamp || record.hasLocation != info.hasLocation {
                             record.latitude = info.latitude
                             record.longitude = info.longitude
                             record.timestamp = info.timestamp
+                            record.hasLocation = info.hasLocation
                             record.countryName = nil
                             record.provinceName = nil
                             record.cityName = nil
                             record.districtName = nil
-                            record.regionState = 0
+                            record.regionState = info.hasLocation ? 0 : 2
                             result.updated += 1
                         } else { result.duplicates += 1 }
                     } else {
                         let record = PhotoRecord(localIdentifier: info.localIdentifier,
                                                  latitude: info.latitude, longitude: info.longitude,
-                                                 timestamp: info.timestamp)
+                                                 timestamp: info.timestamp,
+                                                 hasLocation: info.hasLocation)
                         bg.insert(record)
                         existing[info.localIdentifier] = record
                         result.added += 1
@@ -208,18 +233,128 @@ enum PhotoStore {
                 guard coordinator.isCurrent(token) else {
                     throw LocalImportCoordinator.Failure.invalidated
                 }
-                try bg.save()
-                if result.added + result.updated > 0 {
-                    DataRevisionStore.commit([.photo, .stats], reason: "PhotoStore.importPhotos")
+                let indexChange = try reconcileLibrary(librarySnapshot, records: existing, in: bg)
+                let publish = {
+                    guard coordinator.isCurrent(token), sourceIsCurrent() else { throw CancellationError() }
+                    try bg.save()
+                    PhotoThumbnailGenerator.invalidateCachedImages(ids: indexChange.invalidatedThumbnails)
+                    if result.added + result.updated > 0 || indexChange.changed {
+                        DataRevisionStore.commit([.photo, .stats], reason: "PhotoStore.importPhotos")
+                    }
                 }
+                if let ticket { try ticket.publish(publish) } else { try publish() }
                 return result
             }
-            if coordinator.isCurrent(token), result.added + result.updated > 0 {
-                invalidateIndex()
-            }
+            if coordinator.isCurrent(token) { invalidateIndex() }
             return result
         } catch {
-            return LocalImportResult(status: coordinator.isCurrent(token) ? .failed : .cancelled)
+            return LocalImportResult(status: error is CancellationError || !coordinator.isCurrent(token)
+                                     ? .cancelled : .failed)
+        }
+    }
+
+    nonisolated private static func reconcileLibrary(_ snapshot: PhotoLibrarySnapshot?,
+        records: [String: PhotoRecord], in context: ModelContext) throws -> (changed: Bool, invalidatedThumbnails: Set<String>) {
+        guard let snapshot else { return (false, []) }
+        var invalidated: Set<String> = []
+        let entries = try context.fetch(FetchDescriptor<PhotoLibraryIndexEntry>())
+        var byID: [String: PhotoLibraryIndexEntry] = [:]
+        for entry in entries { byID[entry.localIdentifier] = entry }
+        let infos = Dictionary(snapshot.infos.map { ($0.localIdentifier, $0) },
+                               uniquingKeysWith: { _, last in last })
+        for id in records.keys {
+            let entry = byID[id] ?? PhotoLibraryIndexEntry(id: id)
+            if byID[id] == nil { context.insert(entry) }
+            let visibility: PhotoLibraryVisibility?
+            if let visible = snapshot.visibleIDs {
+                visibility = visible.contains(id) ? .available : missingVisibility(snapshot.access)
+            } else if snapshot.removedIDs.contains(id) {
+                visibility = missingVisibility(snapshot.access)
+            } else { visibility = nil }
+            if let visibility, entry.visibilityRaw != visibility.rawValue {
+                entry.visibilityRaw = visibility.rawValue
+            }
+            if let info = infos[id] {
+                if byID[id] != nil, entry.modificationDate != info.modificationDate {
+                    records[id]?.thumbnailPath = nil
+                    records[id]?.thumbState = 0
+                    invalidated.insert(id)
+                }
+                if entry.visibilityRaw != PhotoLibraryVisibility.available.rawValue {
+                    entry.visibilityRaw = PhotoLibraryVisibility.available.rawValue
+                }
+                if entry.isScreenshot != info.isScreenshot { entry.isScreenshot = info.isScreenshot }
+                if entry.isLivePhoto != info.isLivePhoto { entry.isLivePhoto = info.isLivePhoto }
+                if entry.isSelfie != info.isSelfie { entry.isSelfie = info.isSelfie }
+                if entry.modificationDate != info.modificationDate { entry.modificationDate = info.modificationDate }
+            }
+        }
+        if snapshot.visibleIDs != nil {
+            let checkpoints = try context.fetch(FetchDescriptor<PhotoLibraryIndexCheckpoint>())
+            if let checkpoint = checkpoints.first {
+                if checkpoint.version != 1 { checkpoint.version = 1 }
+                if checkpoint.accessRaw != snapshot.access.rawValue { checkpoint.accessRaw = snapshot.access.rawValue }
+            } else { context.insert(PhotoLibraryIndexCheckpoint(version: 1, access: snapshot.access)) }
+        }
+        return (context.hasChanges, invalidated)
+    }
+
+    nonisolated private static func missingVisibility(_ access: PhotoLibraryAccess) -> PhotoLibraryVisibility {
+        switch access {
+        case .full: .absentFromFullLibrary // absence is not proof of irreversible deletion
+        case .limited: .outsideLimitedSelection
+        case .unavailable: .permissionUnavailable
+        }
+    }
+
+    nonisolated static func historicalPhotosInBackground(in context: ModelContext) -> [PhotoRecord] {
+        allIncludingHidden(in: context)
+    }
+
+    nonisolated static func libraryVisibility(id: String, in context: ModelContext) -> PhotoLibraryVisibility? {
+        guard context.container.schema.entities.contains(where: { $0.name == "PhotoLibraryIndexEntry" })
+        else { return nil }
+        var descriptor = FetchDescriptor<PhotoLibraryIndexEntry>(predicate: #Predicate { $0.localIdentifier == id })
+        descriptor.fetchLimit = 1
+        return (try? context.fetch(descriptor).first).flatMap { PhotoLibraryVisibility(rawValue: $0.visibilityRaw) }
+    }
+
+    nonisolated static func reviewIDsInBackground(filter: ReviewMediaFilter,
+                                                  in context: ModelContext) -> [String] {
+        let rows = availableInBackground(in: context)
+        guard !Task.isCancelled else { return [] }
+        guard filter != .all else { return rows.map(\.localIdentifier) }
+        guard context.container.schema.entities.contains(where: { $0.name == "PhotoLibraryIndexEntry" })
+        else { return [] }
+        let entries = (try? context.fetch(FetchDescriptor<PhotoLibraryIndexEntry>())) ?? []
+        guard !Task.isCancelled else { return [] }
+        let allowed = Set(entries.filter {
+            switch filter {
+            case .all: true
+            case .screenshot: $0.isScreenshot
+            case .livePhoto: $0.isLivePhoto
+            case .selfie: $0.isSelfie == true
+            }
+        }.map(\.localIdentifier))
+        return rows.filter { allowed.contains($0.localIdentifier) }.map(\.localIdentifier)
+    }
+
+    nonisolated static func availableInBackground(in context: ModelContext) -> [PhotoRecord] {
+        let hidden = hiddenPhotoIDs()
+        let rows = allIncludingHidden(in: context).filter { !hidden.contains($0.localIdentifier) }
+        guard context.container.schema.entities.contains(where: { $0.name == "PhotoLibraryIndexEntry" })
+        else { return rows }
+        let entries = (try? context.fetch(FetchDescriptor<PhotoLibraryIndexEntry>())) ?? []
+        let unavailable = Set(entries.filter {
+            $0.visibilityRaw != PhotoLibraryVisibility.available.rawValue
+        }.map(\.localIdentifier))
+        return rows.filter { !unavailable.contains($0.localIdentifier) }
+    }
+
+    nonisolated static func mapPhotosInBackground(in context: ModelContext) -> [PhotoRecord] {
+        availableInBackground(in: context).filter {
+            ReviewLocationLogic.canNavigate(hasLocation: $0.hasLocation,
+                                           latitude: $0.latitude, longitude: $0.longitude)
         }
     }
 
@@ -273,7 +408,10 @@ enum PhotoStore {
     /// 待逆地理的照片（限 60 条/批，避免触发 Apple 限流）——内存索引
     static func pendingGeocode(in context: ModelContext) -> [PhotoRecord] {
         ensureIndex(context)
-        return Array(indexedAll.filter { $0.regionState == 0 }.prefix(60))
+        return Array(indexedAll.filter {
+            $0.regionState == 0 && ReviewLocationLogic.canNavigate(
+                hasLocation: $0.hasLocation, latitude: $0.latitude, longitude: $0.longitude)
+        }.prefix(60))
     }
 
     /// 待生成缩略图的照片——内存索引
@@ -287,14 +425,13 @@ enum PhotoStore {
     /// 后台线程专用：按 id 批量取照片（openShelf 等 detached 路径使用）
     nonisolated static func recordsInBackground(ids: [String], in context: ModelContext) -> [PhotoRecord] {
         let idSet = Set(ids)
-        return allIncludingHidden(in: context)
-            .filter { !hiddenPhotoIDs().contains($0.localIdentifier) && idSet.contains($0.localIdentifier) }
+        return availableInBackground(in: context).filter { idSet.contains($0.localIdentifier) }
     }
 
     /// 后台线程专用：某层级区域下的照片（按时间排序）
     nonisolated static func photosInBackground(level: String, regionName: String, in context: ModelContext) -> [PhotoRecord] {
-        allIncludingHidden(in: context)
-            .filter { !hiddenPhotoIDs().contains($0.localIdentifier) && $0.regionName(at: level) == regionName }
+        mapPhotosInBackground(in: context)
+            .filter { $0.regionName(at: level) == regionName }
             .sorted { $0.timestamp < $1.timestamp }
     }
 }

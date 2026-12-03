@@ -352,6 +352,7 @@ struct MainTabView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             LocationService.shared.setAppActive(phase == .active)
+            if phase == .active { PhotoIndexSyncService.shared?.refreshAutomaticSync() }
         }
         .onChange(of: navigation.selectedTab) { oldTab, newTab in
             #if DEBUG
@@ -394,6 +395,9 @@ struct MainTabView: View {
                 appLog.info("[Chrome] tab 双击 → 纯净模式=\(chromeHidden)")
             }
         )
+        // Cap the environment BEFORE MainLiquidTabBar's ScaledMetric wrappers read it.
+        // The existing inner cap cannot constrain metrics owned by the parent view.
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
 
     // MARK: - 测试钩子

@@ -18,6 +18,11 @@ struct PhotoAssetMetadata: Sendable {
 /// 照片缩略图：文件缓存优先，缺失时 PHImageManager 即时取图（后台线程安全）
 @MainActor
 enum PhotoThumbnailGenerator {
+    nonisolated private static let cacheEpochs = PhotoCacheEpochs()
+
+    nonisolated static func invalidateCachedImages(ids: Set<String>) {
+        for id in ids { cacheEpochs.invalidate(id: id, url: cacheURL(localID: id)) }
+    }
 
     nonisolated static func clearLocalCache() {
         let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -114,9 +119,10 @@ enum PhotoThumbnailGenerator {
 
         var done = 0
         for record in pending {
+            let revision = DataRevisionStore.snapshot().photo
             // 批量生成：仅本地（iCloud 原图不触发下载，避免后台海量流量）
             if let image = await fetchThumbnail(localID: record.localIdentifier, allowNetwork: false) {
-                guard LocalImportCoordinator.shared.isCurrent(token) else { return }
+                guard LocalImportCoordinator.shared.isCurrent(token), revision == DataRevisionStore.snapshot().photo else { return }
                 let url = dir.appendingPathComponent("\(record.localIdentifier).jpg")
                 if let data = image.jpegData(compressionQuality: 0.75) {
                     try? data.write(to: url)
@@ -124,9 +130,9 @@ enum PhotoThumbnailGenerator {
                 }
             }
             // 无论本地是否有原图，都更新状态，避免死循环重试打爆内存与 CPU
-            guard LocalImportCoordinator.shared.isCurrent(token) else { return }
+            guard LocalImportCoordinator.shared.isCurrent(token), revision == DataRevisionStore.snapshot().photo else { return }
             record.thumbState = 1
-            try? context.save()
+            try? record.modelContext?.save()
             done += 1
         }
         appLog.info("[Thumb] 缩略图生成批次：\(done) / \(pending.count)")
@@ -145,13 +151,15 @@ enum PhotoThumbnailGenerator {
     /// 先查缓存文件（localIdentifier 命名，不依赖记录路径）；成功后顺手写缓存——
     /// 随用户浏览节奏写入，避免全量生成导致磁盘写入超限被杀。
     nonisolated static func image(localID: String) async -> UIImage? {
+        let epoch = cacheEpochs.epoch(id: localID)
         let url = cacheURL(localID: localID)
-        if let img = UIImage(contentsOfFile: url.path) {
+        if let img = UIImage(contentsOfFile: url.path), cacheEpochs.isCurrent(id: localID, epoch: epoch) {
             return img
         }
         guard let img = await fetchThumbnail(localID: localID, allowNetwork: true) else { return nil }
+        guard cacheEpochs.isCurrent(id: localID, epoch: epoch) else { return nil }
         if let data = img.jpegData(compressionQuality: 0.75) {
-            try? data.write(to: url)
+            cacheEpochs.write(data, id: localID, epoch: epoch, url: url)
         }
         return img
     }
@@ -290,6 +298,30 @@ enum PhotoThumbnailGenerator {
                     continuation.resume(returning: image)
                 }
             }
+        }
+    }
+}
+
+private final class PhotoCacheEpochs: @unchecked Sendable {
+    private let lock = NSLock()
+    private var epochs: [String: Int] = [:]
+    func epoch(id: String) -> Int { lock.withLock { epochs[id, default: 0] } }
+    func isCurrent(id: String, epoch: Int) -> Bool { lock.withLock { epochs[id, default: 0] == epoch } }
+    func write(_ data: Data, id: String, epoch: Int, url: URL) {
+        lock.withLock {
+            guard epochs[id, default: 0] == epoch else { return }
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+    func invalidate(id: String, url: URL) {
+        lock.withLock {
+            epochs[id, default: 0] += 1
+            // Only our generated cache under Caches/Thumbs; never a PhotoRecord's
+            // arbitrary historical thumbnailPath or a system-library original.
+            let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Thumbs", isDirectory: true).standardizedFileURL.path + "/"
+            guard url.standardizedFileURL.path.hasPrefix(root) else { return }
+            try? FileManager.default.removeItem(at: url)
         }
     }
 }

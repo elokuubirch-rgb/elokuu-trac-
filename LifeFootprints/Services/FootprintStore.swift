@@ -24,7 +24,8 @@ enum FootprintImportPersistencePolicy {
 @MainActor
 enum FootprintStore {
 
-    /// 自动轨迹 writer 的原子批次入口。一个批次要么全部保存，要么全部留在内存重试。
+    /// 自动轨迹 writer 的原子批次入口。恢复 write-ahead spool 时按测量身份
+    /// 精确去重，使“数据库提交后、spool 确认前”退出也不会产生重复点。
     nonisolated static func persistTrackBatch(_ drafts: [FootprintDraft],
                                               container: ModelContainer) async -> Bool {
         guard !drafts.isEmpty,
@@ -33,7 +34,7 @@ enum FootprintStore {
         return await withCheckedContinuation { continuation in
             Task.detached(priority: .utility) {
                 do {
-                    try persist(drafts, in: container)
+                    try persistTrackBatchDeduplicated(drafts, in: container)
                     DataRevisionStore.commit([.trajectory, .place, .stats],
                                              reason: "FootprintStore.trackBatch", invalidatesDisplay: false)
                     continuation.resume(returning: true)
@@ -241,6 +242,41 @@ enum FootprintStore {
         try context.save()
     }
 
+    nonisolated private static func persistTrackBatchDeduplicated(
+        _ drafts: [FootprintDraft], in container: ModelContainer
+    ) throws {
+        guard let first = drafts.map(\.timestamp).min(),
+              let last = drafts.map(\.timestamp).max() else { return }
+        let sources = Array(Set(drafts.map(\.source)))
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        let ids: [String?] = drafts.compactMap(\.captureID).map { Optional($0) }
+        let needsLegacy = drafts.contains { $0.captureID == nil || $0.legacyJournalReplay == true }
+        let predicate = #Predicate<FootprintPoint> {
+            ids.contains($0.captureID)
+                || (needsLegacy && $0.timestamp >= first && $0.timestamp <= last && sources.contains($0.sourceRaw))
+        }
+        let existing = try context.fetch(FetchDescriptor<FootprintPoint>(predicate: predicate))
+        var identities = Set(existing.map { point in
+            ImportPointIdentity(FootprintDraft(
+                latitude: point.latitude, longitude: point.longitude,
+                timestamp: point.timestamp, source: point.sourceRaw,
+                trajectoryID: point.trajectoryID, sessionID: point.sessionID,
+                segmentID: point.segmentID))
+        })
+        var captureIDs = Set(existing.compactMap(\.captureID))
+        for draft in drafts {
+            if let id = draft.captureID {
+                if draft.legacyJournalReplay == true, identities.contains(ImportPointIdentity(draft)) { continue }
+                guard captureIDs.insert(id).inserted else { continue }
+            } else {
+                guard identities.insert(ImportPointIdentity(draft)).inserted else { continue }
+            }
+            context.insert(FootprintPoint(draft: draft))
+        }
+        if context.hasChanges { try context.save() }
+    }
+
     /// 统计：总里程只累计时间间隔 < 12 小时的相邻点（避免跨城直线距离虚高）。
     /// 纯整数运算（无 Calendar 调用）——万级数据主线程单次也能毫秒级完成。
     static func stats(of points: [FootprintPoint]) -> FootprintStats {
@@ -298,26 +334,4 @@ enum FootprintStore {
         return (photo, csv, manual, gps, health)
     }
 
-    static func exportCSV(_ points: [FootprintPoint]) throws -> URL {
-        var text = "latitude,longitude,time,source,source_coordinate_system,raw_latitude,raw_longitude,coordinate_transform_version\n"
-        let iso = ISO8601DateFormatter()
-        for p in points.sorted(by: { $0.timestamp < $1.timestamp }) {
-            let version = p.coordinateTransformVersion.map(String.init) ?? ""
-            text += "\(p.latitude),\(p.longitude),\(iso.string(from: p.timestamp)),\(p.sourceRaw),\(p.sourceCoordinateSystem.rawValue),\(p.originalLatitude),\(p.originalLongitude),\(version)\n"
-        }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("足迹备份.csv")
-        try text.write(to: url, atomically: true, encoding: .utf8)
-        return url
-    }
-
-    static func exportCSV(_ snapshots: [FootprintSnapshot]) throws -> URL {
-        var text = "latitude,longitude,time,source\n"
-        let iso = ISO8601DateFormatter()
-        for point in snapshots.sorted(by: { $0.t < $1.t }) {
-            text += "\(point.lat),\(point.lon),\(iso.string(from: point.t)),\(point.source)\n"
-        }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("足迹备份.csv")
-        try text.write(to: url, atomically: true, encoding: .utf8)
-        return url
-    }
 }
