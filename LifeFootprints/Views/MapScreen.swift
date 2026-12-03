@@ -518,20 +518,30 @@ struct MapScreen: View {
 
     nonisolated private static func resolvedSnapshots(
         from points: [ResolvedTrajectoryPoint],
-        matching footprintOriginalIDs: Set<String>
-    ) -> (snapshots: [FootprintSnapshot], matchedOriginalIDs: Set<String>, metadataCount: Int) {
+        matching footprintOriginalKeys: Set<UInt64>
+    ) -> (snapshots: [FootprintSnapshot], matchedOriginalKeys: Set<UInt64>, metadataCount: Int) {
         var metadataPool = FootprintSnapshotMetadataPool()
         var snapshots: [FootprintSnapshot] = []
         snapshots.reserveCapacity(points.count)
-        var matchedOriginalIDs = Set<String>()
-        matchedOriginalIDs.reserveCapacity(min(footprintOriginalIDs.count, points.count))
+        var matchedOriginalKeys = Set<UInt64>()
+        matchedOriginalKeys.reserveCapacity(min(footprintOriginalKeys.count, points.count))
         for resolved in points {
-            if footprintOriginalIDs.contains(resolved.point.id) {
-                matchedOriginalIDs.insert(resolved.point.id)
+            let key = originalPointKey(resolved.point.id)
+            if footprintOriginalKeys.contains(key) {
+                matchedOriginalKeys.insert(key)
             }
             snapshots.append(snapshot(from: resolved, metadataPool: &metadataPool))
         }
-        return (snapshots, matchedOriginalIDs, metadataPool.count)
+        return (snapshots, matchedOriginalKeys, metadataPool.count)
+    }
+
+    nonisolated private static func originalPointKey(_ id: String) -> UInt64 {
+        var value: UInt64 = 14_695_981_039_346_656_037
+        for byte in id.utf8 {
+            value ^= UInt64(byte)
+            value &*= 1_099_511_628_211
+        }
+        return value
     }
 
     nonisolated private static func snapshot(
@@ -1458,7 +1468,7 @@ struct MapScreen: View {
         }
         Task.detached(priority: .userInitiated) {
             var footprintResult: (
-                snapshots: [FootprintSnapshot], originalPointIDs: [String], rowCount: Int
+                snapshots: [FootprintSnapshot], originalPointKeys: [UInt64], rowCount: Int
             ) =
                 autoreleasepool {
                     let pointContext = ModelContext(container)
@@ -1469,52 +1479,52 @@ struct MapScreen: View {
                             (try? pointContext.fetch(FetchDescriptor<FootprintPoint>(
                                 sortBy: [SortDescriptor(\.timestamp)]))) ?? []
                         }
-                    let materialized: ([FootprintSnapshot], [String]) = PerformanceDiagnostics.measure(
+                    let materialized: ([FootprintSnapshot], [UInt64]) = PerformanceDiagnostics.measure(
                         "FootprintSnapshot.build", metadata: "rows=\(rows.count)") {
                             var snapshots: [FootprintSnapshot] = []
-                            var originalPointIDs: [String] = []
+                            var originalPointKeys: [UInt64] = []
                             snapshots.reserveCapacity(rows.count)
-                            originalPointIDs.reserveCapacity(rows.count)
+                            originalPointKeys.reserveCapacity(rows.count)
                             for row in rows {
-                                let id = TrajectorySampleIdentity.footprint(
+                                let key = Self.originalPointKey(TrajectorySampleIdentity.footprint(
                                     source: row.sourceRaw, latitude: row.latitude,
-                                    longitude: row.longitude, timestamp: row.timestamp)
+                                    longitude: row.longitude, timestamp: row.timestamp))
                                 snapshots.append(FootprintSnapshot(
                                     lat: row.latitude, lon: row.longitude,
                                     t: row.timestamp, source: row.sourceRaw,
                                     trajectoryID: row.trajectoryID,
                                     sessionID: row.sessionID, segmentID: row.segmentID))
-                                originalPointIDs.append(id)
+                                originalPointKeys.append(key)
                             }
-                            return (snapshots, originalPointIDs)
+                            return (snapshots, originalPointKeys)
                         }
                     #else
                     let rows = (try? pointContext.fetch(FetchDescriptor<FootprintPoint>(
                         sortBy: [SortDescriptor(\.timestamp)]))) ?? []
                     var snapshots: [FootprintSnapshot] = []
-                    var originalPointIDs: [String] = []
+                    var originalPointKeys: [UInt64] = []
                     snapshots.reserveCapacity(rows.count)
-                    originalPointIDs.reserveCapacity(rows.count)
+                    originalPointKeys.reserveCapacity(rows.count)
                     for row in rows {
-                        let id = TrajectorySampleIdentity.footprint(
+                        let key = Self.originalPointKey(TrajectorySampleIdentity.footprint(
                             source: row.sourceRaw, latitude: row.latitude,
-                            longitude: row.longitude, timestamp: row.timestamp)
+                            longitude: row.longitude, timestamp: row.timestamp))
                         snapshots.append(FootprintSnapshot(
                             lat: row.latitude, lon: row.longitude,
                             t: row.timestamp, source: row.sourceRaw,
                             trajectoryID: row.trajectoryID,
                             sessionID: row.sessionID, segmentID: row.segmentID))
-                        originalPointIDs.append(id)
+                        originalPointKeys.append(key)
                     }
-                    let materialized = (snapshots, originalPointIDs)
+                    let materialized = (snapshots, originalPointKeys)
                     #endif
                     return (materialized.0, materialized.1, rows.count)
                 }
             var snaps = footprintResult.snapshots
-            var footprintOriginalIDs = footprintResult.originalPointIDs
+            var footprintOriginalKeys = footprintResult.originalPointKeys
             let footprintRowCount = footprintResult.rowCount
             footprintResult.snapshots.removeAll(keepingCapacity: false)
-            footprintResult.originalPointIDs.removeAll(keepingCapacity: false)
+            footprintResult.originalPointKeys.removeAll(keepingCapacity: false)
             let trajectoryRevision = DataRevisionStore.snapshot().trajectory
             var trajectoryResolution = try? TrajectoryRepository(container: container).loadResolved()
             let roadMatchTrajectories = trajectoryResolution?.trajectories ?? []
@@ -1533,8 +1543,8 @@ struct MapScreen: View {
             #if DEBUG
             PerformanceDiagnostics.count("Dataset.footprintRows", by: footprintRowCount)
             #endif
-            var footprintOriginalIDSet = Set(footprintOriginalIDs)
-            var resolvedOriginalIDs = Set<String>()
+            var footprintOriginalKeySet = Set(footprintOriginalKeys)
+            var resolvedOriginalKeys = Set<UInt64>()
             var trajectorySnaps: [FootprintSnapshot]
             if let trajectoryResolution {
                 #if DEBUG
@@ -1543,18 +1553,18 @@ struct MapScreen: View {
                     metadata: "points=\(trajectoryResolution.points.count)") {
                         Self.resolvedSnapshots(
                             from: trajectoryResolution.points,
-                            matching: footprintOriginalIDSet)
+                            matching: footprintOriginalKeySet)
                     }
                 trajectorySnaps = result.snapshots
-                resolvedOriginalIDs = result.matchedOriginalIDs
+                resolvedOriginalKeys = result.matchedOriginalKeys
                 PerformanceDiagnostics.count(
                     "FootprintSnapshot.uniqueMetadata", by: result.metadataCount)
                 #else
                 let result = Self.resolvedSnapshots(
                     from: trajectoryResolution.points,
-                    matching: footprintOriginalIDSet)
+                    matching: footprintOriginalKeySet)
                 trajectorySnaps = result.snapshots
-                resolvedOriginalIDs = result.matchedOriginalIDs
+                resolvedOriginalKeys = result.matchedOriginalKeys
                 #endif
             } else {
                 let workoutSnaps = (try? TrajectoryRepository(container: container)
@@ -1563,13 +1573,13 @@ struct MapScreen: View {
                     + workoutSnaps
                 for index in snaps.indices
                     where snaps[index].source == FootprintSource.gps.rawValue {
-                    resolvedOriginalIDs.insert(footprintOriginalIDs[index])
+                    resolvedOriginalKeys.insert(footprintOriginalKeys[index])
                 }
             }
             var displaySnaps: [FootprintSnapshot] = []
             displaySnaps.reserveCapacity(snaps.count + trajectorySnaps.count)
             for index in snaps.indices
-                where !resolvedOriginalIDs.contains(footprintOriginalIDs[index]) {
+                where !resolvedOriginalKeys.contains(footprintOriginalKeys[index]) {
                 displaySnaps.append(snaps[index])
             }
             displaySnaps.append(contentsOf: trajectorySnaps)
@@ -1691,9 +1701,9 @@ struct MapScreen: View {
 
             snaps.removeAll(keepingCapacity: false)
             trajectorySnaps.removeAll(keepingCapacity: false)
-            resolvedOriginalIDs.removeAll(keepingCapacity: false)
-            footprintOriginalIDSet.removeAll(keepingCapacity: false)
-            footprintOriginalIDs.removeAll(keepingCapacity: false)
+            resolvedOriginalKeys.removeAll(keepingCapacity: false)
+            footprintOriginalKeySet.removeAll(keepingCapacity: false)
+            footprintOriginalKeys.removeAll(keepingCapacity: false)
 
             let resolutionHandoff = TrajectoryResolutionHandoff(trajectoryResolution)
             trajectoryResolution = nil
