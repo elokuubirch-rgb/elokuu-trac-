@@ -1,9 +1,6 @@
 import CoreLocation
 import Foundation
 
-/// Recording intent retains Always authorization independently of the receiver,
-/// map lifetime, sampling bursts, and stream error recovery. Automatic recording
-/// does not create the visible CLBackgroundActivitySession.
 @MainActor final class RecordingLocationSession {
     typealias DiagnosticObserver = @Sendable (String, [String: Bool]) -> Void
     typealias Factory = @MainActor (@escaping DiagnosticObserver) -> (@MainActor () -> Void)
@@ -32,9 +29,6 @@ import Foundation
     func reconcile(recordingEnabled: Bool, authorized: Bool, appIsActive: Bool) {
         guard recordingEnabled, authorized else { stop(); return }
         guard !active else { return }
-        // Establish an Always service session in the foreground; on background
-        // launch rejoin the established authorization goal. A persisted flag is intent,
-        // not proof that the system still retains that session.
         guard appIsActive || defaults.bool(forKey: Self.restorationKey) else {
             if !awaitingForeground {
                 observer("recordingSessionLifecycle", ["active": false, "awaitingForeground": true])
@@ -85,7 +79,6 @@ import Foundation
                 authorization.invalidate()
             }
         }
-        // iOS 17 uses the Always-authorized CLLocationManager background path.
         return {}
     }
 }

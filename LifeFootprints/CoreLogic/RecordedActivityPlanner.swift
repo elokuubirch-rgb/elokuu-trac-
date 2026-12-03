@@ -1,7 +1,5 @@
 import Foundation
 
-/// An outing may contain several recorded segments. Grouping them does not imply that
-/// the unobserved path between two segments is known.
 public struct RecordedActivity: Equatable, Sendable {
     public let id: String
     public let source: TrajectorySource
@@ -11,8 +9,6 @@ public struct RecordedActivity: Equatable, Sendable {
     public let endTime: Date
 }
 
-/// A short, plausible interruption that may be filled only after road geometry is
-/// validated. The original measurements are never changed.
 public struct ActivityRoadBridge: Equatable, Sendable {
     public let id: String
     public let activityID: String
@@ -72,7 +68,6 @@ public enum RecordedActivityPlanner {
         var bridges: [ActivityRoadBridge] = []
         var decisions: [ActivityBoundaryDecision] = []
 
-        // Explicit workout and imported sessions already carry their own boundary.
         for trajectory in trajectories where trajectory.source != .coreLocation {
             if let since, trajectory.endTime < since { continue }
             activities.append(RecordedActivity(
@@ -226,9 +221,6 @@ public enum RecordedActivityPlanner {
         return 16
     }
 
-    /// A low-speed approach or traffic light does not establish a walking trip.
-    /// Explicit modes remain authoritative; inferred modes need local evidence on
-    /// both sides of an interruption so acceleration into a bend is not a boundary.
     private static func boundaryActivityType(
         current: [(TrajectorySegment, String?)],
         incoming: (TrajectorySegment, String?)
@@ -276,9 +268,6 @@ public enum RecordedActivityPlanner {
                 if speed > 0.4, speed < 45 { speeds.append(speed) }
                 continue
             }
-            // Older points may lack a stored speed. Derive evidence only within
-            // an observed continuous local run, never from
-            // the unobserved boundary whose plausibility we are deciding.
             guard index > 0 else { continue }
             let previous = points[index - 1]
             let elapsed = point.timestamp.timeIntervalSince(previous.timestamp)

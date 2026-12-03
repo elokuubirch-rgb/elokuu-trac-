@@ -54,7 +54,6 @@ enum HealthKitSyncStatusStore {
                 let available = count(.available)
                 failed = count(.failed)
                 noRoute = count(.noRoute)
-                // nil/旧版未知值与 WorkoutRecord.routeSyncState 的 fallback 语义一致。
                 pending = max(0, total - available - failed - noRoute)
                 cachedRouteCounts = RouteCounts(
                     pending: pending, failed: failed, noRoute: noRoute)

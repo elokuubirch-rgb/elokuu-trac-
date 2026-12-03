@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// One read-only presentation shared by Stats and the native diagnostic Form.
 struct RecordingDurationRows: View {
     let summary: RecordingDurationSummary?
     @Environment(\.locale) private var locale

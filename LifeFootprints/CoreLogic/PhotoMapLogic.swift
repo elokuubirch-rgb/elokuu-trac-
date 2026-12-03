@@ -1,6 +1,5 @@
 import Foundation
 
-/// 照片地图的纯逻辑缩放层级。与 UI 层解耦，便于单测缩放边界。
 public enum PhotoMapZoomLevel: Int, CaseIterable, Equatable {
     case province, city, district, town, block, spot, single
 }
@@ -18,7 +17,6 @@ public enum PhotoMapLogic {
         }
     }
 
-    /// 在层级边界加入迟滞，避免捏合手势在阈值附近来回闪烁。
     public static func stableLevel(latitudeSpan span: Double,
                                    current: PhotoMapZoomLevel,
                                    margin: Double = 0.16) -> PhotoMapZoomLevel {
@@ -34,7 +32,6 @@ public enum PhotoMapLogic {
         }
     }
 
-    /// 判断坐标是否在地图视野内，包含跨越 ±180° 日期变更线的情况。
     public static func contains(latitude: Double, longitude: Double,
                                 centerLatitude: Double, centerLongitude: Double,
                                 latitudeSpan: Double, longitudeSpan: Double,
@@ -50,9 +47,6 @@ public enum PhotoMapLogic {
         return abs(delta) <= lonHalf
     }
 
-    /// 聚合路线照片时，算术中心常落在弯道/环线内部。若组内至少一半照片
-    /// 已吸附到轨迹，就从真实路线锚点中选择最接近组中心的一点作为标记锚点。
-    /// 返回值因此仍在实际轨迹上，而不是路线外的几何质心。
     public static func routeAwareAnchor(
         meanLatitude: Double,
         meanLongitude: Double,

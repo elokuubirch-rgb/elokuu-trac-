@@ -69,7 +69,6 @@ final class PerformanceAuditUITests: XCTestCase {
             }
         }
 
-        // 等待 App 内诊断聚合器完成原子写入。
         Thread.sleep(forTimeInterval: 2.5)
         let attachment = XCTAttachment(
             data: rows.joined(separator: "\n").data(using: .utf8)!,
@@ -119,7 +118,6 @@ final class PerformanceAuditUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 5)
 
         XCUIDevice.shared.press(.home)
-        // 原真机报告的 scene-update watchdog allowance 为 10 秒。
         Thread.sleep(forTimeInterval: 12)
         app.activate()
 
@@ -127,9 +125,6 @@ final class PerformanceAuditUITests: XCTestCase {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
-    /// 只由显式真机审计命令运行；不注入夹具、不清库、不改用户偏好。
-    /// 把截图、稳态页面切换和原 10 秒 watchdog 场景放在同一个受 XCUITest
-    /// usage assertion 保护的会话里，避免 devicectl 裸启动结束被误判为闪退。
     func testRealDataFinalPerformanceAndVisualAudit() throws {
         guard ProcessInfo.processInfo.environment["FP_RUN_REAL_DATA_AUDIT"] == "1" else {
             throw XCTSkip("仅在显式真机真实数据审计时运行")
@@ -150,7 +145,6 @@ final class PerformanceAuditUITests: XCTestCase {
         XCTAssertTrue(map.waitForExistence(timeout: 20))
         XCTAssertTrue(mapTab.waitForExistence(timeout: 4))
         XCTAssertTrue(statsTab.waitForExistence(timeout: 4))
-        // 等待真实路线 overlay 与照片索引进入稳态。
         let settleSeconds = ProcessInfo.processInfo.environment[
             "FP_REAL_DATA_AUDIT_SETTLE_SECONDS"
         ].flatMap(Double.init) ?? 20
@@ -208,8 +202,6 @@ final class PerformanceAuditUITests: XCTestCase {
         XCTAssertTrue(map.exists)
     }
 
-    /// xctrace 设备注册异常时的官方 XCTest 备援测量。只在显式命令下运行，
-    /// 使用真机现有数据和 Release 产品行为，不注入夹具、不修改用户偏好。
     func testReleaseRealDataMemoryMetric() throws {
         guard ProcessInfo.processInfo.environment["FP_RUN_RELEASE_MEMORY_AUDIT"] == "1" else {
             throw XCTSkip("仅在显式 Release 真机内存审计时运行")

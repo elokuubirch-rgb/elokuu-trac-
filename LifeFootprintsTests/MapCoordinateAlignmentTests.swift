@@ -4,8 +4,6 @@ import MapKit
 import SwiftData
 @testable import LifeFootprints
 
-/// Controlled replay of both native map frames. These tests verify routing into
-/// the real representable; physical basemap alignment requires device evidence.
 @MainActor final class MapCoordinateAlignmentTests: XCTestCase {
     private let coordinate = CLLocationCoordinate2D(latitude: 31.2304, longitude: 121.4737)
 
@@ -39,8 +37,6 @@ import SwiftData
         }
         for key in keys { defaults.removeObject(forKey: key) }
         let navigation = AppNavigationCoordinator()
-        // The previous coordinator can commit evidence just before its queued
-        // publication disappears with the map. Existing navigation must recover it.
         defaults.set("gcj02", forKey: "nativeMapConfirmedCoordinateSystem")
         defaults.set(Date().timeIntervalSince1970, forKey: "nativeMapCoordinateCalibrationAt")
         defaults.set("standard", forKey: "mapType")
@@ -55,8 +51,6 @@ import SwiftData
                 source: "gps", sessionID: "reopened-map", segmentID: "reopened-map:0", horizontalAccuracy: 5)))
         }
         try container.mainContext.save()
-        // Root identity is replaced just as MainTabView releases the map in the
-        // background. No standard/native callback is injected during either load.
         for index in 0..<3 {
             SnapshotCache.reset()
             let root = MapScreen(chromeHidden: .constant(false), navigation: index == 2 ? AppNavigationCoordinator() : navigation)
@@ -77,8 +71,6 @@ import SwiftData
             _ = try XCTUnwrap(group)
             let map = try XCTUnwrap(nativeMap(in: controller.view))
             let coordinator = try XCTUnwrap(map.delegate as? MapCoordinator)
-            // The page may first publish an existing launch preview, then exact
-            // data. Both must use the confirmed frame; their point sets differ.
             XCTAssertFalse(coordinator.parent.routes.isEmpty)
             XCTAssertEqual(coordinator.parent.nativeSystem, .gcj02,
                 "Recreating MapScreen must not return calibrated historical routes to WGS-84")
@@ -276,8 +268,6 @@ final class NativeMapCoordinateCalibrationTests: XCTestCase {
     func testStationaryCachedPairCanCalibrateRoutesWithoutANewMovementFix() {
         var calibration = NativeMapCoordinateCalibration()
         let value = pair(.gcj02, accuracy: 5, nativeDelay: 1)
-        // Both providers may initially replay the same stationary fix. Its
-        // age is not a difference in coordinate frame; the residual is exact.
         XCTAssertEqual(calibration.observe(canonical: value.0, native: value.1,
             now: base.addingTimeInterval(25)), .gcj02)
     }

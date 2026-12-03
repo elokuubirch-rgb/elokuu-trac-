@@ -1,7 +1,5 @@
 import Foundation
 
-/// One synchronous background operation at a time. Superseded work is cancelled
-/// cooperatively; while it exits, only the latest pending request is retained.
 @MainActor
 final class LatestTaskRunner<Output> {
     private struct Work {

@@ -105,7 +105,6 @@ public struct Trajectory: Codable, Equatable, Sendable {
     }
 }
 
-/// Repository 与领域 Builder 之间的值类型边界；不暴露 SwiftData Model。
 public struct TrajectorySample: Codable, Equatable, Sendable {
     public let id: String
     public let source: TrajectorySource
@@ -248,7 +247,6 @@ public enum TrajectoryBuilder {
         return result
     }
 
-    /// 保留持久化边界；GPS 历史段另外按连续性上限细分，不改变原始点。
     private static func explicitSegments(
         _ samples: [TrajectorySample], sessionID: String,
         configuration: TrajectoryBuilderConfiguration

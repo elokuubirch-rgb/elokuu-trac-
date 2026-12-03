@@ -87,8 +87,6 @@ final class ImportPersistenceTests: XCTestCase {
             }
         }
 
-        // 旧 renderer 在 16 个 tile 中扫描 1,600,000 次；索引只访问各 tile
-        // 的实际 x 候选。边界点最多会同时进入相邻两个闭区间。
         XCTAssertLessThanOrEqual(indexedCandidateCount, count + tileCount)
         XCTAssertLessThan(indexedCandidateCount, count * tileCount / 10)
     }

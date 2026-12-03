@@ -13,7 +13,6 @@ public enum TrackSegmentBreakReason: String, CaseIterable, Codable, Sendable {
     case insufficientConnectionEvidence
 }
 
-/// Realtime filter 认为“值得继续观察”的点。它只存在短窗口内，不能直接入库。
 public struct TrackCandidate: Equatable, Codable, Sendable {
     public let id: UUID
     private let coordinateValue: CoordinateValue
@@ -74,8 +73,6 @@ public enum RealtimeTrackDecision: Equatable, Sendable {
     case newSegmentCandidate(TrackCandidate, TrackSegmentBreakReason)
 }
 
-/// 实时层只回答“这个点是否值得继续观察”。
-/// 高速本身永远不是拒绝理由；非极端 spike 留给 TrackWindowCorrector。
 public struct TrackPointFilter: Codable, Sendable {
     private var lastCandidate: TrackCandidate?
     private var departureCandidates: [TrackCandidate]? = []
@@ -187,8 +184,6 @@ public struct TrackPointFilter: Codable, Sendable {
                 lastCandidate = candidate
                 return .newSegmentCandidate(candidate, .unreliableGap)
             }
-            // A single accurate-looking jump is retained as an isolated point.
-            // Continued coherent high-speed steps can connect, without a global speed cap.
             let measuredSupport = sample.systemSpeed.isFinite && sample.systemSpeed >= 0
                 && abs(sample.systemSpeed - derivedSpeed) <= max(10, derivedSpeed * 0.4)
             let consecutiveSupport = previous.derivedSpeed > 0

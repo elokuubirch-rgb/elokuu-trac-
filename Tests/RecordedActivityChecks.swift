@@ -79,7 +79,6 @@ func runRecordedActivityContinuityChecks() {
                          segment: "walk", speed: 1.5, activity: "walking")
     let cycling = sample("cycle", seconds: 40, x: 100, y: 0,
                          segment: "cycle", speed: 4, activity: "cycling")
-    // Separate explicit sessions carry independent explicit modes.
     let modeChange = RecordedActivityPlanner.plan(trajectories:
         TrajectoryBuilder.build(samples: [walking]) + TrajectoryBuilder.build(samples: [cycling]))
     check(modeChange.activities.count == 2

@@ -1,6 +1,5 @@
 import UIKit
 
-/// Restore recording independently of any window or map appearing.
 @MainActor
 final class AppLifecycleAdapter: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,

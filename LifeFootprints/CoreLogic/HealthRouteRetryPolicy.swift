@@ -1,6 +1,5 @@
 import Foundation
 
-/// 延迟到达的 Workout Route 重试策略。状态使用持久化 rawValue，避免核心逻辑依赖 SwiftData。
 public enum HealthRouteRetryPolicy {
     public static let initialDelay: TimeInterval = 5 * 60
     public static let maximumDelay: TimeInterval = 24 * 60 * 60
@@ -23,7 +22,6 @@ public enum HealthRouteRetryPolicy {
         return now.timeIntervalSince(lastCheckedAt) >= delay(afterAttempt: retryCount ?? 0)
     }
 
-    /// 多次确认且 Workout 已结束足够久后进入 noRoute，避免永久轮询无路线运动。
     public static func stateAfterEmptyResult(retryCount: Int, workoutEnd: Date,
                                              now: Date = Date()) -> String {
         if retryCount >= noRouteAttemptThreshold,

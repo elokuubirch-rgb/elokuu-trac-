@@ -49,8 +49,6 @@ final class LatestTaskRunnerTests: XCTestCase {
             defer { events.leave() }
             started.fulfill()
             _ = release.wait(timeout: .now() + 5)
-            // Deliberately noncooperative: the runner's final cancellation check
-            // must also prevent this stale result from being published.
             return 1
         }, publish: { published.append($0) })
         await fulfillment(of: [started], timeout: 5)

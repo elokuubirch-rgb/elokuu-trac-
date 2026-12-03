@@ -8,7 +8,6 @@ public enum LocationSampleSource: String, Codable, Hashable, Sendable {
     case unknownWakeup
 }
 
-/// Core Location 回调的值投影；生产记录由收件簿赋予稳定 sampleID 后持久化。
 public struct RawLocationSample: Equatable, Codable, Sendable {
     public let sampleID: UUID?
     public let latitude: Double
@@ -61,8 +60,6 @@ public struct SegmentGapProfile: Equatable, Codable, Sendable {
 }
 
 public struct PostFilterConfiguration: Equatable, Codable, Sendable {
-    /// Receipt-to-finalization bound while the process can execute. Independent
-    /// of the historical timestamp span used by geometric spike detection.
     public var maximumPendingDuration: TimeInterval = 20
     public var windowPointCount: Int = 5
     public var windowMaxDuration: TimeInterval = 3 * 60
@@ -86,7 +83,6 @@ public struct PostFilterConfiguration: Equatable, Codable, Sendable {
     public init() {}
 }
 
-/// 所有定位阈值的单一入口。产品调参不再散落在 delegate、地图和过滤器中。
 public struct LocationFilterConfiguration: Equatable, Codable, Sendable {
     public var algorithmVersion: Int? = 2
     public var displayMaxAccuracy: Double = 150
@@ -225,7 +221,6 @@ public struct MotionObservation: Equatable, Codable, Sendable {
     }
 }
 
-/// 用连续样本确认移动/静止；单个远点不会解锁静止中心。
 enum WalkingDepartureEvidence {
     static func supports(_ sample: RawLocationSample, after previous: RawLocationSample?) -> Bool {
         guard let previous, sample.source == .standard, previous.source == .standard,
@@ -268,10 +263,6 @@ public struct MotionStateDetector: Codable, Sendable {
         let oldestAllowed = sample.timestamp.addingTimeInterval(
             -configuration.stationaryRecentDuration)
         recentSamples.removeAll { $0.timestamp < oldestAllowed }
-        // Retain time coverage as well as a bounded count. Simply keeping the
-        // newest 16 fixes shrinks a 40s stop window to 15s at 1Hz, so it can
-        // never confirm stationary. This only samples motion evidence; every
-        // original fix still goes independently through recording quality gates.
         while recentSamples.count > max(3, configuration.stationaryRecentPointCount) {
             var removal = 1
             var shortestSpan = TimeInterval.greatestFiniteMagnitude
@@ -289,9 +280,6 @@ public struct MotionStateDetector: Codable, Sendable {
             let exitRadius = max(configuration.stationaryExitBaseRadius,
                                  locked.radius * 1.4)
             if distance > exitRadius { outsideCount += 1 } else { outsideCount = 0 }
-            // Accurate, coherent walking can resume inside the stop radius.
-            // Require repeated speed/position agreement and net departure;
-            // one jitter point or a stale fix cannot unlock a stationary center.
             movingEvidenceCount = configuration.algorithmVersion == 2
                 && WalkingDepartureEvidence.supports(sample, after: previous)
                 && distance >= max(8, sample.horizontalAccuracy * 1.5)
@@ -424,7 +412,6 @@ public enum DisplayLocationProcessingDecision: String, Codable, Sendable {
     case stationaryLock
 }
 
-/// 当前位置专用滤波器。它拥有独立状态，不会因为轨迹点被拒绝而冻结蓝点。
 public struct DisplayLocationFilter: Codable, Sendable {
     private var displayed: DisplayLocation?
     private var stationarySince: Date?
@@ -486,7 +473,6 @@ public struct BackgroundSamplingDirective: Equatable, Sendable {
     public let distanceFilter: Double
 }
 
-/// 只决定系统采样模式，不参与轨迹点质量判定。
 public struct BackgroundTrackingPolicy: Sendable {
     public static let pedestrianDistanceFilter: Double = 3
     private(set) var state: BackgroundTrackingState = .lowPower
@@ -504,8 +490,6 @@ public struct BackgroundTrackingPolicy: Sendable {
         } else if motion == .stationary {
             state = .stationary
         } else { state = .lowPower }
-        // 开启后台记录后始终保留一条低功耗标准定位链路。visit 与
-        // significant-change 仍用于系统终止后的唤醒，但不再是后台唯一数据源。
         return Self.directive(for: state)
     }
 
@@ -558,7 +542,6 @@ public struct LocationPipelineMetrics: Equatable, Codable, Sendable {
     public var stationaryTransitionCount = 0
     public var movingTransitionCount = 0
 
-    // 保留旧诊断字段的只读语义，避免破坏现有 DEBUG 工具。
     public var rawCount: Int { rawSampleCount }
     public var displayAccepted: Int { displayAcceptedCount }
     public var displayRejected: Int { displayRejectedCount }
@@ -583,11 +566,9 @@ public struct LocationPipelineOutput: Equatable, Sendable {
     public let finalizedTrackPoints: [FinalizedTrackPoint]
     public let segmentBreakReason: TrackSegmentBreakReason?
 
-    /// 后台采样策略优先使用 track motion，未开启记录时使用 display motion。
     public var motion: MotionObservation? { trackMotion ?? displayMotion }
 }
 
-/// 显示与历史轨迹从同一个 raw sample 分叉，各自拥有质量门与 motion 状态。
 public struct CoreLocationPipeline: Codable, Sendable {
     private var displayGate = LocationQualityGate()
     private var trackGate = LocationQualityGate()
@@ -611,7 +592,6 @@ public struct CoreLocationPipeline: Codable, Sendable {
         metrics = .init()
     }
 
-    /// Foreground display reacquisition must not reset or split recorded history.
     public mutating func resetDisplayState() {
         displayGate.reset()
         displayFilter.reset()
@@ -619,7 +599,6 @@ public struct CoreLocationPipeline: Codable, Sendable {
         lastDisplaySampleAt = nil
     }
 
-    /// 结束一次记录会话：调用方必须先 `flushTrack()` 保留窗口尾部。
     public mutating func resetTrackState() {
         trackGate.reset()
         trackMotionDetector.reset()
@@ -628,7 +607,6 @@ public struct CoreLocationPipeline: Codable, Sendable {
         lastTrackMotionState = nil
     }
 
-    /// 窗口尾部没有足够反证，全部升级为 Finalized KEEP。
     public mutating func flushTrack() -> [FinalizedTrackPoint] {
         let points = corrector.flush()
         metrics.finalizedCount += points.count
@@ -642,8 +620,6 @@ public struct CoreLocationPipeline: Codable, Sendable {
         corrector.pendingDeadline(maximumWait: configuration.postFilter.maximumPendingDuration)
     }
 
-    /// The next OS callback can settle overdue tails even if the timer could not
-    /// execute while suspended. Finalization keeps points; it invents no geometry.
     public mutating func expirePendingTrack(at uptime: TimeInterval,
                                             configuration: LocationFilterConfiguration = .init())
         -> [FinalizedTrackPoint] {
@@ -693,8 +669,6 @@ public struct CoreLocationPipeline: Codable, Sendable {
         var trackRejection: LocationQualityRejectionReason?
         var trackMotion: MotionObservation?
         var postOutput: TrackCorrectionOutput?
-        // Display reacquisition must never consume a recorded tail. Its caller
-        // publishes a location and does not own persistence of finalized points.
         var finalized = wantsTrack
             ? expirePendingTrack(at: receivedAtUptime, configuration: configuration) : []
         var segmentBreakReason: TrackSegmentBreakReason?
@@ -710,9 +684,6 @@ public struct CoreLocationPipeline: Codable, Sendable {
                 registerMotionTransition(to: observed.state)
                 let decision = trackFilter.evaluate(
                     accepted, motion: observed, configuration: configuration)
-                // Once the first departure fix is accepted, settle its measured
-                // predecessors before it. Waiting for the larger motion radius
-                // can emit those predecessors after a later fix and split history.
                 var departures: [TrackCandidate] = []
                 var startsNewSegment = false
                 var departureRemovals: [RemovedCandidate] = []
@@ -724,9 +695,6 @@ public struct CoreLocationPipeline: Codable, Sendable {
                 case .newSegmentCandidate(let candidate, let reason):
                     startsNewSegment = true
                     let buffered = trackFilter.takeDepartureCandidates()
-                    // A stop may leave an old accepted timestamp. Recover only
-                    // a measured, coherent pedestrian departure into the new
-                    // window; never use this to connect a source/restart/jump.
                     if reason == .insufficientConnectionEvidence,
                        Self.isWalkingDeparture(buffered, endingAt: candidate) {
                         departures = buffered
@@ -756,7 +724,6 @@ public struct CoreLocationPipeline: Codable, Sendable {
                 case .newSegmentCandidate(let candidate, let reason):
                     metrics.candidateCount += 1
                     metrics.newSegmentCount += 1
-                    // 先 KEEP 旧段尾部，再清窗口。新段 candidate 永远不与旧段比较。
                     let oldTail = corrector.flush()
                     corrector.resetForNewSegment()
                     finalized += oldTail
@@ -845,7 +812,6 @@ public struct CoreLocationPipeline: Codable, Sendable {
     }
 }
 
-/// 为 Finalized Clean Point 生成并携带显式 session/segment 边界。
 public struct AutomaticTrajectoryRecorder: Codable, Sendable {
     private var sessionID: String?
     private var segmentID: String?

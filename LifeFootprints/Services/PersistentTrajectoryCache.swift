@@ -38,8 +38,6 @@ struct TrajectoryCacheDiskSnapshot: Equatable, Sendable {
     let budgetState: TrajectoryCacheBudgetState
 }
 
-/// A previous v3 generation can seed an additive refresh without materializing
-/// its million-scale resolved-point projection. Raw SwiftData remains authoritative.
 struct StaleTrajectoryCacheSnapshot: Sendable {
     let trajectories: [Trajectory]
     let dataRevision: Int
@@ -74,10 +72,6 @@ struct TrajectoryCacheMetrics: Equatable, Sendable {
     }
 }
 
-/// 可删除、可重建的派生缓存。Raw SwiftData 永远是唯一事实来源。
-///
-/// v3 使用按轨迹内容寻址的压缩块和原子 manifest；逐点解析 metadata 由规则恢复，
-/// 只持久化冲突区间和特殊值。v1/v2 仍可读取，成功后尝试升级派生缓存。
 final class PersistentTrajectoryCache: @unchecked Sendable {
     static let shared = PersistentTrajectoryCache(
         fileURL: defaultURL(), legacyFileURL: legacyURL())
@@ -111,10 +105,7 @@ final class PersistentTrajectoryCache: @unchecked Sendable {
         let timestamp: Date
     }
 
-    /// A partial resolution is local to photo matching and never enters the full
-    /// resolution cache. Entire trajectories preserve interpolation boundaries.
     func loadForPhotoMatching(dataRevision: Int, queries: [PhotoQuery]) -> TrajectoryResolution? {
-        // Broad imports are cheaper with the full reader than a chunks × photos scan.
         guard queries.count <= 64 else { return nil }
         return lock.withLock {
             do {
@@ -128,8 +119,6 @@ final class PersistentTrajectoryCache: @unchecked Sendable {
                 var selected = Set(manifest.chunks.filter { descriptor in
                     queries.contains { query in descriptor.mayMatch(query) }
                 }.map(\.trajectoryID))
-                // Materialization ranks suppressors by their canonical quality.
-                // Retain all winner dependencies, including transitive conflicts.
                 var changed = true
                 while changed {
                     changed = false
@@ -170,8 +159,6 @@ final class PersistentTrajectoryCache: @unchecked Sendable {
                 if FileManager.default.fileExists(atPath: fileURL.path) {
                     do {
                         let resolution = try loadBinary(dataRevision: dataRevision)
-                        // 首次命中旧 v2 后原地升级。manifest 成功落盘后才删除旧文件，
-                        // 中断时仍可继续使用旧缓存。
                         _ = try? writeChunkedLocked(
                             resolution, dataRevision: dataRevision)
                         return resolution
@@ -192,9 +179,6 @@ final class PersistentTrajectoryCache: @unchecked Sendable {
                     return nil
                 }
                 do {
-                    // PropertyListDecoder 会产生大量 autoreleased Foundation 对象。
-                    // 在进入 v2 编码前先排空专用 pool，避免旧 decoder graph 与
-                    // 新 binary writer 的峰值重叠；返回的 resolution 仍被正常持有。
                     let resolution = try autoreleasepool {
                         try loadLegacy(from: legacyFileURL, dataRevision: dataRevision)
                     }
@@ -203,7 +187,6 @@ final class PersistentTrajectoryCache: @unchecked Sendable {
                         "PersistentTrajectoryCache.legacyDecodePoolDrained",
                         metadata: "revision=\(dataRevision)")
                     #endif
-                    // 同步写入独立 v2 文件，避免旧 revision 的后台迁移覆盖新缓存。
                     _ = try? writeChunkedLocked(resolution, dataRevision: dataRevision)
                     #if DEBUG
                     PerformanceDiagnostics.event(
@@ -222,8 +205,6 @@ final class PersistentTrajectoryCache: @unchecked Sendable {
         }
     }
 
-    /// Returns only canonical trajectories from the immediately available v3 cache.
-    /// The caller must independently validate the result against current SwiftData.
     func loadStaleTrajectories(before dataRevision: Int) -> StaleTrajectoryCacheSnapshot? {
         lock.withLock {
             autoreleasepool {
@@ -460,7 +441,6 @@ final class PersistentTrajectoryCache: @unchecked Sendable {
         var reused = 0
         for trajectory in resolution.trajectories.sorted(by: { $0.id < $1.id }) {
             let fingerprint = StableCacheFingerprint.hex(of: trajectory)
-            // 内容寻址：提交新 manifest 前，不覆盖旧 manifest 引用的块。
             let fileName = "chunk-\(StableCacheFingerprint.hex(of: trajectory.id))-\(fingerprint).bin"
             let url = chunksDirectory.appendingPathComponent(fileName)
             if let previous = previousByTrajectory[trajectory.id],
@@ -526,8 +506,6 @@ final class PersistentTrajectoryCache: @unchecked Sendable {
             schemaVersion: Self.chunkedSchemaVersion,
             geometryPresentationVersion: Self.geometryPresentationVersion,
             dataRevision: dataRevision,
-            // This is the lower bound of source observation, not serialization end.
-            // Routes written during a slow read must still be refreshed next time.
             createdAt: sourceReadStartedAt,
             comparedPairCount: resolution.comparedPairCount,
             conflictEncodedBytes: conflictEncodedBytes,
@@ -540,7 +518,6 @@ final class PersistentTrajectoryCache: @unchecked Sendable {
         let manifestData = try encoder.encode(manifest)
         try manifestData.write(to: chunkedManifestURL, options: .atomic)
 
-        // manifest 已经成为新的一致性边界，此后才清理未引用 chunk 和旧格式。
         let retainedNames = Set(descriptors.map(\.fileName))
         if let urls = try? fileManager.contentsOfDirectory(
             at: chunksDirectory, includingPropertiesForKeys: nil) {
@@ -614,7 +591,6 @@ final class PersistentTrajectoryCache: @unchecked Sendable {
     private static func pointExceptions(
         in resolution: TrajectoryResolution
     ) throws -> [TrajectoryPointResolutionException] {
-        // 所有规模都保留异常。按解析器的稳定顺序逐点比较，避免额外的逐点字符串字典。
         let baseline = TrajectoryConflictResolver.materialize(
             resolution.trajectories, conflicts: resolution.conflicts,
             comparedPairCount: resolution.comparedPairCount)
@@ -924,14 +900,11 @@ private struct TrajectoryCacheChunkDescriptor: Codable {
     let indexBytes: Int
 
     func mayMatch(_ query: PersistentTrajectoryCache.PhotoQuery) -> Bool {
-        // Temporal interpolation may be useful even with absent/invalid photo GPS.
         if startTime <= query.timestamp, query.timestamp <= endTime { return true }
         guard query.latitude.isFinite, query.longitude.isFinite,
               abs(query.latitude) <= 90, abs(query.longitude) <= 180 else { return false }
         guard let minLat = minimumLatitude, let maxLat = maximumLatitude,
               let minLon = minimumLongitude, let maxLon = maximumLongitude else { return true }
-        // Conservatively retain polar/world-wrap routes; final TrailIndex rules
-        // still decide eligibility. Padding exceeds its 500m search radius.
         if max(abs(minLat), abs(maxLat), abs(query.latitude)) >= 85 || maxLon - minLon > 180 { return true }
         let latitudePadding = 1_000.0 / 110_000.0
         let longitudePadding = latitudePadding / cos(max(abs(minLat), abs(maxLat), abs(query.latitude)) * .pi / 180)
@@ -1119,8 +1092,6 @@ private enum CacheDecodeError: Error, Equatable {
     }
 }
 
-// MARK: - Flat v2 binary codec
-
 private enum FlatBinaryCodec {
     static let magic: [UInt8] = [0x4C, 0x46, 0x54, 0x52, 0x4A, 0x32, 0x00, 0x00]
     private static let maximumPointCount = 20_000_000
@@ -1199,9 +1170,6 @@ private enum FlatBinaryCodec {
 
         let geometryStart = writer.data.count
         try writer.appendCount(pointIndexByID.count)
-        // 与上面的注册遍历保持完全相同的顺序，直接写入首次出现的现有点。
-        // 这样产生的 canonical 序列及所有下标与旧实现一致，但不再额外复制
-        // 一整份 million-scale [TrajectoryPoint]。
         var emittedCanonicalCount = 0
         for trajectory in resolution.trajectories {
             for segment in trajectory.segments {
@@ -1694,8 +1662,6 @@ private struct BinaryReader {
         }
     }
 }
-
-// MARK: - Read-only v1 compatibility
 
 private struct LegacyEnvelope: Codable {
     let schemaVersion: Int

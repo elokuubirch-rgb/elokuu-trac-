@@ -4,7 +4,6 @@ import CoreLocation
 import Photos
 import QuartzCore
 
-/// 照片扫描元数据（不含缩略图）
 struct PhotoInfo: Sendable {
     var localIdentifier: String
     var latitude: Double
@@ -12,8 +11,6 @@ struct PhotoInfo: Sendable {
     var timestamp: Date
 }
 
-/// 照片仓储：入库去重、按行政区筛选/分组、同级候选、区域质心。
-/// P0-3：查询全部走内存索引——全量 fetch 只发生在「首次使用」与「数据变更」两个时刻。
 @MainActor
 enum PhotoStore {
 
@@ -30,8 +27,6 @@ enum PhotoStore {
     }
 
     nonisolated private static let hiddenPhotoIDsKey = "hiddenPhotoLocalIdentifiers"
-
-    // MARK: - 区域元数据投影与按需模型读取
 
     private static var modelIndexContainer: ModelContainer?
     private static var indexBuilt = false
@@ -90,7 +85,6 @@ enum PhotoStore {
         rebuildIndex(in: context)
     }
 
-    /// 用户在回忆浏览中移除的照片。只隐藏足迹记录，不删除系统相册原图。
     nonisolated static func hiddenPhotoIDs() -> Set<String> {
         Set(UserDefaults.standard.stringArray(forKey: hiddenPhotoIDsKey) ?? [])
     }
@@ -108,7 +102,6 @@ enum PhotoStore {
         DataRevisionStore.commit([.photo, .stats], reason: "PhotoStore.hide")
     }
 
-    /// 请求读写权限并交由系统确认删除。iCloud 照片会同步到所有设备，系统会保留在“最近删除”。
     nonisolated static func deleteFromSystemLibrary(ids: Set<String>) async throws {
         guard !ids.isEmpty else { return }
         var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -129,7 +122,6 @@ enum PhotoStore {
         (try? context.fetch(FetchDescriptor<PhotoRecord>())) ?? []
     }
 
-    /// 按 localIdentifier 去重入库，返回新增数量
     static func upsert(_ infos: [PhotoInfo], in context: ModelContext) -> Int {
         let existing = Set((try? context.fetch(FetchDescriptor<PhotoRecord>()))?.map(\.localIdentifier) ?? [])
         let hidden = hiddenPhotoIDs()
@@ -151,7 +143,6 @@ enum PhotoStore {
         return added
     }
 
-    /// Serialized storage; callers capture the token before permission/scanning.
     static func upsertInBackground(_ infos: [PhotoInfo], container: ModelContainer) async -> Int {
         await importPhotos(infos, container: container).added
     }
@@ -229,26 +220,21 @@ enum PhotoStore {
         return indexedAll
     }
 
-    /// 按 localIdentifier 批量取照片；冷索引只读取请求的 IDs。
     static func records(ids: [String], in context: ModelContext) -> [PhotoRecord] {
         if indexBuilt, modelIndexContainer === context.container { return ids.compactMap { indexedByID[$0] } }
-        // Opening a small review group must not build the entire regional index.
         return recordsInBackground(ids: ids, in: context)
     }
 
-    /// 某层级区域下的照片，使用预计算的时间顺序。
     static func photos(level: String, regionName: String, in context: ModelContext) -> [PhotoRecord] {
         if regionIndex == nil || regionIndexContainer !== context.container { rebuildIndex(in: context) }
         return records(ids: regionIndex?.photoIDs[level]?[regionName] ?? [], in: context)
     }
 
-    /// 某层级下所有有照片的区域（名称 + 数量 + 质心坐标）——内存索引 O(1)
     static func regions(level: String, in context: ModelContext) -> [(name: String, count: Int, lat: Double, lon: Double)] {
         if regionIndex == nil || regionIndexContainer !== context.container { rebuildIndex(in: context) }
         return (regionIndex?.regions[level] ?? []).map { ($0.name, $0.count, $0.latitude, $0.longitude) }
     }
 
-    /// 点击某坐标：从最细层级开始找有照片的区域（文档 §12）
     static func finestRegionWithPhotos(region: RegionInfo, in context: ModelContext) -> (level: String, name: String)? {
         for level in [RegionLevel.district, RegionLevel.city, RegionLevel.province, RegionLevel.country] {
             guard let name = region.name(at: level) else { continue }
@@ -259,20 +245,17 @@ enum PhotoStore {
         return nil
     }
 
-    /// 同级随机候选：排除当前区域与最近浏览区域（文档 §18/§22/§23）
     static func randomRegion(level: String, excluding: String, recent: [String], in context: ModelContext) -> String? {
         let candidates = regions(level: level, in: context).map(\.name)
         return randomCandidate(candidates, excluding: excluding, recent: recent)
     }
 
-    /// 区域质心（用于地图相机移动）
     static func centroid(level: String, regionName: String, in context: ModelContext) -> CLLocationCoordinate2D? {
         let regions = regions(level: level, in: context)
         guard let r = regions.first(where: { $0.name == regionName }) else { return nil }
         return CLLocationCoordinate2D(latitude: r.lat, longitude: r.lon)
     }
 
-    /// 待逆地理的照片（限 60 条/批，避免触发 Apple 限流）。
     static func pendingGeocode(in context: ModelContext) -> [PhotoRecord] {
         let hidden = hiddenPhotoIDs()
         var descriptor = FetchDescriptor<PhotoRecord>(predicate: #Predicate { $0.regionState == 0 })
@@ -280,7 +263,6 @@ enum PhotoStore {
         return Array(((try? context.fetch(descriptor)) ?? []).filter { !hidden.contains($0.localIdentifier) }.prefix(60))
     }
 
-    /// 待生成缩略图的照片，最多 200 条/批。
     static func pendingThumbnails(in context: ModelContext) -> [PhotoRecord] {
         let hidden = hiddenPhotoIDs()
         var descriptor = FetchDescriptor<PhotoRecord>(predicate: #Predicate { $0.thumbState == 0 })
@@ -288,9 +270,6 @@ enum PhotoStore {
         return Array(((try? context.fetch(descriptor)) ?? []).filter { !hidden.contains($0.localIdentifier) }.prefix(200))
     }
 
-    // MARK: - 后台直查（不经内存索引：SwiftData 模型不可跨线程使用）
-
-    /// 后台线程专用：按 id 批量取照片（openShelf 等 detached 路径使用）
     nonisolated static func recordsInBackground(ids: [String], in context: ModelContext) -> [PhotoRecord] {
         guard !ids.isEmpty else { return [] }
         let hidden = hiddenPhotoIDs()
@@ -306,7 +285,6 @@ enum PhotoStore {
         return ids.filter { !hidden.contains($0) }.compactMap { byID[$0] }
     }
 
-    /// 后台线程专用：某层级区域下的照片（按时间排序）
     nonisolated static func photosInBackground(level: String, regionName: String, in context: ModelContext) -> [PhotoRecord] {
         allIncludingHidden(in: context)
             .filter { !hiddenPhotoIDs().contains($0.localIdentifier) && $0.regionName(at: level) == regionName }

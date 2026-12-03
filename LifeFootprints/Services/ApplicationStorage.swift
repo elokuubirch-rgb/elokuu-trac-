@@ -1,9 +1,6 @@
 import Foundation
 import SwiftData
 
-/// A failed open never creates a replacement memory store or deletes user files.
-/// Receiving location remains independent; UI/imports become available only
-/// after unfinished reset and recording recovery have been reconciled.
 @Observable @MainActor
 final class ApplicationStorage {
     static let shared = ApplicationStorage()

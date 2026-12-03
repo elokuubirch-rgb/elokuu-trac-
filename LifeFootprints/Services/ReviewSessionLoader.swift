@@ -1,7 +1,6 @@
 import Foundation
 import SwiftData
 
-/// Only IDs and group plans leave the background context, never SwiftData models.
 enum ReviewSessionLoader {
     static func load(container: ModelContainer, filter: ReviewMediaFilter,
                      history: [String: ReviewHistoryEntry], excludeIDs: Set<String>,

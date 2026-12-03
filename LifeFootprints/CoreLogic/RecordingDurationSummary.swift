@@ -1,7 +1,5 @@
 import Foundation
 
-/// Coverage of closed observation intervals, not a claim about unobserved time
-/// before the first fix or after the last fix. Independent of route thinning.
 public struct RecordingDurationSummary: Codable, Equatable, Sendable {
     public fileprivate(set) var movingDuration: TimeInterval = 0
     public fileprivate(set) var stationaryDuration: TimeInterval = 0
@@ -16,8 +14,6 @@ public struct RecordingDurationSummary: Codable, Equatable, Sendable {
     public var coverage: Double? { observedDuration > 0 ? coveredDuration / observedDuration : nil }
 }
 
-/// Constant-size, checkpointed projection of standard receipts. Duplicate and
-/// stationary-jitter route rejections still provide observation evidence.
 public struct RecordingDurationAccumulator: Codable, Sendable {
     private struct Anchor: Codable, Sendable {
         let sample: RawLocationSample
@@ -33,8 +29,6 @@ public struct RecordingDurationAccumulator: Codable, Sendable {
     private var interrupted = false
     public init() {}
 
-    /// An explicit off interval is outside the denominator. A service restart
-    /// keeps its endpoints but cannot turn an interruption into measured time.
     public mutating func endWindow() { anchor = nil; detector.reset(); interrupted = false }
     public mutating func interrupt() { detector.reset(); interrupted = true }
 
@@ -45,7 +39,6 @@ public struct RecordingDurationAccumulator: Codable, Sendable {
         guard sample.timestamp.timeIntervalSince1970.isFinite,
               envelope.receivedAt.timeIntervalSince1970.isFinite,
               envelope.receivedUptime.isFinite else { interrupt(); return }
-        // Stale/future points and late deliveries cannot establish an interval.
         let age = envelope.receivedAt.timeIntervalSince(sample.timestamp)
         guard age <= config.maximumTrackAge, age >= -config.futureTimestampTolerance else { return }
         let previous = anchor
@@ -58,8 +51,6 @@ public struct RecordingDurationAccumulator: Codable, Sendable {
             if previous.runID != envelope.runID { endWindow() }
             else { return }
         }
-        // A clock rollback across processes cannot be measured with uptime.
-        // Start a new window rather than counting a negative/overlapping span.
         let usablePrevious = anchor
 
         var reliable = GeoMath.isValid(latitude: sample.latitude, longitude: sample.longitude)
@@ -84,8 +75,6 @@ public struct RecordingDurationAccumulator: Codable, Sendable {
         }
         guard let previous = usablePrevious else { return }
         if clockChanged {
-            // Wall-clock jumps have no trustworthy calendar duration. In the
-            // same process only monotonic receipt elapsed is counted as a gap.
             summary.gapDuration += max(0, envelope.receivedUptime - previous.receivedUptime)
             return
         }
@@ -102,8 +91,6 @@ public struct RecordingDurationAccumulator: Codable, Sendable {
         if stationary, elapsed <= 120 {
             summary.stationaryDuration += elapsed
         } else if TrackConnectionPolicy.decision(source: .coreLocation, elapsed: elapsed, distance: distance).isConnected {
-            // Independent speed agreement also protects the summary when no
-            // live pipeline decision is available during standalone replay.
             let speed = distance / elapsed
             let continuousEvidence: Bool
             if case .candidate? = realtimeDecision { continuousEvidence = config.algorithmVersion == 2 }

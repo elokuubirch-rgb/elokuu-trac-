@@ -2,8 +2,6 @@ import Foundation
 import SwiftData
 import MapKit
 
-/// Photo-only refreshes read photo records and reuse associations. They never
-/// rebuild footprint snapshots, statistics, road matching, or derived route layers.
 enum MapPhotoLayerLoader {
     struct Result {
         let index: ClusterIndex
@@ -32,8 +30,6 @@ enum MapPhotoLayerLoader {
         let matchable = photos.filter { $0.regionState == 1 }
         let photoByID = Dictionary(uniqueKeysWithValues: matchable.map { ($0.localIdentifier, $0) })
         try Task.checkCancellation()
-        // Keep valid associations outside the selected time range as well. Switching
-        // years must not evict them and force another full trajectory cache decode.
         let lookup = store.lookup(photos: allMatchable, safetyRevision: safetyRevision)
         let missingPhotoIDs = lookup.missingPhotoIDs.intersection(photoByID.keys)
         var records = lookup.reusableRecords
@@ -44,8 +40,6 @@ enum MapPhotoLayerLoader {
             PerformanceDiagnostics.count("PhotoAssociation.cacheHit", by: matchable.count)
             #endif
         } else {
-            // New/changed photos retain exact accuracy, confidence and source priority.
-            // A removal or a region-name update with reusable associations skips this.
             let resolution = suppliedResolution ?? (try? (loadResolution ?? {
                 let queries = missingPhotoIDs.compactMap { id -> PersistentTrajectoryCache.PhotoQuery? in
                     guard let photo = photoByID[id] else { return nil }

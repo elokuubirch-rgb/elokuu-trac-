@@ -15,7 +15,6 @@ func check(_ cond: Bool, _ name: String, _ detail: String = "") {
     }
 }
 
-// ── V2 统一时间范围 ──
 var v2Calendar = Calendar(identifier: .gregorian)
 v2Calendar.timeZone = TimeZone(secondsFromGMT: 0)!
 let v2Date = v2Calendar.date(from: DateComponents(year: 2025, month: 6, day: 1))!
@@ -25,7 +24,6 @@ check(MapTimeScope.year(2025).contains(v2Date, calendar: v2Calendar)
       && !MapTimeScope.year(2024).contains(v2Date, calendar: v2Calendar),
       "V2 统一年份判断")
 
-// ── V2 回顾选择：限制 20、跨月份、连续拍摄降权 ──
 let reviewBase = v2Calendar.date(from: DateComponents(year: 2020, month: 1, day: 1))!
 var reviewCandidates: [ReviewCandidate] = []
 for index in 0..<36 {
@@ -51,7 +49,6 @@ check(ReviewCompletionLogic.primaryTitle(for: .location(hasUnseenPhotos: false))
 check(ReviewMediaFilter.allCases.map(\.title) == ["全部照片", "实况", "自拍", "截屏"],
       "Review洗牌入口-筛选项固定为四类")
 
-// ── Live Photo 播放门控：Preview 可先显示，只有稳定停留的当前资源才能接管 ──
 check(ReviewLivePlaybackLogic.shouldStart(
     requestedAssetID: "live-B", currentAssetID: "live-B",
     autoPlayEnabled: true, resourceReady: true, isInteracting: false
@@ -74,7 +71,6 @@ check(!ReviewLivePlaybackLogic.shouldStart(
     isActive: false
 ), "Live-离屏暂停但不关闭自动播放偏好")
 
-// ── CSV 基础解析 ──
 let r1 = CSVParser.parse("""
 latitude,longitude,time,name
 31.2304,121.4737,2021-10-01T09:00:00,上海
@@ -82,17 +78,14 @@ latitude,longitude,time,name
 """)
 check(r1.header.count == 4 && r1.rows.count == 2, "表头与行数", "header=\(r1.header) rows=\(r1.rows.count)")
 
-// ── 引号与转义 ──
 let r2 = CSVParser.parse("lat,lon\n\"31.2,121.4\",\"他说 \"\"你好\"\"\"\n")
 check(r2.header == ["lat", "lon"] && r2.rows.count == 1
       && r2.rows[0][0] == "31.2,121.4" && r2.rows[0][1] == "他说 \"你好\"",
       "引号与转义", "\(r2.rows)")
 
-// ── BOM 与 CRLF ──
 let r3 = CSVParser.parse("\u{FEFF}lat,lon,time\r\n31,121,2021-01-01\r\n32,122,2021-01-02\r\n")
 check(r3.header.first == "lat" && r3.rows.count == 2, "BOM 与 CRLF", "header=\(r3.header) rows=\(r3.rows.count)")
 
-// ── 列映射 + 时间解析 ──
 let m1 = ColumnMapping(latIndex: 0, lonIndex: 1, timeIndex: 2, nameIndex: 3)
 let mapped = r1.mapPoints(m1)
 check(mapped.points.count == 2 && mapped.points[0].city == "上海", "列映射", "\(mapped.points)")
@@ -105,13 +98,11 @@ check(utc.component(.year, from: mapped.points[0].timestamp) == 2021, "ISO8601 �
 check(CSVParser.parseDate("2022/08/12 15:30:00") != nil, "斜杠时间格式")
 check(CSVParser.parseDate("2021-10-01") != nil, "日期格式")
 
-// ── 非法坐标跳过 ──
 let r4 = CSVParser.parse("lat,lon,time\n999,121,2021-01-01\n31,121,2021-01-01\n0,0,2021-01-01\n")
 let m4 = ColumnMapping(latIndex: 0, lonIndex: 1, timeIndex: 2, nameIndex: nil)
 let mapped4 = r4.mapPoints(m4)
 check(mapped4.points.count == 2 && mapped4.skipped == 1, "非法坐标跳过", "pts=\(mapped4.points.count) skip=\(mapped4.skipped)")
 
-// ── 坐标来源、归一化与原值保留 ──
 let shanghaiWGS = CoordinateValue(latitude: 31.2304, longitude: 121.4737)
 let shanghaiGCJ = CoordinateTransform.wgs84ToGcj02(
     latitude: shanghaiWGS.latitude, longitude: shanghaiWGS.longitude)
@@ -170,7 +161,6 @@ let insufficientDiagnosis = CoordinateSystemDiagnoser.diagnose(
 check(insufficientDiagnosis.recommendation == nil,
       "诊断样本不足时返回未知")
 
-// ── 原生 MapKit 保留 WGS-84；只有声明坐标系的自定义瓦片另作转换 ──
 let daliStadium = CoordinateValue(latitude: 25.5969, longitude: 100.22615)
 for type in ["standard", "quiet", "satellite", "topographic"] {
     let system = MapCoordinatePresentation.targetSystem(mapType: type, customSourceSystem: nil)
@@ -190,11 +180,9 @@ check(GeoMath.distanceMeters(from: (daliRoundTrip.latitude, daliRoundTrip.longit
 check(MapCoordinatePresentation.targetSystem(mapType: "custom:any", customSourceSystem: .wgs84) == .wgs84,
       "自定义 WGS-84 来源保持原值")
 
-// ── 距离计算（经度 0.05° ≈ 4.65km @31.23°N）──
 let d = GeoMath.distanceMeters(from: (31.2304, 121.4737), to: (31.2304, 121.5237))
 check(abs(d - 4650) < 200, "haversine ≈4.65km", "got \(d)")
 
-// ── 去重：同日 50m 内合并，跨日保留 ──
 var idx = DedupeIndex()
 let day1 = 19000, day2 = 19001
 check(!idx.hasNearby(day: day1, lat: 31.2304, lon: 121.4737, withinMeters: 50), "去重-首次不重复")
@@ -202,7 +190,6 @@ idx.add(day: day1, lat: 31.2304, lon: 121.4737)
 check(idx.hasNearby(day: day1, lat: 31.2306, lon: 121.4738, withinMeters: 50), "去重-同日50m内命中")
 check(!idx.hasNearby(day: day2, lat: 31.2304, lon: 121.4737, withinMeters: 50), "去重-跨日保留")
 
-// ── 网格聚簇（3 簇 × 10 点，簇间距 0.1°，不会跨格）──
 let pts = (0..<30).map { i in
     let cluster = i / 10
     let offset = Double(i % 10) * 0.0001
@@ -212,7 +199,6 @@ let clusters = GeoMath.topClusters(pts, topN: 3)
 check(clusters.count == 3 && clusters.allSatisfy { $0.count == 10 },
       "网格聚簇 top3", "\(clusters.map { $0.count })")
 
-// ── 照片地图缩放层级 / 边界稳定性 ──
 check(PhotoMapLogic.preferredLevel(latitudeSpan: 12) == .province
       && PhotoMapLogic.preferredLevel(latitudeSpan: 0.02) == .block
       && PhotoMapLogic.preferredLevel(latitudeSpan: 0.002) == .single,
@@ -222,7 +208,6 @@ check(PhotoMapLogic.stableLevel(latitudeSpan: 1.15, current: .city) == .city,
 check(PhotoMapLogic.stableLevel(latitudeSpan: 0.9, current: .city) == .district,
       "缩放边界迟滞-进入细级")
 
-// 弯曲/折返路线的照片均值会落在线外；聚合锚点必须选择真实路线点。
 let curvedRouteAnchors = [
     (latitude: 30.000, longitude: 120.000),
     (latitude: 30.010, longitude: 120.000),
@@ -248,12 +233,10 @@ check(PhotoMapLogic.contains(latitude: 10, longitude: -179.5,
                              latitudeSpan: 4, longitudeSpan: 4),
       "跨日期变更线可见性")
 
-// ── 分段距离合理性 ──
 let seg1 = GeoMath.distanceMeters(from: (31.2304, 121.4737), to: (31.2310, 121.4740))
 let seg2 = GeoMath.distanceMeters(from: (31.2310, 121.4740), to: (31.2315, 121.4745))
 check(seg1 > 65 && seg1 < 80 && seg2 > 65 && seg2 < 82, "逐段距离合理", "\(seg1), \(seg2)")
 
-// ── CSV 导出行格式 ──
 var drafts: [FootprintDraft] = []
 var t = Date(timeIntervalSince1970: 1_700_000_000)
 for (lat, lon) in [(31.2304, 121.4737), (31.2310, 121.4740)] {
@@ -262,7 +245,6 @@ for (lat, lon) in [(31.2304, 121.4737), (31.2310, 121.4740)] {
 }
 check(drafts.count == 2 && drafts[0].source == FootprintSource.csv.rawValue, "草稿模型", "\(drafts.count)")
 
-// ── 地图图层语义：照片/地点不能冒充轨迹，健康点不能泄漏到普通点层 ──
 let semanticBase = Date(timeIntervalSince1970: 1_700_100_000)
 let semanticSnapshots = [
     FootprintSnapshot(lat: 31.0, lon: 121.0, t: semanticBase, source: FootprintSource.photo.rawValue),
@@ -286,7 +268,6 @@ check(MapLayerSemantics.footprintDots(semanticSnapshots).allSatisfy {
         && !$0.isSuppressedDuplicate
 }, "图层语义-照片和健康点不泄漏到普通点层")
 
-// ── Trajectory Domain：Builder 负责会话/路线/分段，Map 不再猜边界 ──
 let trajectoryBase = Date(timeIntervalSince1970: 1_701_000_000)
 func trajectorySample(_ id: String, _ source: TrajectorySource, _ seconds: Double,
                       _ lat: Double, _ lon: Double, session: String? = nil,
@@ -322,7 +303,6 @@ check(workoutDomain.allSatisfy { Set($0.segments.map(\.sessionID)) == Set([$0.se
 check(workoutDomain.first(where: { $0.sessionID == "workout-1" })?.quality.accuratePointRatio == 1,
       "轨迹领域-质量统计保留精度")
 
-// ── Trajectory Conflict：局部重叠只抑制低优先级区间，原始点仍可追溯 ──
 let conflictSamples = [
     trajectorySample("auto-0", .coreLocation, 0, 31.0000, 121.0000, session: "auto-overlap"),
     trajectorySample("auto-1", .coreLocation, 60, 31.0005, 121.0005, session: "auto-overlap"),
@@ -398,7 +378,6 @@ let sameSourceConflict = TrajectoryConflictResolver.resolve(
 check(sameSourceConflict?.winnerTrajectoryID.contains("auto-good") == true,
       "轨迹冲突-同源选择高质量轨迹", "\(String(describing: sameSourceConflict))")
 
-// 时间窗口剪枝：大量互不重叠的历史轨迹不进入昂贵的空间相似度比较。
 let disjointSamples = (0..<500).map { index in
     trajectorySample("disjoint-\(index)", .coreLocation, Double(index) * 4_000,
                      30 + Double(index % 10) * 0.01, 120,
@@ -411,7 +390,6 @@ check(disjointResolution.trajectories.count == 500
       "轨迹冲突-时间窗口剪枝避免全量两两比较",
       "compared=\(disjointResolution.comparedPairCount)")
 
-// CSV 只有连续移动序列进入 imported 轨迹；稀疏旅行地点保持普通地点。
 let importedContinuous = [
     trajectorySample("csv-1", .imported, 10_000, 31.0, 121.0),
     trajectorySample("csv-2", .imported, 10_120, 31.001, 121.001),
@@ -428,7 +406,6 @@ let importedSparse = [
 check(ImportedTrajectoryClassifier.sessions(for: importedSparse).isEmpty,
       "Imported轨迹-稀疏CSV仍是普通地点")
 
-// HKWorkoutRouteQuery 的回调 chunk 可能乱序；chunk 不能被误当成 Segment。
 let routeOrderBase = Date(timeIntervalSince1970: 1_702_000_000)
 let unorderedRoutePoints = [
     WorkoutRouteRawPoint(id: "chunk2", latitude: 31.0010, longitude: 121.0010,
@@ -463,7 +440,6 @@ check(MapLayerSemantics.crossesTrajectoryBoundary(boundaryA, boundaryB),
 check(!MapLayerSemantics.crossesTrajectoryBoundary(boundaryA, sameBoundary),
       "地图路线-同Workout同Route可连续")
 
-// ── 同级随机区域候选 ──
 let cities = ["哈尔滨市", "大连市", "昆明市", "成都市", "西安市", "青岛市", "杭州市", "上海市", "深圳市"]
 let next = randomCandidate(cities, excluding: "哈尔滨市", recent: ["大连市", "昆明市"])
 check(next != nil && next != "哈尔滨市" && next != "大连市" && next != "昆明市", "随机候选-排除当前与最近", "next=\(next ?? "nil")")
@@ -472,7 +448,6 @@ check(none == nil, "随机候选-无候选返回nil")
 let excludeAll = randomCandidate(cities, excluding: "哈尔滨市", recent: Array(cities.filter { $0 != "哈尔滨市" }))
 check(excludeAll == nil, "随机候选-全部排除返回nil")
 
-// ── RegionInfo 层级判断 ──
 let region = RegionInfo(country: "中国", province: "黑龙江省", city: "哈尔滨市", district: "南岗区")
 check(region.finestLevel == RegionLevel.district, "最细层级=district", "\(region.finestLevel)")
 check(region.name(at: RegionLevel.city) == "哈尔滨市" && region.name(at: RegionLevel.province) == "黑龙江省", "按层级取名称")
@@ -480,7 +455,6 @@ let provinceOnly = RegionInfo(country: "中国", province: "四川省")
 check(provinceOnly.finestLevel == RegionLevel.province, "最细层级=province", "\(provinceOnly.finestLevel)")
 check(RegionInfo().finestLevel == RegionLevel.country, "空区域最细层级=country")
 
-// ── 海拔平滑 ──
 var smoother = AltitudeSmoother(windowSize: 5)
 let raw = [48.0, 63.0, 41.0, 57.0, 52.0, 60.0, 44.0]
 var smoothedValues: [Double] = []
@@ -489,24 +463,20 @@ check(abs(smoothedValues[4] - 52.2) < 0.01, "海拔均值(前5个)", "\(smoothed
 check(abs(smoothedValues[5] - (63+41+57+52+60)/5.0) < 0.01, "海拔滑动窗口(最后5个)", "\(smoothedValues[5])")
 check(smoothedValues[5] > 41 && smoothedValues[5] < 63, "平滑后无明显跳变", "\(smoothedValues[5])")
 
-// ── 智能列映射：中文表头（一生足迹导出风格）──
 let r5 = CSVParser.parse("时间,纬度,经度,地址\n2025-01-15 09:30:00,31.2304,121.4737,上海人民广场\n2025-03-08 14:05,39.9042,116.4074,北京天安门\n")
 let m5 = CSVParser.headerMapping(r5.header)
 check(m5.latIndex == 1 && m5.lonIndex == 2 && m5.timeIndex == 0 && m5.nameIndex == 3, "中文表头映射", "\(m5)")
 let smart5 = CSVParser.smartMapping(r5)
 check(smart5.latIndex == 1 && smart5.lonIndex == 2, "中文表头智能映射")
 
-// ── 无表头嗅探：数据特征识别 ──
 let r6 = CSVParser.parse("2025-01-15 09:30:00,31.2304,121.4737,上海市黄浦区人民大道\n2025-03-08 14:05:00,39.9042,116.4074,北京市东城区东长安街\n2025-06-20 11:40:00,30.5728,104.0668,成都市锦江区\n")
 let m6 = CSVParser.sniffMapping(r6)
 check(m6.latIndex == 1 && m6.lonIndex == 2 && m6.timeIndex == 0 && m6.nameIndex == 3, "无表头数据嗅探", "\(m6)")
 
-// ── 乱序无表头（经度在前）──
 let r7 = CSVParser.parse("121.4737,31.2304,上海市人民广场\n116.4074,39.9042,北京市天安门\n104.0668,30.5728,成都市中心\n")
 let m7 = CSVParser.sniffMapping(r7)
 check(m7.latIndex == 1 && m7.lonIndex == 0, "乱序列嗅探(经度在前)", "\(m7)")
 
-// ── Unix 时间戳解析 ──
 let ts1 = CSVParser.parseDate("1737000000")
 let ts2 = CSVParser.parseDate("1737000000000")
 check(ts1 != nil && ts2 != nil, "Unix时间戳(秒/毫秒)")
@@ -514,81 +484,65 @@ if let t1 = ts1, let t2 = ts2 {
     check(abs(t1.timeIntervalSince(t2)) < 2, "时间戳一致性", "\(t1) vs \(t2)")
 }
 
-// ── 嗅探+表头混合（表头只认识一半）──
 let r8 = CSVParser.parse("idx,lat,备注\n1,31.2304,人民广场\n2,39.9042,天安门\n3,104.0668,错误经度在前\n")
 let m8 = CSVParser.smartMapping(r8)
 check(m8.latIndex == 1, "混合映射-表头优先", "\(m8)")
 
-// ── 时间轴年份筛选（今年/去年）──
 var months: [Date] = []
 var cal = Calendar(identifier: .gregorian)
 cal.timeZone = TimeZone(identifier: "UTC")!
 var comps = DateComponents(); comps.year = 2023; comps.month = 1; comps.day = 1
-for m in 0..<44 {   // 2023-01 ~ 2026-08，共 44 个月
+for m in 0..<44 {
     var c = comps; c.month = 1 + m
     months.append(cal.date(from: c)!)
 }
 check(yearStartIndex(months: months, year: 2023) == 0, "年份起始-2023年首月", "\(yearStartIndex(months: months, year: 2023))")
 check(yearStartIndex(months: months, year: 2026) == 36, "年份起始-2026年首月", "\(yearStartIndex(months: months, year: 2026))")
 check(yearStartIndex(months: months, year: 2020) == 43, "无数据年回退最后月", "\(yearStartIndex(months: months, year: 2020))")
-// 今年范围 [2026首月, 最后月]；去年范围 [0, 2026首月-1]
 let cur = 2026
 let yMin = Double(yearStartIndex(months: months, year: cur))
 let yMax = Double(months.count - 1)
 let lastYearMax = Double(max(0, yearStartIndex(months: months, year: cur) - 1))
 check(yMin == 36 && yMax == 43, "今年范围 [36,43]（共 8 个月）", "[\\(yMin),\\(yMax)]")
 check(lastYearMax == 35, "去年范围上界 35（共 36 个月）", "\(lastYearMax)")
-// 边界：数据只有今年 → 去年回退到 0（不越界、不崩溃）
 let onlyThisYear = Array(months[36...])
 check(yearStartIndex(months: onlyThisYear, year: 2026) == 0
       && max(0, yearStartIndex(months: onlyThisYear, year: 2026) - 1) == 0,
       "仅今年数据-去年回退不越界")
 
-
-// ── 轨迹平滑曲线（Catmull-Rom 跨城插值）──
 let straight = [CLLocationCoordinate2D(latitude: 31.23, longitude: 121.47),
                 CLLocationCoordinate2D(latitude: 36.07, longitude: 120.38),
                 CLLocationCoordinate2D(latitude: 39.90, longitude: 116.40)]
 let smooth = smoothTrail(straight)
 check(smooth.count > straight.count, "跨城段插值采样", "\(smooth.count) 点")
 check(abs(smooth[3].latitude - 31.23) > 0.01, "曲线偏离直线起点", "第一采样点 lat=\(smooth[3].latitude)")
-// 短距离段不插值（保持精度）
 let nearby = [CLLocationCoordinate2D(latitude: 31.230, longitude: 121.470),
               CLLocationCoordinate2D(latitude: 31.231, longitude: 121.472),
               CLLocationCoordinate2D(latitude: 31.233, longitude: 121.475)]
 check(smoothTrail(nearby).count == 3, "短距段不插值", "\(smoothTrail(nearby).count) 点")
-// 端点保持不变
 check(abs(smooth.first!.latitude - 31.23) < 1e-9 && abs(smooth.last!.longitude - 116.40) < 1e-9,
       "平滑后端点不变")
-// Catmull-Rom 中间值落在控制点之间（无越界跳变）
 let mid = catmullRom(a: straight[0], b: straight[0], c: straight[1], d: straight[2], t: 0.5)
 check(mid.latitude > 31.23 && mid.latitude < 36.07, "Catmull-Rom 中间值有界", "lat=\(mid.latitude)")
 
-
-// ── 轨迹吸附（方案 §4：时间优先沿线分布，避免照片堆叠）──
 let trail = TrailIndex(points: [
     TrailPoint(lat: 31.2304, lon: 121.4737, t: 1_700_000_000),
     TrailPoint(lat: 31.2320, lon: 121.4750, t: 1_700_000_100),
     TrailPoint(lat: 31.2350, lon: 121.4780, t: 1_700_000_200),
 ])
-// 线段投影：返回位置应在 p0-p1 之间，不应吸到两端的离散 GPS 点。
 let routeProjection = trail.nearestOnRoute(to: 31.23115, lon: 121.4747, within: 100)
 check(routeProjection != nil
       && routeProjection!.lat > 31.2304 && routeProjection!.lat < 31.2320
       && routeProjection!.distance < 100,
       "照片投影到路线线段", "\(String(describing: routeProjection))")
-// 精确匹配：拍摄时间对应轨迹位置 <50m → 绑定该位置（t=50 → p0/p1 插值点）
 let exact = snapPhotoToTrail(lat: 31.2312, lon: 121.47435, time: 1_700_000_050, trails: trail)
 check(abs(exact.0 - 31.2312) < 0.0001 && abs(exact.1 - 121.47435) < 0.0001,
       "轨迹精确匹配(时间位置<50m)", "\(exact)")
-// 轨迹吸附：100秒连续段内 t=150 → (31.2335,121.4765)，照片偏东约140m。
 let snap = snapPhotoToTrail(lat: 31.2335, lon: 121.4780, time: 1_700_000_150, trails: trail)
 check(abs(snap.0 - 31.2335) < 0.0001 && abs(snap.1 - 121.4765) < 0.0001,
       "轨迹吸附(时间位置50-300m)", "\(snap)")
-// 超距不吸附（保持原坐标）
 let far = snapPhotoToTrail(lat: 31.2500, lon: 121.4900, time: 1_700_000_200, trails: trail)
 check(abs(far.0 - 31.2500) < 0.00001, "超距不吸附(>300m)", "\(far)")
-// 时间插值：无 GPS 照片按拍摄时间定位（前后点线性插值）
 let interp = snapPhotoToTrail(lat: 999, lon: 999, time: 1_700_000_150, trails: trail)
 check(abs(interp.0 - 31.2335) < 0.0001 && abs(interp.1 - 121.4765) < 0.0001,
       "时间插值定位(无GPS)", "\(interp)")
@@ -598,36 +552,29 @@ let insufficientPhotoEvidence = TrailIndex(points: [
 ])
 check(insufficientPhotoEvidence.interpolate(at: 1_700_000_200) == nil,
       "时间插值-超过120秒的空档不能生成照片坐标")
-// 无轨迹返回原坐标
 let noTrail = snapPhotoToTrail(lat: 31.24, lon: 121.48, time: 1_700_000_100, trails: nil)
 check(noTrail.0 == 31.24 && noTrail.1 == 121.48, "无轨迹原坐标", "\(noTrail)")
-// 沿线分布：同一轨迹点附近、不同时刻的照片 → 吸附到不同位置（不堆叠）
 let sA = snapPhotoToTrail(lat: 31.2321, lon: 121.4751, time: 1_700_000_120, trails: trail)
 let sB = snapPhotoToTrail(lat: 31.2319, lon: 121.4749, time: 1_700_000_180, trails: trail)
 check(!(abs(sA.0 - sB.0) < 1e-9 && abs(sA.1 - sB.1) < 1e-9),
       "沿线时间分布(不同时刻不同位置)", "A=\(sA) B=\(sB)")
 
-// ── 跨线路间隙（>2h 无轨迹点）：不插值 → 回退空间最近点 ──
 let gapped = TrailIndex(points: [
     TrailPoint(lat: 31.2304, lon: 121.4737, t: 0),
     TrailPoint(lat: 31.2320, lon: 121.4750, t: 100),
     TrailPoint(lat: 31.2350, lon: 121.4780, t: 300),
-    TrailPoint(lat: 31.2400, lon: 121.4830, t: 100_000),   // 次日线路
+    TrailPoint(lat: 31.2400, lon: 121.4830, t: 100_000),
 ])
-// 间隙内、GPS 在轨迹 50m 内 → 回退精确绑定最近点
 let gapExact = snapPhotoToTrail(lat: 31.2321, lon: 121.4751, time: 40_000, trails: gapped)
 let gapExactRoute = gapped.nearestOnRoute(to: gapExact.0, lon: gapExact.1, within: 60)
 check(gapExactRoute != nil && gapExactRoute!.distance < 1,
       "间隙回退精确绑定(路线线段)", "\(gapExact)")
-// 间隙内、GPS 在轨迹 50-300m → 回退吸附最近点
 let gapSnap = snapPhotoToTrail(lat: 31.2355, lon: 121.4785, time: 40_000, trails: gapped)
 check(abs(gapSnap.0 - 31.2350) < 0.0001 && abs(gapSnap.1 - 121.4780) < 0.0001,
       "间隙回退吸附(最近点)", "\(gapSnap)")
-// 间隙内、无 GPS → 保持原坐标（插值被拒绝，不跨线路乱定位）
 let gapInterp = snapPhotoToTrail(lat: 999, lon: 999, time: 40_000, trails: gapped)
 check(gapInterp.0 == 999 && gapInterp.1 == 999, "间隙内不跨线路插值", "\(gapInterp)")
 
-// ── TrailIndex v2：来源可追溯，禁止跨领域边界插值 ──
 let v2Trail = TrailIndex(points: [
     TrailPoint(lat: 31.0000, lon: 121.0000, t: 1_000,
                source: .coreLocation, trajectoryID: "auto-1", sessionID: "auto-s1",
@@ -661,7 +608,6 @@ check(crossBoundaryOnly.interpolate(at: 2_050) == nil,
 check(crossBoundaryOnly.nearestOnRoute(to: 31.0005, lon: 121.0005, within: 100) == nil,
       "TrailIndex v2-不同Workout禁止空间连段")
 
-// ── HealthKit Route 延迟到达：指数退避且终态不重试 ──
 check(HealthRouteRetryPolicy.delay(afterAttempt: 0) == 0
       && HealthRouteRetryPolicy.delay(afterAttempt: 1) == 300
       && HealthRouteRetryPolicy.delay(afterAttempt: 2) == 600,
@@ -692,12 +638,10 @@ check(HealthRouteRetryPolicy.stateAfterEmptyResult(
     retryCount: 99, workoutEnd: retryNow.addingTimeInterval(-60), now: retryNow) == "pending",
       "Health Route重试-新近Workout不提前终止")
 
-// Current quality-gate → candidate → window-correction and batch-writer contracts.
 runLocationPipelineChecks()
 runTrackBatchBufferChecks()
 runImportIntegrityChecks()
 
-// ── 回顾 Session 逻辑（再来一组 / 近期去重 / 分组）──
 check(ReviewSessionLogic.clampedGroupSize(0) == 1, "回顾-组大小下限")
 check(ReviewSessionLogic.clampedGroupSize(20) == 20, "回顾-组大小默认")
 check(ReviewSessionLogic.clampedGroupSize(101) == 100, "回顾-组大小上限")
@@ -741,7 +685,6 @@ check(rvFew.count == 1 && rvFew[0].photoIDs.count == 3, "回顾-候选不足只�
 let rvAllIDs = rvPlans.flatMap(\.photoIDs)
 check(Set(rvAllIDs).count == rvAllIDs.count, "回顾-同一Session内照片唯一")
 
-// ── 奥维式地图源导入校验 ──
 let validXYZ = CustomMapSource(name: "测试等高线",
                                urlTemplate: "https://tiles.example.com/{z}/{x}/{y}.png",
                                scheme: .xyz, minimumZoom: 1, maximumZoom: 18,

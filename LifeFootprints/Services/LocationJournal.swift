@@ -2,8 +2,6 @@ import Foundation
 import SQLite3
 import CryptoKit
 
-/// Dedicated store; never reads or edits SwiftData's internal SQLite tables.
-/// Callers receive acknowledgement only after a WAL/FULL transaction commits.
 final class LocationJournal: @unchecked Sendable {
     enum Failure: Error {
         case sqlite(Int32, String), unsupportedVersion, resetPending, staleEpoch
@@ -107,13 +105,10 @@ final class LocationJournal: @unchecked Sendable {
         }
     }
 
-    /// Reads only acknowledged drafts, never raw observations or SwiftData internals.
     func mapDrafts(after cursor: MapCursor, maximum: Int = 100000) throws -> [FootprintDraft] {
         try lock.withLock {
             let state = try readState()
             guard !state.resetPending, state.epoch == cursor.epoch else { throw Failure.staleEpoch }
-            // SQLite may reuse implicit row IDs after pruning. Never overlay from
-            // a cursor whose original row has disappeared or been replaced.
             if cursor.rowID > 0 {
                 let anchor = try rows("SELECT receipt_key FROM recording_outbox WHERE rowid=?", [.int(cursor.rowID)]) { string($0, 0) }.first
                 guard let anchor, anchor == cursor.anchor else { throw Failure.unsupportedVersion }
@@ -140,8 +135,6 @@ final class LocationJournal: @unchecked Sendable {
         }
     }
 
-    /// Exact duplicate measurements share the first committed sample ID. Receipt
-    /// time, process ID and configuration do not change measurement identity.
     @discardableResult
     func append(_ envelopes: [RecordingEnvelope], epoch: UUID) throws -> Int {
         try lock.withLock {
@@ -183,8 +176,6 @@ final class LocationJournal: @unchecked Sendable {
         }
     }
 
-    /// Decisions, bounded state and outgoing drafts commit together. No final
-    /// point is sent to SwiftData before this transaction commits.
     func checkpoint(_ value: RecordingCheckpoint, drafts: [FootprintDraft],
                     decisions: [UUID: String], now: Date = Date()) throws {
         try lock.withLock {
@@ -266,8 +257,6 @@ final class LocationJournal: @unchecked Sendable {
         }
     }
 
-    /// Persist before waiting for SwiftData or deleting any models. Reopening a
-    /// pending reset always blocks raw receipt/replay, even after a process crash.
     @discardableResult
     func beginReset(at now: Date = Date()) throws -> UUID {
         try lock.withLock {
@@ -291,8 +280,6 @@ final class LocationJournal: @unchecked Sendable {
         }
     }
 
-    /// Pending samples/drafts are never evicted by age. SQLite max_page_count
-    /// bounds the database; WAL and SHM overhead are reported separately.
     func prune(before cutoff: Date) throws {
         try lock.withLock {
             try transaction {

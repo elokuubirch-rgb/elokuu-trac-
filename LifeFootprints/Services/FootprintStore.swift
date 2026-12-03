@@ -10,7 +10,6 @@ struct FootprintStats: Sendable {
     var perYear: [(year: Int, count: Int)] = []
 }
 
-/// 大数据导入只控制持久化边界，不改变去重或数据语义。
 enum FootprintImportPersistencePolicy {
     static let existingFetchPageSize = 20_000
     static let insertBatchSize = 5_000
@@ -24,7 +23,6 @@ enum FootprintImportPersistencePolicy {
 @MainActor
 enum FootprintStore {
 
-    /// 自动轨迹 writer 的原子批次入口。receipt 与新点同次提交；生产批次失败由持久化 outbox 保留。
     nonisolated static func persistTrackBatch(_ drafts: [FootprintDraft],
                                               container: ModelContainer) async -> Bool {
         guard !drafts.isEmpty,
@@ -75,7 +73,6 @@ enum FootprintStore {
         return inserted
     }
 
-    /// 单个后台关键点专用入库：只查询同一天的数据，避免每次系统唤醒扫描十几万条记录。
     nonisolated static func importBackgroundDraft(_ draft: FootprintDraft,
                                                   container: ModelContainer) async -> Bool {
         await withCheckedContinuation { continuation in
@@ -114,8 +111,6 @@ enum FootprintStore {
         }
     }
 
-    /// 导入草稿：按「同一天 ±50 米」去重。
-    /// 跨日同地点保留——这样同一地点（如家）的照片足迹才会密集。
     static func importDrafts(_ drafts: [FootprintDraft], into context: ModelContext) -> Int {
         var index = DedupeIndex()
         let existing = (try? context.fetch(FetchDescriptor<FootprintPoint>())) ?? []
@@ -148,10 +143,8 @@ enum FootprintStore {
         Int(date.timeIntervalSince1970 / 86_400)
     }
 
-    /// Compatibility entry point. Exact measurement dedupe now applies to both modes.
     static func importDraftsInBackground(_ drafts: [FootprintDraft], container: ModelContainer,
                                          dense: Bool = false) async -> Int {
-        // Kept for older internal callers; both paths now preserve measured samples.
         await importMeasurements(drafts, container: container).added
     }
 
@@ -231,7 +224,6 @@ enum FootprintStore {
         let times = drafts.map(\.timestamp).filter { $0.timeIntervalSince1970.isFinite }
         guard let first = times.min(), let last = times.max() else { return }
         let sources = Array(Set(drafts.map(\.source)))
-        // A short CSV import must not materialize unrelated years of GPS/photo data.
         let predicate = #Predicate<FootprintPoint> {
             $0.timestamp >= first && $0.timestamp <= last && sources.contains($0.sourceRaw)
         }
@@ -261,8 +253,6 @@ enum FootprintStore {
         }
     }
 
-
-    /// 每批使用独立 ModelContext；保存后整个对象图即可释放。
     nonisolated private static func persist(
         _ drafts: [FootprintDraft], in container: ModelContainer
     ) throws {
@@ -272,15 +262,12 @@ enum FootprintStore {
         try context.save()
     }
 
-    /// 统计里程与地图使用同一来源、会话、分段及合法边规则。
-    /// 纯整数运算（无 Calendar 调用）——万级数据主线程单次也能毫秒级完成。
     static func stats(of points: [FootprintPoint]) -> FootprintStats {
         let sorted = points.sorted { $0.timestamp < $1.timestamp }
         var result = FootprintStats()
         result.pointCount = sorted.count
         var days = Set<Int>()
         var perYearDict: [Int: Int] = [:]
-        // 近似月份长度做整数年分组（统计图表用，边界误差可忽略）
         let avgMonthSec = 2_629_800.0
         let samples = sorted.enumerated().compactMap { index, point -> TrajectorySample? in
             let source: TrajectorySource

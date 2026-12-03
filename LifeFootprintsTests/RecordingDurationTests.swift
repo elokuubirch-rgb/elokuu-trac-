@@ -222,7 +222,7 @@ final class RecordingDurationTests: XCTestCase {
         let engine = RecordingRecoveryCoordinator(writer: TrackPointBatchWriter(), runID: run) { try LocationJournal(url: path) }
         try await engine.recover()
         engine.recordEvent(.recordingDisabled)
-        _ = try await engine.healthSnapshot() // serial queue barrier
+        _ = try await engine.healthSnapshot()
         let newRun = UUID(), values = envelopes(run: newRun, base: base.addingTimeInterval(3_600))
         try journal.append(Array(values.prefix(2)), epoch: journal.state().epoch)
         let reopened = RecordingRecoveryCoordinator(writer: TrackPointBatchWriter(), runID: newRun) { try LocationJournal(url: path) }
@@ -284,7 +284,6 @@ final class RecordingDurationTests: XCTestCase {
         try journal.append(envelopes(run: oldRun, base: base), epoch: journal.state().epoch)
         let first = RecordingRecoveryCoordinator(writer: TrackPointBatchWriter(), runID: oldRun) { try LocationJournal(url: path) }
         try await first.recover()
-        // Emulate a process exit before the disabled event could reach disk.
         let newRun = UUID()
         let reopened = RecordingRecoveryCoordinator(writer: TrackPointBatchWriter(), runID: newRun) { try LocationJournal(url: path) }
         reopened.recordEvent(.recordingEnabled)

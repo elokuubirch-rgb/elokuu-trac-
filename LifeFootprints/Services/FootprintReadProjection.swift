@@ -1,8 +1,6 @@
 import Foundation
 import SwiftData
 
-/// Page-local model contexts bound live SwiftData objects to 5,000 rows.
-/// Cancellation is observed between fetches and before committing UI state.
 enum FootprintReadProjection {
     static let pageSize = 5_000
     static func load(container: ModelContainer, interval: DateInterval? = nil) throws -> (

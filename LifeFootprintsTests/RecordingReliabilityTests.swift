@@ -650,7 +650,7 @@ final class LocationRuntimeTests: XCTestCase {
         }
         XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<RecordingCommitReceipt>()), 2)
         XCTAssertNil(service.recordingStorageError)
-        XCTAssertNil(service.location) // Background track never updates the display location.
+        XCTAssertNil(service.location)
         service.disableBackgroundLocation()
         try await engine.recover()
         await writer.discardPendingAndWait()

@@ -1,8 +1,6 @@
 import Foundation
 import SQLite3
 
-/// Serial utility executor owns journal and filtering state. A durable outbox
-/// bridges two databases; SwiftData's receipt makes a repeated offer idempotent.
 final class RecordingRecoveryCoordinator: @unchecked Sendable {
     struct Progress: Sendable {
         let revision: UInt64
@@ -102,8 +100,6 @@ final class RecordingRecoveryCoordinator: @unchecked Sendable {
                 diagnostics?.record("overflowReceipt", batchID: diagnosticBatch.id,
                                     values: ["count": Double(samples.count)])
             }
-            // Apply backpressure only on overflow: commit bounded raw chunks
-            // before returning, rather than discard an OS-delivered batch.
             let receive = {
                 if let diagnosticBatch {
                     self.diagnostics?.record("overflowQueueEntered", batchID: diagnosticBatch.id,
@@ -149,8 +145,6 @@ final class RecordingRecoveryCoordinator: @unchecked Sendable {
         return .init(durableSamples: 0, queuedSamples: samples.count, refusedSamples: 0)
     }
 
-    /// Caller-owned input is retained only for this synchronous receipt. Encoding
-    /// and FULL/WAL transactions are capped at 128; expensive filtering stays async.
     private func receiveOverflow(_ samples: [RawLocationSample], receivedAt: Date,
                                  receivedUptime: TimeInterval, configuration: LocationFilterConfiguration,
                                  lease: BackgroundExecutionLease?, eventKind: RecordingEventKind?) -> IntakeResult {
@@ -165,8 +159,6 @@ final class RecordingRecoveryCoordinator: @unchecked Sendable {
             let state = try store().state()
             guard !state.resetPending else { throw LocationJournal.Failure.resetPending }
             if !recovered || lastError != nil { try store().prune(before: Date().addingTimeInterval(-7 * 86_400)) }
-            // Earlier failed receipts retain priority and release their budget
-            // only after the raw transaction succeeds.
             while !inbound.isEmpty {
                 let batch = inbound[0]
                 let inserted = try store().append(batch, epoch: state.epoch)
@@ -186,8 +178,6 @@ final class RecordingRecoveryCoordinator: @unchecked Sendable {
             }
             return .init(durableSamples: committed, queuedSamples: 0, refusedSamples: 0)
         } catch {
-            // A genuinely unavailable/full store still has a finite retry buffer.
-            // Report any remainder explicitly; never claim it was committed.
             let retained = admissionLock.withLock { () -> Int in
                 let count = min(order.count - committed, max(0, 256 - reservedSamples))
                 reservedSamples += count
@@ -252,8 +242,6 @@ final class RecordingRecoveryCoordinator: @unchecked Sendable {
     func recordEvent(_ kind: RecordingEventKind, detail: Int? = nil) {
         let event = RecordingLifecycleEvent(kind: kind, detail: detail)
         queue.async { [self] in
-            // Explicit enable starts a fresh window too: a prior disable may
-            // have happened while storage was blocked in a terminated process.
             let changesWindow = kind == .recordingDisabled || kind == .recordingEnabled
             if changesWindow { durationWindowEndPending = true }
             do {
@@ -315,8 +303,6 @@ final class RecordingRecoveryCoordinator: @unchecked Sendable {
         }
     }
 
-    /// Close a live window without discarding received samples. A real restart
-    /// resets track context; a plain lifecycle flush preserves its continuity.
     func flush(reason: TrackSegmentBreakReason? = nil) {
         queue.async { [self] in
             do {
@@ -347,8 +333,6 @@ final class RecordingRecoveryCoordinator: @unchecked Sendable {
                 checkpoint = restored
             } else { checkpoint = RecordingCheckpoint(epoch: state.epoch) }
         }
-        // Reclaim only acknowledged history before replay/admission needs new
-        // pages. A full database must not prevent its own eligible cleanup.
         if !recovered || lastError != nil {
             try store().prune(before: Date().addingTimeInterval(-7 * 86_400))
         }
@@ -362,8 +346,6 @@ final class RecordingRecoveryCoordinator: @unchecked Sendable {
             durationWindowEndPending = false
         }
         if !recovered {
-            // Finish historical tails under their original session before new
-            // live samples. Old monotonic times cannot become a new timer.
             if checkpoint?.runID != nil, checkpoint?.runID != runID {
                 try settleTail(reason: .locationRestart)
             }
@@ -396,8 +378,6 @@ final class RecordingRecoveryCoordinator: @unchecked Sendable {
         while true {
             let records = try store().pendingRaw(after: cursor, epoch: checkpoint.epoch)
             if records.isEmpty { return }
-            // Decode a deep copy: CoreLocationPipeline contains a reference
-            // window. A failed checkpoint commit must not mutate durable state.
             var next = try RecordingCodec.decode(RecordingCheckpoint.self,
                 from: RecordingCodec.encode(self.checkpoint!))
             var drafts: [FootprintDraft] = []
@@ -663,8 +643,6 @@ final class RecordingRecoveryCoordinator: @unchecked Sendable {
 enum RecordingServices {
     static let coordinator: RecordingRecoveryCoordinator? = {
         #if DEBUG
-        // UI fixtures must not replay a durable user-store journal into their
-        // isolated in-memory model container.
         if ProcessInfo.processInfo.environment["FP_UI_TEST"] == "1" { return nil }
         #endif
         return RecordingRecoveryCoordinator(writer: .shared, runID: RecordingDiagnostics.shared.runIdentifier,

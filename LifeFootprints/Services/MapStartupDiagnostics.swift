@@ -9,7 +9,6 @@ enum MapStartupMilestone: String, Codable, CaseIterable {
     case visibleRegionFresh, photoLayerReady, backgroundRefreshComplete
 }
 
-/// Times are relative to entry into App.init, not operating-system process creation.
 final class MapStartupDiagnostics: @unchecked Sendable {
     static let shared = MapStartupDiagnostics()
     private let clock = ContinuousClock()

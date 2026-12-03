@@ -1,7 +1,5 @@
 import Foundation
 
-/// Identity is emitted into an immutable source snapshot by the release tool.
-/// A matching marketing version alone never identifies a historical build.
 struct AppBuildManifest: Codable, Equatable, Sendable {
     let formatVersion: Int
     let releaseID: String

@@ -3,7 +3,6 @@ import Foundation
 import SwiftData
 import MapKit
 
-/// Isolated, bounded fixture consumed by the real MapScreen and its background layers.
 @MainActor enum MapTimeFixture {
     static func seed(container: ModelContainer) throws {
         let context = ModelContext(container)
@@ -31,7 +30,6 @@ import MapKit
         let today = Calendar.current.startOfDay(for: Date())
         var old = try FootprintReadProjection.load(container: container).snapshots.filter { $0.t < today }
         if ProcessInfo.processInfo.environment["FP_MAP_WRONG_PREVIEW_FIXTURE"] == "1" {
-            // A same-day cache may be obsolete even though its timestamps match Today.
             old = (0..<3).map { index in
                 FootprintSnapshot(lat: 31.25, lon: 121.48 + Double(index) * 0.0001,
                     t: today.addingTimeInterval(3600 + Double(index) * 3), source: "gps",

@@ -153,7 +153,6 @@ final class RecordedActivityPlannerTests: XCTestCase {
 
         XCTAssertEqual(plan.activities.count, 1)
         XCTAssertEqual(plan.activities.first?.segmentIDs.count, 2)
-        // A grouping decision cannot invent 1.2 km of missing road geometry.
         XCTAssertTrue(plan.roadBridges.isEmpty)
         XCTAssertEqual(plan.boundaryDecisions.first?.reason, .uncertainPath)
     }

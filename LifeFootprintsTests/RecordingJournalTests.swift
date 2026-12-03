@@ -242,7 +242,6 @@ final class RecordingRecoveryCoordinatorTests: XCTestCase {
         let store = try container(), url = journalURL(), previousRun = UUID()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let rawStore = try LocationJournal(url: url), epoch = try rawStore.state().epoch
-        // Now several days old: processing against current Date would incorrectly reject it.
         let base = Date().addingTimeInterval(-3 * 86_400)
         let values = (0..<3).map { envelope($0, runID: previousRun, at: base) }
         try rawStore.append(values, epoch: epoch)
@@ -279,7 +278,6 @@ final class RecordingRecoveryCoordinatorTests: XCTestCase {
         try await waitUntil { try self.points(store).count == 1 }
         let live = envelope(1, runID: engine.runID, at: now, uptime: ProcessInfo.processInfo.systemUptime)
         engine.ingest([live.sample], receivedAt: live.receivedAt, receivedUptime: live.receivedUptime)
-        // recover is a serial barrier after ingest; explicit flush settles the fresh tail.
         try await engine.recover(); engine.flush(); try await engine.recover()
         try await waitUntil { try self.points(store).count == 2 && journal.pendingDrafts().isEmpty }
         let saved = try points(store)
@@ -306,7 +304,6 @@ final class RecordingRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(try ModelContext(store).fetchCount(FetchDescriptor<RecordingCommitReceipt>()), 1)
         await writer.discardPendingAndWait()
     }
-
 
     func testCommittedOutboxSurvivesReceiverLossBeforeSwiftDataIsConfigured() async throws {
         let store = try container(), url = journalURL(), previousRun = UUID()
@@ -345,7 +342,6 @@ final class RecordingRecoveryCoordinatorTests: XCTestCase {
         XCTAssertEqual(try points(store).first?.longitude, valid.sample.longitude)
         await writer.discardPendingAndWait()
     }
-
 
     func testDelayedVisitAndLateSampleAreHistoricalAndDoNotChangeLiveMotion() async throws {
         let store = try container(), url = journalURL(), writer = TrackPointBatchWriter()
@@ -419,7 +415,6 @@ final class RecordingRecoveryCoordinatorTests: XCTestCase {
         try await engine.beginReset()
         let late = envelope(0, runID: engine.runID, at: Date().addingTimeInterval(-60))
         engine.ingest([late.sample], receivedAt: Date())
-        // Pending reset is allowed to reject work, and must never retain it for later.
         do { try await engine.recover(); XCTFail("Reset should block replay") } catch {}
         try await engine.finishReset()
         engine.ingest([late.sample], receivedAt: Date())

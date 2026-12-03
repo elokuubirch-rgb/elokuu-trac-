@@ -1,7 +1,6 @@
 import Foundation
 import SwiftData
 
-/// HealthKit 锻炼摘要。与后台足迹分表，避免两种路线在数据语义上混合。
 @Model
 final class WorkoutRecord {
     @Attribute(.unique) var healthKitUUID: String
@@ -13,7 +12,6 @@ final class WorkoutRecord {
     var caloriesKCal: Double
     var elevationGain: Double
     var routeAvailable: Bool
-    /// Optional 保证旧 SwiftData Store 可自动轻量迁移；nil 按 unknown 解释。
     var routeSyncStateRaw: String?
     var routeLastCheckedAt: Date?
     var routeRetryCount: Int?
@@ -50,7 +48,6 @@ enum WorkoutRouteSyncState: String {
     case failed
 }
 
-/// 一个 HKWorkoutRoute 的持久边界。Route Query 的流式 chunk 不等于 Segment。
 @Model
 final class WorkoutRouteRecord {
     @Attribute(.unique) var routeID: String
@@ -72,7 +69,6 @@ final class WorkoutRouteRecord {
     }
 }
 
-/// Workout Route 原始点。只保存地图重建所需字段，不与普通 FootprintPoint 合并。
 @Model
 final class WorkoutRoutePoint {
     var workoutID: String

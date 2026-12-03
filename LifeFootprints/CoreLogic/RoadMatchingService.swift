@@ -11,7 +11,6 @@ public enum RoadGeometryProviderError: Error {
     case noRoute
 }
 
-/// 默认不联网。产品选择并授权道路数据提供方后，通过初始化注入实现。
 public struct UnavailableRoadGeometryProvider: RoadGeometryProvider {
     public init() {}
 
@@ -78,9 +77,6 @@ public actor RoadMatchingService {
         return result
     }
 
-    /// A gap is only drawn when its road geometry passes the same point and
-    /// detour validation as a recorded segment. Activity membership alone is
-    /// never enough to create a line.
     public func matchRoadBridges(_ bridges: [ActivityRoadBridge], since: Date)
         async -> [String: RoadMatchedSegment] {
         let candidates = bridges.filter { $0.endTime >= since }

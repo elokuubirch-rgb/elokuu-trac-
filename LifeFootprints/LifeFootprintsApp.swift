@@ -14,7 +14,6 @@ struct LifeFootprintsApp: App {
         AppLanguage(rawValue: appLanguageRaw) ?? .simplifiedChinese
     }
 
-    /// 共享容器：后台足迹通知的入库观察者使用
     @State private var storage = ApplicationStorage.shared
 
     init() {
@@ -34,8 +33,6 @@ struct LifeFootprintsApp: App {
         appLog.info("[App] onboarded=\(UserDefaults.standard.bool(forKey: "onboarded"))")
         #endif
 
-        // Establish the receiving service before expensive model initialization.
-        // The writer can accept points before its container is configured.
         RecordingServices.coordinator?.start()
         LocationService.shared.restoreBackgroundMonitoring()
         #if DEBUG && targetEnvironment(simulator)
@@ -58,9 +55,6 @@ struct LifeFootprintsApp: App {
         }
         #endif
 
-        // 单一语言来源：让系统级回退（AppleLanguages）始终跟随应用内设置。
-        // 快速切 Tab / 分页滑动时，任何未继承 environment(\.locale) 的视图
-        // 回退到应用语言，而不是系统语言（此前会闪现法语界面）。
         let languageRaw = UserDefaults.standard.string(forKey: "appLanguage")
             ?? AppLanguage.simplifiedChinese.rawValue
         AppLanguage.syncAppleLanguages(languageRaw)
@@ -154,8 +148,6 @@ struct LifeFootprintsApp: App {
 }
 
 #if DEBUG
-/// 隔离模拟器造数入口。完成后刻意不进入产品页面，确保后续冷启动审计在
-/// 全新进程、无造数峰值残留的条件下执行。
 private struct PerformanceLargeScaleSeedView: View {
     let container: ModelContainer
     @State private var status = "正在生成 182 万点性能夹具…"

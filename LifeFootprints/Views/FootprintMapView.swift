@@ -3,7 +3,6 @@ import MapKit
 import UIKit
 import CryptoKit
 
-/// 专业等高线底图配置。Key 通过 Info.plist 构建设置注入，不写死在源码。
 enum TopographicMapConfiguration {
     static var apiKey: String? {
         #if DEBUG
@@ -23,7 +22,6 @@ enum TopographicMapConfiguration {
         return value?.isEmpty == false ? value! : "outdoor-v4"
     }
 
-    /// Outdoor v4 包含真实等高线、阴影地形、步道与自然地物。
     static var tileURLTemplate: String? {
         guard let apiKey else { return nil }
         let escapedKey = apiKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? apiKey
@@ -31,8 +29,6 @@ enum TopographicMapConfiguration {
     }
 }
 
-/// Apple 地图底图的产品级呈现规则。MapKit 不开放单独的城市/道路标签层级，
-/// 因此「静谧」使用公开且稳定的 muted 配置，并进一步隐藏建筑、兴趣点和交通。
 enum MapBasePresentation {
     static let quietMapType = "quiet"
     static let quietWashOpacity: CGFloat = 0.22
@@ -53,7 +49,6 @@ enum MapBasePresentation {
     }
 }
 
-/// 只压低 Apple 底图与系统标签，不覆盖应用自己的轨迹、足迹点和照片标记。
 final class QuietMapWashOverlay: NSObject, MKOverlay {
     let coordinate = CLLocationCoordinate2D(latitude: 0, longitude: 0)
     let boundingMapRect = MKMapRect.world
@@ -71,7 +66,6 @@ final class QuietMapWashRenderer: MKOverlayRenderer {
 }
 
 #if DEBUG
-/// 真机诊断：把地图关键事件写入 Documents/map_debug.txt（devicectl copy 取回）
 enum MapDebugLog {
     static let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("map_debug.txt")
@@ -88,17 +82,13 @@ enum MapDebugLog {
 }
 #endif
 
-// MARK: - 相机指令（SwiftUI → MKMapView 单向命令；不双向绑定，避免状态循环）
-
 enum MapCameraCommand: Equatable {
     case none
     case region(MKCoordinateRegion, animated: Bool)
     case follow(CLLocationCoordinate2D, animated: Bool)
-    /// 只移动地图中心，不改变缩放（用于「聚焦某张照片但保留周围所有照片标记」）。
     case center(CLLocationCoordinate2D, animated: Bool)
     case userTracking(followHeading: Bool, animated: Bool)
     case pitch(Double, animated: Bool)
-    /// 保留当前中心/缩放/俯角，只把朝向转回正北（自绘指北按钮）。
     case north(animated: Bool)
 
     static func == (l: MapCameraCommand, r: MapCameraCommand) -> Bool {
@@ -129,7 +119,6 @@ enum MapCameraCommand: Equatable {
     }
 }
 
-/// 通用 XYZ/TMS 瓦片源；支持 {s} 子域、{r} Retina 占位符。
 final class ConfiguredTileOverlay: MKTileOverlay {
     private let source: CustomMapSource
     private static let session: URLSession = {
@@ -180,10 +169,6 @@ final class ConfiguredTileOverlay: MKTileOverlay {
     }
 }
 
-// MARK: - MapKit 原生照片标注 / 足迹点覆盖层
-
-/// 照片必须使用 MKAnnotationView，让 MapKit 在拖动、惯性和缩放时
-/// 与底图共享同一个 presentation transform，避免外置 UIView 投影慢一帧。
 final class PhotoClusterAnnotation: NSObject, MKAnnotation {
     @objc dynamic var coordinate: CLLocationCoordinate2D
     let cluster: PhotoCluster
@@ -208,7 +193,6 @@ final class PhotoClusterAnnotationView: MKAnnotationView {
     private var loadID = UUID()
     private var markerSize: CGFloat = 44
 
-    /// 远景 36pt → 近景 58pt，保持照片缩略图始终可辨识。
     static func markerSize(for span: Double) -> CGFloat {
         let t = (log10(max(span, 0.001)) - log10(0.001)) / (log10(8) - log10(0.001))
         return 58 - min(max(t, 0), 1) * 22
@@ -276,11 +260,9 @@ final class PhotoClusterAnnotationView: MKAnnotationView {
         let samples = cluster.sampleIds ?? []
         Task.detached(priority: .utility) {
             var image: UIImage?
-            // 1) 封面缓存文件（Caches 可能被系统清理；读取失败必须回退，不得永久空白）
             if let path, let fileImage = UIImage(contentsOfFile: path) {
                 image = fileImage
             }
-            // 2) 组内样本 PH 回退：全部尝试，任一张可用即作为封面
             if image == nil {
                 for id in samples {
                     if let candidate = await PhotoThumbnailGenerator.image(localID: id) {
@@ -331,8 +313,6 @@ final class PhotoClusterAnnotationView: MKAnnotationView {
         UIColor.systemRed.setFill()
         UIBezierPath(ovalIn: CGRect(x: anchor.x - 2.4, y: anchor.y - 2.4, width: 4.8, height: 4.8)).fill()
 
-        // 位置来源属于详情语义，不压在缩略图上。VoiceOver 仍通过 accessibilityValue 播报，
-        // 视觉标记只承担「照片 + 数量 + 地理锚点」，避免远景信息过载和 11pt 以下文字。
         if cluster.count > 1 {
             for offset in stride(from: 2, through: 1, by: -1) {
                 let back = card.offsetBy(dx: CGFloat(offset) * 2.5, dy: CGFloat(offset) * -2.2)
@@ -351,7 +331,6 @@ final class PhotoClusterAnnotationView: MKAnnotationView {
                                       y: card.midY - drawSize.height / 2,
                                       width: drawSize.width, height: drawSize.height))
         } else {
-            // 加载失败：中性灰占位，不叠白描边（避免“空相框”观感）。
             UIColor(white: 0.30, alpha: 1).setFill()
             UIBezierPath(roundedRect: card, cornerRadius: radius).fill()
         }
@@ -372,9 +351,6 @@ final class PhotoClusterAnnotationView: MKAnnotationView {
 }
 
 final class FootprintDotsOverlay: NSObject, MKOverlay {
-    /// 每个频次独立按 x 排序。MapKit 会按 tile 多次调用 renderer；旧实现每个
-    /// tile 都扫描全部足迹并重复做经纬度转换，十万级点会让后台切换时
-    /// flushTileLoads 等待超过 watchdog。这里仅改变查询结构，不减少任何点。
     private let mapPointsByFrequency: [[MKMapPoint]]
     let coordinate: CLLocationCoordinate2D
     let boundingMapRect: MKMapRect
@@ -396,8 +372,6 @@ final class FootprintDotsOverlay: NSObject, MKOverlay {
         super.init()
     }
 
-    /// 先按 x 二分缩小到当前 MapKit tile，再由 renderer 精确判断 y。
-    /// 返回的是原数组切片，不复制候选点；方法只读，可安全供多个 renderer 线程调用。
     func mapPoints(frequencyIndex: Int, intersecting rect: MKMapRect) -> ArraySlice<MKMapPoint> {
         guard mapPointsByFrequency.indices.contains(frequencyIndex) else { return [] }
         let points = mapPointsByFrequency[frequencyIndex]
@@ -421,9 +395,6 @@ final class FootprintDotsOverlay: NSObject, MKOverlay {
     }
 }
 
-/// MapKit 在进入后台时会同步等待所有 overlay tile 完成。大量路线仍在排队绘制时，
-/// 该等待可能触发 0x8BADF00D scene-update watchdog。willResignActive 之后让排队中的
-/// renderer 快速返回；willEnterForeground 先恢复并使全部数据 overlay 失效重绘。
 final class MapRenderActivity: @unchecked Sendable {
     private let lock = NSLock()
     private var active = true
@@ -434,9 +405,6 @@ final class MapRenderActivity: @unchecked Sendable {
         return active
     }
 
-    /// Returns whether the activity state actually changed. Foreground delivery
-    /// includes both willEnterForeground and didBecomeActive; callers use this
-    /// transition result to avoid invalidating every MapKit tile twice.
     @discardableResult
     func setActive(_ value: Bool) -> Bool {
         lock.lock()
@@ -498,8 +466,6 @@ final class FootprintDotsRenderer: MKOverlayRenderer {
     }
 }
 
-// MARK: - 专业路线 overlay（一条逻辑路线只创建一个 overlay）
-
 struct MapLineStrokeStyle: Equatable {
     let alpha: CGFloat
     let width: CGFloat
@@ -511,7 +477,7 @@ struct MapLineStrokeStyle: Equatable {
 }
 
 struct ProfessionalLineStyle: Equatable {
-    let tag: Int // 0=历史轨迹，1=实时轨迹，3=Health workout
+    let tag: Int
     let casing: MapLineStrokeStyle
     let glow: MapLineStrokeStyle
     let core: MapLineStrokeStyle
@@ -533,9 +499,6 @@ struct ProfessionalLineStyle: Equatable {
                 tone: .theme))
     }
 
-    /// Historical workouts are a density context layer, not fourteen selected routes.
-    /// A thin translucent core lets repeated laps become legible through compositing without
-    /// producing the former opaque neon band and dark seams.
     static let workoutOverview = Self(
         tag: 3,
         casing: MapLineStrokeStyle(alpha: 0, width: 1.5, tone: .casing),
@@ -586,8 +549,6 @@ enum MapPresentationBatchPolicy {
     }
 }
 
-/// Paths survive style/theme overlay replacement while their renderer coordinate
-/// space is unchanged. Different origins never share a renderer-local CGPath.
 final class RouteGeometryPathCache {
     struct Key: Hashable {
         let tolerance: UInt64
@@ -616,7 +577,6 @@ struct ZoomAwareRouteGeometry {
         let points: [MKMapPoint]
     }
 
-    /// 误差按 screen point 约束；比 1px（@3x）更保守。
     static let maximumScreenPointError = 0.25
     static let mapPointTolerances: [Double] = [
         16, 64, 256, 1_024, 4_096, 16_384, 65_536, 262_144
@@ -680,8 +640,6 @@ struct ZoomAwareRouteGeometry {
             let simplified = Self.simplify(raw, tolerance: tolerance,
                                            shouldContinue: { !Task.isCancelled })
             guard !Task.isCancelled else { break }
-            // 只保留有实质收益的层级，避免 GPS 噪声使多个近似 raw 数组常驻内存。
-            // 跳过层级只会让 renderer 继续使用更精细 geometry，不会扩大误差。
             guard simplified.count * 100 <= lastStoredCount * 65 else { continue }
             generated.append(Level(maximumMapPointError: tolerance, points: simplified))
             lastStoredCount = simplified.count
@@ -768,8 +726,6 @@ struct ZoomAwareRouteGeometry {
     }
 }
 
-/// 地图显示专用 LOD 派生缓存。每条显示路线只保留一个 fingerprint 版本，
-/// 总量超过预算时按最近使用时间淘汰；不包含任何原始业务数据。
 final class PersistentRouteLODCache: @unchecked Sendable {
     static let shared = PersistentRouteLODCache(directoryURL: defaultDirectoryURL())
     static let schemaVersion = 2
@@ -910,7 +866,7 @@ final class PersistentRouteLODCache: @unchecked Sendable {
             do {
                 try FileManager.default.removeItem(at: url)
                 bytes -= Int64(size)
-            } catch { /* 下一次写入仍会重试淘汰；不把失败删除计为空闲空间。 */ }
+            } catch { }
         }
         trackedDiskBytes = bytes
     }
@@ -976,16 +932,11 @@ private struct DesiredRoutePresentation {
     let visible: Bool
 }
 
-/// 一个 overlay / 一份 map-point geometry / 一个 renderer；按 MapKit zoomScale
-/// 把原始 point 线宽换算到绘图坐标，依次绘制 casing、glow、core。
 final class ProfessionalPolylineRenderer: MKOverlayPathRenderer {
     private let routeOverlay: ZoomAwareRouteOverlay
     private let style: ProfessionalLineStyle
     private let themeColor: UIColor
     private let renderActivity: MapRenderActivity
-    /// MapKit may call one renderer concurrently for different tiles. The path cache
-    /// and MKOverlayPathRenderer's stroke properties are mutable, so serialize only
-    /// this renderer instance; different routes still render in parallel.
     private let renderLock = NSLock()
     private var levelPaths: [Double: CGPath] = [:]
     #if DEBUG
@@ -1046,8 +997,6 @@ final class ProfessionalPolylineRenderer: MKOverlayPathRenderer {
             guard renderActivity.isActive else { return }
             guard stroke.alpha > 0, stroke.width > 0 else { continue }
             context.saveGState()
-            // MKOverlayPathRenderer 的 path stroke 以中心线两侧展开；换算自原先
-            // MKPolylineRenderer.lineWidth，style 中的用户可见宽度参数保持原值。
             lineWidth = stroke.width / 2
             lineCap = .round
             lineJoin = .round
@@ -1063,8 +1012,6 @@ final class ProfessionalPolylineRenderer: MKOverlayPathRenderer {
         }
     }
 }
-
-// MARK: - Spatially indexed route presentation
 
 private struct GroupedRouteEntry {
     let state: MapRoutePresentationState
@@ -1112,8 +1059,6 @@ private final class GroupedRouteOverlay: NSObject, MKOverlay {
         super.init()
     }
 
-    /// Returns tile candidates in original route order so alpha compositing and
-    /// overlap semantics remain identical to one-overlay-per-route presentation.
     func routeIndices(intersecting mapRect: MKMapRect) -> [Int] {
         var lower = 0
         var upper = entriesByMinimumX.count
@@ -1147,8 +1092,6 @@ private struct DesiredRouteGroup {
     let visible: Bool
 }
 
-/// One renderer per semantic layer. Geometry selection, route order, stroke order,
-/// widths, colors and alpha are the same as ProfessionalPolylineRenderer.
 private final class GroupedRouteRenderer: MKOverlayPathRenderer {
     private struct PathKey: Hashable {
         let routeIndex: Int
@@ -1256,10 +1199,6 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
                 case .glow, .theme:
                     color = themeColor.withAlphaComponent(stroke.alpha)
                 }
-                // This is the effective conversion used by the former
-                // MKOverlayPathRenderer.applyStrokeProperties call. Keep it local
-                // to the CGContext so concurrent MapKit tiles never mutate shared
-                // renderer properties, without changing the visible stroke width.
                 context.setLineWidth(
                     (stroke.width / 2) * contentScaleFactor
                         / max(CGFloat(zoomScale), CGFloat.leastNonzeroMagnitude))
@@ -1279,8 +1218,6 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
     }
 }
 
-// MARK: - SwiftUI 包装（MKMapView 原生渲染：真机 iOS 26 唯一可靠路径）
-
 struct FootprintMapView: UIViewRepresentable {
     var dayReadStartedUptime: Double? = nil
     var daySnapshotReady = false
@@ -1290,7 +1227,6 @@ struct FootprintMapView: UIViewRepresentable {
     var workoutRoutes: [RouteLine]
     var markers: [PhotoCluster]
     var highlightedPhoto: MapPhotoHighlight?
-    /// 通过 DisplayLocationFilter 平滑/静止锁定后的地图位置。
     var stableLocation: CLLocationCoordinate2D?
     var track: [CLLocationCoordinate2D]
     var showPhotos: Bool
@@ -1300,9 +1236,7 @@ struct FootprintMapView: UIViewRepresentable {
     var themeColor: UIColor
     var contentToken: Int
     var renderedTrajectoryRevision: Int? = nil
-    /// 聚合标记版本：跨级切换时 +1 → 覆盖层数据更新（Morphing 动画）
     var markerToken: Int
-    /// 地图类型（standard/quiet/satellite/topographic）
     var mapType: String
     var globeMode: Bool
     var customSource: CustomMapSource?
@@ -1313,7 +1247,6 @@ struct FootprintMapView: UIViewRepresentable {
     var onMarkerTap: (PhotoCluster) -> Void
     var onHighlightedPhotoTap: (String) -> Void
     var onDoubleTap: () -> Void
-    /// 相机朝向偏离/回到正北（跨过 1.5° 阈值）时回调；驱动 MapScreen 自绘指北按钮显隐。
     var onHeadingChanged: (Bool) -> Void = { _ in }
     var nativeSystem: CoordinateReferenceSystem = .wgs84
     var calibrationLocations: [MapLocationObservation] = []
@@ -1365,40 +1298,30 @@ struct FootprintMapView: UIViewRepresentable {
         let mapView = MKMapView()
         mapView.delegate = context.coordinator
         context.coordinator.attachLifecycle(to: mapView)
-        // 地图瓦片到达前保持与启动页一致的深夜底色，避免冷启动或网络抖动时闪白。
         mapView.backgroundColor = MapBasePresentation.loadingBackground
-        // 视觉层级：地图作为空间背景（muted 降低道路/标签/色块权重，突出照片与轨迹）
         mapView.preferredConfiguration = MapBasePresentation.standardConfiguration(globeMode: false)
         mapView.pointOfInterestFilter = .excludingAll
         mapView.showsBuildings = MapBasePresentation.showsBuildings(for: mapType)
         mapView.showsTraffic = false
-        // 系统指南针默认出现在右上角，会与 MapScreen 的图层按钮重叠；
-        // 旋转状态下的「回正北」由 MapScreen 的自绘指北按钮承担。
         mapView.showsCompass = false
         mapView.overrideUserInterfaceStyle = .dark
-        // 普通浏览不直接显示 raw Core Location 蓝点，避免绕过
-        // DisplayLocationFilter。只在指南针跟随时由 MapKit 暂时接管。
         mapView.showsUserLocation = false
         #if DEBUG
         MapDebugLog.log("makeUIView 创建 (frame=\(mapView.bounds.size))")
         #endif
-        // 卫星图暗化蒙层：降低卫星影像视觉权重（四层视觉层级：照片>轨迹>地点>地图）
         let dimLayer = UIView(frame: mapView.bounds)
         dimLayer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         dimLayer.backgroundColor = UIColor.black.withAlphaComponent(0.32)
         dimLayer.isUserInteractionEnabled = false
-        dimLayer.isHidden = true   // 默认标准地图不需要
+        dimLayer.isHidden = true
         mapView.addSubview(dimLayer)
         context.coordinator.dimLayer = dimLayer
         let single = UITapGestureRecognizer(target: context.coordinator,
                                             action: #selector(MapCoordinator.handleTap(_:)))
-        // 纯净模式快捷手势：两指点按。不用双击——双击是地图缩放的标准手势
-        //（HIG Gestures），自绘双击会与 MapKit 内置放大同时触发。
         let chromeShortcut = UITapGestureRecognizer(target: context.coordinator,
                                                     action: #selector(MapCoordinator.handleChromeShortcut(_:)))
         chromeShortcut.numberOfTouchesRequired = 2
-        single.require(toFail: chromeShortcut)   // 两指快速点按时不让单击先触发
-        // 旁观手势：仅记录用户是否在拖动/缩放（区分程序化镜头移动），不拦截地图自身手势
+        single.require(toFail: chromeShortcut)
         let pan = UIPanGestureRecognizer(target: context.coordinator,
                                          action: #selector(MapCoordinator.noteUserGesture(_:)))
         let pinch = UIPinchGestureRecognizer(target: context.coordinator,
@@ -1452,9 +1375,6 @@ struct FootprintMapView: UIViewRepresentable {
             let displayed = MapCoordinatePresentation.display(
                 canonical, targetSystem: presentationSystem)
             c.lastPresentationSystem = presentationSystem
-            // During native tracking MapKit already owns the correctly framed
-            // camera. Reinterpreting that center as the old application frame
-            // would offset it a second time while the route frame is changing.
             if mapView.userTrackingMode == .none {
                 mapView.setCenter(CLLocationCoordinate2D(
                     latitude: displayed.latitude, longitude: displayed.longitude), animated: false)
@@ -1466,7 +1386,6 @@ struct FootprintMapView: UIViewRepresentable {
                                         latitude: $0.latitude, longitude: $0.longitude))
                                 })
 
-        // 1) 相机指令（幂等执行）
         if camera != c.lastCamera {
             c.lastCamera = camera
             switch camera {
@@ -1515,15 +1434,10 @@ struct FootprintMapView: UIViewRepresentable {
             }
         }
 
-        // 用户手势会让 MapKit 自动退出 tracking。每次 SwiftUI 更新都根据
-        // MapKit 的实际状态同步标注，不依赖可能滞后的 UI bool。
         c.updateStableLocation(
             on: mapView, coordinate: stableLocation.map(displayedCoordinate))
         c.calibrateNativeSystem(on: mapView)
 
-        // 2) 数据内容：按稳定 route id + presentation fingerprint 增量提交。
-        // 新 geometry 分批、隐藏预装；最后一个 batch 后同一主线程事务显现，
-        // 因而不会逐条出现，也不会在准备期间清空旧地图内容。
         if contentToken != c.lastContentToken {
             c.lastContentToken = contentToken
             c.lastShowDots = showDots
@@ -1561,7 +1475,6 @@ struct FootprintMapView: UIViewRepresentable {
             }
             if showLines != c.lastShowLines {
                 c.lastShowLines = showLines
-                // 一个 renderer 内保留描边/光晕/主线三次 stroke；开关只改 alpha。
                 setHistoricalLinesVisible(showLines, on: mapView, context: c)
             }
             if showWorkouts != c.lastShowWorkouts {
@@ -1574,8 +1487,6 @@ struct FootprintMapView: UIViewRepresentable {
             }
         }
 
-        // 2.5) 地图类型切换。自定义源会晚于 @AppStorage 恢复，因此配置指纹
-        // 必须包含源本身；不能只记住 custom:<id>，否则冷启动会漏装瓦片层。
         let mapConfigurationKey = [mapType, globeMode ? "globe" : "flat",
                                    customSource?.id.uuidString ?? "missing",
                                    customSource?.urlTemplate ?? "",
@@ -1599,7 +1510,6 @@ struct FootprintMapView: UIViewRepresentable {
                 c.baseTileOverlay = nil
             }
             if mapType == "topographic", let template = TopographicMapConfiguration.tileURLTemplate {
-                // 底层 Apple 地图仅作容错；MapTiler Outdoor v4 瓦片替换其内容。
                 mapView.preferredConfiguration = MapBasePresentation.standardConfiguration(
                     globeMode: globeMode
                 )
@@ -1638,12 +1548,10 @@ struct FootprintMapView: UIViewRepresentable {
             appLog.info("[Map] 配置切换 → \(typeName)")
         }
 
-        // 2.5) 聚合标记级别/视野变化（仅跨级触发）→ 画布更新 + Morphing 动画
         if markerToken != c.lastMarkerToken {
             c.lastMarkerToken = markerToken
             replacePhotoAnnotations(on: mapView, context: c)
         }
-        // 3) 实时轨迹（每次定位更新增量重建）
         if track.count != c.lastTrackCount {
             c.lastTrackCount = track.count
             replaceTrackLines(mapView, context: c)
@@ -1669,9 +1577,6 @@ struct FootprintMapView: UIViewRepresentable {
         mapView.addOverlay(overlay, level: .aboveLabels)
     }
 
-    /// 照片标注更新。full=true 用于数据真正变化（contentToken / 图层开关）；
-    /// full=false 用于视野/级别变化（markerToken），按 cluster.id 增量差分——
-    /// 只增删变化项，避免缩放跨级时清空全部缩略图造成闪烁与重复取图。
     private func replacePhotoAnnotations(on mapView: MKMapView, context c: MapCoordinator,
                                          full: Bool = false) {
         let existing = mapView.annotations.compactMap { $0 as? PhotoClusterAnnotation }
@@ -1731,7 +1636,6 @@ struct FootprintMapView: UIViewRepresentable {
         result.reserveCapacity(routes.count + workoutRoutes.count)
         let last = routes.count - 1
         for (i, route) in routes.enumerated() {
-            // 最近轨迹（时间最新）高亮：透明度/线宽提升一档，体现时间流动
             let isLatest = (i == last) && routes.count > 1
             let alpha = min(lineOpacity(route.freq) + (isLatest ? 0.35 : 0), 1.0)
             let width = lineWidth(route.freq) + (isLatest ? 1.6 : 0)
@@ -1788,7 +1692,6 @@ struct FootprintMapView: UIViewRepresentable {
             mix(Double(stroke.alpha).bitPattern)
             mix(Double(stroke.width).bitPattern)
         }
-        // Renderer 持有创建时的主题色；主题变化必须只替换对应 route presentation。
         mix(UInt64(bitPattern: Int64(themeColor.hash)))
         return value
     }
@@ -1854,8 +1757,6 @@ struct FootprintMapView: UIViewRepresentable {
 
             for item in stagedDesired {
                 guard !Task.isCancelled, c.routePresentationGeneration == generation else { return }
-                // The overlay is immutable before registration. Build its bounds and
-                // spatial index off the main actor; MapKit attachment stays on main.
                 let preparation = Task.detached(priority: .userInitiated) {
                     GroupedRouteOverlay(entries: item.entries, tag: item.tag)
                 }
@@ -1952,7 +1853,6 @@ struct FootprintMapView: UIViewRepresentable {
                             tag: 1, to: mapView, context: c)
     }
 
-    /// 专业运动地图三次 stroke：视觉参数与顺序不变，但只创建一个共享 geometry overlay。
     private func addProfessionalLine(_ coordinates: [CLLocationCoordinate2D], alpha: CGFloat,
                                      width: CGFloat, tag: Int, to mapView: MKMapView,
                                      context c: MapCoordinator) {
@@ -1969,7 +1869,6 @@ struct FootprintMapView: UIViewRepresentable {
         mapView.addOverlay(overlay, level: .aboveLabels)
     }
 
-    /// 与 SwiftUI 版一致的频次样式
     private func lineOpacity(_ freq: Int) -> CGFloat {
         switch freq {
         case 4: return 0.95
@@ -1989,8 +1888,6 @@ struct FootprintMapView: UIViewRepresentable {
     }
 }
 
-// MARK: - 协调器
-
 private final class ReviewPhotoHighlightAnnotation: NSObject, MKAnnotation {
     dynamic var coordinate: CLLocationCoordinate2D
     let assetID: String
@@ -2008,7 +1905,6 @@ private final class WeakReviewPhotoHighlightView: @unchecked Sendable {
     init(_ value: ReviewPhotoHighlightAnnotationView) { self.value = value }
 }
 
-/// 独立于聚合索引的目的地标记：先展示占位，再异步换成这张照片的缩略图。
 private final class ReviewPhotoHighlightAnnotationView: MKAnnotationView {
     private let preview = UIImageView()
     private let stem = UIView()
@@ -2095,8 +1991,6 @@ private final class ReviewPhotoHighlightAnnotationView: MKAnnotationView {
     }
 }
 
-/// 地图普通浏览时的定位点。坐标已经过 DisplayLocationFilter，
-/// 不使用 MKUserLocation，否则系统会再次直接展示 raw GPS 抖动。
 private final class StableLocationAnnotation: NSObject, MKAnnotation {
     @objc dynamic var coordinate: CLLocationCoordinate2D
 
@@ -2161,13 +2055,9 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
     fileprivate var pendingRouteGroupOverlayIDs: Set<ObjectIdentifier> = []
     var routePresentationGeneration = 0
     var routePresentationTask: Task<Void, Never>?
-    /// 原生足迹点覆盖层，与 MapKit 底图共用变换。
     var dotsOverlay: FootprintDotsOverlay?
-    /// 卫星图暗化蒙层
     var dimLayer: UIView?
-    /// 当前自定义瓦片底图。
     var baseTileOverlay: MKTileOverlay?
-    /// 静谧样式的底图压暗层；始终位于应用数据覆盖层之下。
     var quietWashOverlay: QuietMapWashOverlay?
     var lastMapConfigurationKey = ""
     private var reviewHighlight: ReviewPhotoHighlightAnnotation?
@@ -2290,7 +2180,6 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         pendingRouteGroupPresentations.removeAll()
     }
 
-    /// 路线创建时即插入目标层级。所有锚点都在 aboveLabels，避免跨 level 的索引交换。
     fileprivate func insertRouteGroupOverlay(
         _ overlay: GroupedRouteOverlay, groupID: String,
         desiredGroupOrder: [String], on mapView: MKMapView
@@ -2389,8 +2278,6 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         #endif
     }
 
-    // MARK: MKMapViewDelegate
-
     func calibrateNativeSystem(on mapView: MKMapView,
                                nativeLocation: CLLocation? = nil, now: Date = Date()) {
         guard parent.calibrationEnabled, parent.usesNativeBasemap else {
@@ -2416,8 +2303,6 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
             raw: raw, native: observation)
         guard let system else { return }
         NativeMapPresentationEvidence.record(system, now: now)
-        // Delegate callbacks can occur during updateUIView. Publish after that
-        // transaction; all layers then rebuild with the same presentation frame.
         Task { @MainActor [weak self] in
             guard let self, self.parent.usesNativeBasemap,
                   self.nativeCalibration.confirmedSystem == system else { return }
@@ -2432,7 +2317,6 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
                 || now.timeIntervalSince(lastCalibrationDiagnosticAt) >= 5 else { return }
         lastCalibrationDiagnosticReason = reason
         lastCalibrationDiagnosticAt = now
-        // Persist scalar evidence only; no position or historical route is kept.
         var values: [String: Any] = ["reason": reason,
             "checkedAt": now.timeIntervalSince1970,
             "standardSampleCount": parent.calibrationLocations.count,
@@ -2548,8 +2432,6 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
     }
 
     func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
-        // MapKit 可能因焦点/标注刷新触发 didSelect；禁止从这里打开 Review。
-        // 照片组只能由 handleTap 中确认的用户点击触发。
         guard view.annotation is PhotoClusterAnnotation else { return }
         mapView.deselectAnnotation(view.annotation, animated: false)
     }
@@ -2561,25 +2443,19 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         }
     }
 
-    /// 镜头变化：画布重画（标记跟随地图连续移动）+ 节流回调级别切换
     func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
         updatePhotoMarkerSizes(on: mapView)
-        // 朝向跨过阈值才回调，避免旋转动画期间逐帧触发 SwiftUI 状态更新。
         let rotated = abs(mapView.camera.heading) > 1.5
         if rotated != lastReportedRotated {
             lastReportedRotated = rotated
             parent.onHeadingChanged(rotated)
         }
         let now = Date()
-        // 拖动期间只更新地理投影，不重新选择聚合层级或替换照片组。
-        // 否则边拖边重新聚合，会让照片看起来相对路线自行移动。
         if !userInteracting, now.timeIntervalSince(lastRegionTime) > 0.25 {
             lastRegionTime = now
             parent.onRegionChanged(parent.canonicalRegion(mapView.region))
         }
     }
-
-    // MARK: 旁观手势（记录用户是否正在操作地图）
 
     private(set) var userInteracting = false
     private var lastPanEndedAt = Date.distantPast
@@ -2600,7 +2476,6 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
             activeGestures.remove(gestureID)
             userInteracting = !activeGestures.isEmpty
             if !userInteracting, let mapView = g.view as? MKMapView {
-                // 地图停止后一次性刷新可见聚合，锚点切换不会发生在手指拖动过程中。
                 lastRegionTime = Date()
                 parent.onCameraMoved(parent.canonicalCoordinate(mapView.centerCoordinate))
                 parent.onRegionChanged(parent.canonicalRegion(mapView.region))
@@ -2613,18 +2488,13 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         }
     }
 
-    // MARK: 两指点按（纯净模式快捷切换，替代与缩放冲突的双击）
-
     @objc func handleChromeShortcut(_ g: UITapGestureRecognizer) {
         guard g.state == .ended else { return }
         parent.onDoubleTap()
     }
 
-    // MARK: 点击（命中聚合标记 → 标记回调；否则地图坐标 → 探索回调）
-
     @objc func handleTap(_ g: UITapGestureRecognizer) {
         guard g.state == .ended, let mapView = g.view as? MKMapView else { return }
-        // 独立旁观 pan 与 MapKit 手势同时识别，屏蔽拖动结束瞬间残留的 tap。
         guard Date().timeIntervalSince(lastPanEndedAt) > 0.12 else { return }
         let loc = g.location(in: mapView)
         if let highlight = reviewHighlight,
@@ -2633,7 +2503,6 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
             parent.onHighlightedPhotoTap(highlight.assetID)
             return
         }
-        // 只有这条明确用户 tap 路径允许打开照片组 Review。
         if let hit = mapView.annotations.compactMap({ annotation -> (PhotoClusterAnnotation, CGFloat)? in
             guard let photo = annotation as? PhotoClusterAnnotation,
                   let view = mapView.view(for: annotation),

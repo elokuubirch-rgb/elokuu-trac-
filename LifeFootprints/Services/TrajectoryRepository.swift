@@ -12,9 +12,6 @@ enum TrajectoryCachePublicationPolicy {
 }
 
 enum TrajectoryReadPagingPolicy {
-    /// WorkoutRoutePoint 包含多个 String/Optional 字段；真机 170 万行冷读时，
-    /// 5k 批次把 SwiftData 的瞬时模型图控制在更低峰值。Apple 的 enumerate
-    /// 默认同样为 5k；这里只影响 I/O 分批，不影响排序或结果。
     static let batchSize = 5_000
 
     static func batchCount(forRowCount rowCount: Int) -> Int {
@@ -27,7 +24,6 @@ enum TrajectoryReadPagingPolicy {
     }
 }
 
-/// SwiftData 只负责提供原始记录；轨迹会话、分段和质量全部由领域 Builder 生成。
 struct TrajectoryRepository {
     let container: ModelContainer
     let persistentCache: PersistentTrajectoryCache
@@ -135,10 +131,6 @@ struct TrajectoryRepository {
         #endif
     }
 
-    /// Reuses unchanged HealthKit trajectories from the previous content-addressed
-    /// generation. A complete revision journal scopes GPS reads to explicit sessions;
-    /// legacy edits and CSV changes rebuild footprints. Uncertainty falls back to
-    /// the existing full rebuild without publishing a partial cache.
     func loadIncremental(
         from stale: StaleTrajectoryCacheSnapshot,
         revisionDefaults: UserDefaults = .standard
@@ -167,9 +159,6 @@ struct TrajectoryRepository {
         let cachedByWorkout = Dictionary(uniqueKeysWithValues: cachedHealth.map {
             ($0.sessionID, $0)
         })
-        // Interrupted/legacy imports can have points without a RouteRecord.
-        // Use the same route-start inventory as the full reader, otherwise these
-        // workouts are excluded and reconciliation needlessly rereads the entire store.
         let routeStarts = try inventory.fetch(FetchDescriptor<WorkoutRoutePoint>(
             predicate: #Predicate { $0.pointIndex == 0 }))
         let recordedRouteIDs = Set(routeRecords.map(\.routeID))
@@ -185,8 +174,6 @@ struct TrajectoryRepository {
             $0.createdAt > stale.createdAt ? $0.workoutID : nil
         })
         changedWorkoutIDs.formUnion(currentWorkoutIDs.subtracting(cachedByWorkout.keys))
-        // Missing metadata has no trustworthy update timestamp: reload that workout
-        // instead of assuming its cached coordinates are current.
         changedWorkoutIDs.formUnion(unrecordedWorkoutIDs)
         for (workoutID, cached) in cachedByWorkout {
             if !currentWorkoutIDs.contains(workoutID)
@@ -373,8 +360,6 @@ struct TrajectoryRepository {
         return (accumulator.finish(), rowCount)
     }
 
-    /// Route 是 HealthKit 的稳定持久边界。逐 Route 排序与全库 timestamp 排序
-    /// 生成相同的 Route 内点序，同时把 SQL sort 峰值从 170 万行降到单条路线。
     private func enumerateWorkoutRouteRowsByRoute(
         accumulator: WorkoutTrajectoryAccumulator,
         workoutIDs: Set<String>? = nil
@@ -386,9 +371,6 @@ struct TrajectoryRepository {
             workoutIDs == nil || workoutIDs?.contains(record.workoutID) == true
                 ? record.routeID : nil
         })
-        // HealthKit 写入被中断、旧版本迁移或测试夹具可能只留下 route points。
-        // pointIndex == 0 是便宜且稳定的 route inventory，不需要重新对全库做
-        // timestamp 排序；与 WorkoutRouteRecord 合并后仍按每条 route 原有时间顺序读取。
         let routeStarts = try inventoryContext.fetch(FetchDescriptor<WorkoutRoutePoint>(
             predicate: #Predicate { $0.pointIndex == 0 }))
         routeIDSet.formUnion(routeStarts.compactMap { row in
@@ -421,8 +403,6 @@ struct TrajectoryRepository {
                 }
             }
         }
-        // 老数据允许 routeID 为 nil。单独读取这个通常为空的小集合，既保留旧语义，
-        // 又避免把 170 万条有 routeID 的记录放进一次全局 SQL sort。
         if workoutIDs == nil {
             try autoreleasepool {
                 let context = ModelContext(container)
@@ -455,8 +435,6 @@ struct TrajectoryRepository {
     }
 
     #if DEBUG
-    /// 诊断专用：逐 Route 排序，避免 170 万行全局 SQL sort 在首个 callback 前
-    /// 就耗尽内存。仅输出匿名计数，不构造或返回任何产品路线。
     private func auditWorkoutRouteRows(
         accumulator: WorkoutTrajectoryAccumulator
     ) throws -> (trajectories: [Trajectory], rowCount: Int) {
@@ -519,7 +497,6 @@ struct TrajectoryRepository {
     }
     #endif
 
-    /// Repository 失败时的语义保真 fallback；仍分页，绝不一次物化全库 @Model。
     func loadWorkoutSnapshotsFallback() throws -> [FootprintSnapshot] {
         var result: [FootprintSnapshot] = []
         var metadataPool = FootprintSnapshotMetadataPool()
@@ -552,9 +529,6 @@ struct TrajectoryRepository {
             speed: row.speed, course: row.course)
     }
 
-    /// Read complete source sessions/workouts intersecting a bounded window.
-    /// Complete units preserve cross-midnight segment IDs, quality and conflict
-    /// preferences. This result must never be published as the full cache.
     func loadResolved(overlapping interval: DateInterval) throws -> TrajectoryResolution {
         try loadScopedSources(overlapping: interval).resolution
     }
@@ -578,7 +552,6 @@ struct TrajectoryRepository {
         var completeGPS: [TrajectorySample] = []
         if !gps.isEmpty {
             if gps.contains(where: { $0.sessionID == nil }) {
-                // Legacy inferred sessions need their original full context.
                 completeGPS = try loadFootprintSamples(FetchDescriptor<FootprintPoint>(
                     predicate: #Predicate { $0.sourceRaw == "gps" }, sortBy: [SortDescriptor(\.timestamp)]))
             } else {
@@ -604,7 +577,6 @@ struct TrajectoryRepository {
         context.autosaveEnabled = false
         let workouts = try context.fetch(FetchDescriptor<WorkoutRecord>())
         var workoutIDs = Set(workouts.filter { $0.startDate < end && $0.endDate >= start }.map(\.healthKitUUID))
-        // Include interrupted/legacy imports that have no workout summary.
         try context.enumerate(FetchDescriptor<WorkoutRoutePoint>(
             predicate: #Predicate { $0.timestamp >= start && $0.timestamp < end }),
             batchSize: TrajectoryReadPagingPolicy.batchSize) { row in
@@ -692,9 +664,6 @@ struct TrajectoryRepository {
         if action == .exact, usesSharedPersistentCache {
             TrajectoryResolutionCache.shared.store(resolution, for: readRevision)
         }
-        // GPS may append every minute while a large history is loading. Preserve
-        // the work under its OLD revision so the next refresh can reuse Health data.
-        // Never label this result as current; destructive changes reject it above.
         let saved = persistentCache.save(resolution, dataRevision: readRevision,
                                          sourceReadStartedAt: sourceReadStartedAt)
         #if DEBUG
@@ -711,7 +680,6 @@ private enum PerformanceDiagnosticsRouteAudit {
 }
 #endif
 
-/// 地图重建期间复用解析结果；任何数据导入/删除通知都会显式失效。
 final class TrajectoryResolutionCache: @unchecked Sendable {
     static let shared = TrajectoryResolutionCache()
     private let lock = NSLock()
@@ -758,9 +726,6 @@ final class TrajectoryResolutionCache: @unchecked Sendable {
         }
     }
 
-    /// 地图已把解析结果物化成长期显示快照和短期空间索引后，释放体积很大的
-    /// trajectories/points 对象图。持久 v2 缓存仍保留，后续确需重载时结果不变。
-    /// revision 条件避免旧加载任务误清除较新的内存结果。
     func discardTransientValue(for revision: Int) {
         lock.withLock {
             guard storedRevision == revision else { return }
@@ -777,7 +742,6 @@ final class TrajectoryResolutionCache: @unchecked Sendable {
         }
     }
 
-    /// 同一个持久 revision 即使被重复投递，也只执行一次失效。
     func invalidate(for revision: Int) {
         lock.withLock {
             guard lastInvalidatedRevision != revision else { return }

@@ -1,7 +1,6 @@
 import Foundation
 
 extension Notification.Name {
-    /// 仅在已提交、会改变用户可见数据的事务后发送。
     static let dataRevisionChanged = Notification.Name("dataRevisionChanged")
 }
 
@@ -28,7 +27,6 @@ struct DataRevisionChange: Sendable {
     let reason: String
 }
 
-/// 持久、分域的数据版本。Service 执行完成不等于数据改变；只有成功提交可见数据后才递增。
 enum DataRevisionStore {
     private static let lock = NSLock()
     private static let trajectoryKey = "dataRevision.trajectory.v1"
@@ -40,8 +38,6 @@ enum DataRevisionStore {
     private static let displaySafetyKey = "dataRevision.displaySafety.v1"
     private static let mapDayInputsKey = "dataRevision.mapDayInputs.v1"
 
-    /// Only journal-backed GPS appends can be overlaid without querying SwiftData.
-    /// Every other point/source mutation invalidates the independent day projection.
     static func mapDayInputRevision(defaults: UserDefaults = .standard) -> Int {
         lock.withLock { defaults.integer(forKey: mapDayInputsKey) }
     }
@@ -54,7 +50,6 @@ enum DataRevisionStore {
         lock.withLock { snapshotUnlocked(defaults: defaults) }
     }
 
-    /// nil means an unknown/legacy edit, CSV import, or missing journal boundary.
     static func changedGPSSessions(after previous: Int, through current: Int,
                                    defaults: UserDefaults = .standard) -> Set<String>? {
         lock.withLock {
@@ -122,7 +117,6 @@ enum DataRevisionStore {
             PerformanceDiagnostics.count("dataImported.post.total")
             #endif
             NotificationCenter.default.post(name: .dataRevisionChanged, object: change)
-            // 兼容仍依赖旧通知的非性能关键路径；性能消费者只监听 dataRevisionChanged。
             NotificationCenter.default.post(name: .dataImported, object: change)
         }
         if Thread.isMainThread { post() } else { DispatchQueue.main.async(execute: post) }
@@ -138,7 +132,6 @@ enum DataRevisionStore {
     }
 }
 
-/// HealthKit 的同步完成与轨迹可见数据改变必须是两个独立语义。
 enum HealthSyncInvalidationPolicy {
     static func domains(workoutInsertedOrUpdated: Bool, workoutDeleted: Bool,
                         routeInsertedOrUpdated: Bool, routeDeleted: Bool)

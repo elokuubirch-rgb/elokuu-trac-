@@ -1,7 +1,5 @@
 import Foundation
 
-/// A silence check can run only while the process is executing. It also runs
-/// at real foreground/wakeup opportunities; it is not a promise to wake iOS.
 public struct LocationContinuityPolicy: Sendable {
     public struct Configuration: Sendable {
         public var movingTimeout: TimeInterval

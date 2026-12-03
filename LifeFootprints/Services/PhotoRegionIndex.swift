@@ -1,6 +1,5 @@
 import Foundation
 
-/// Immutable IDs and aggregates may cross actors; PhotoRecord instances may not.
 struct PhotoRegionIndex: Sendable {
     struct Region: Sendable {
         let name: String
@@ -14,7 +13,6 @@ struct PhotoRegionIndex: Sendable {
     static func build(records: [PhotoRecord], hidden: Set<String>) throws -> Self {
         var ids: [String: [String: [String]]] = [:]
         var totals: [String: [String: (count: Int, lat: Double, lon: Double)]] = [:]
-        // One sort serves every level, preserving timestamp order within regions.
         let ordered = records.filter { !hidden.contains($0.localIdentifier) }
             .sorted { $0.timestamp < $1.timestamp }
         for (offset, record) in ordered.enumerated() {

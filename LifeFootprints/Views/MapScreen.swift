@@ -3,13 +3,10 @@ import MapKit
 import SwiftData
 import UIKit
 
-/// 一条足迹折线（按频次着色）
 struct RouteLine: Identifiable {
-    /// 跨 SwiftUI / MapKit 更新保持稳定；内容变化由 `contentFingerprint` 单独判断。
     let id: String
     let freq: Int
     let isWorkout: Bool
-    /// 与 canonical/raw 数据分离的纯派生显示 geometry；在后台 route 构建阶段生成。
     let renderGeometry: ZoomAwareRouteGeometry
 
     let contentFingerprint: UInt64
@@ -71,7 +68,6 @@ struct RouteLine: Identifiable {
     }
 }
 
-/// 点模式下的足迹点（带频次：密度=去得多频繁）
 struct FootprintDot: Identifiable {
     let id: Int
     let lat: Double
@@ -98,13 +94,9 @@ struct FootprintSourceCounts: Equatable, Sendable {
     }
 }
 
-/// 地图照片标记快照（含已解码缩略图；后台构建）— 已由分级聚合 PhotoCluster 取代
-
-/// 快照全局缓存：MapScreen 重建（切标签页）后立即显示上次数据，后台刷新无感
 enum SnapshotCache {
     static var pointSnapshots: [FootprintSnapshot] = []
     static var sourceCounts = FootprintSourceCounts()
-    /// 只在完成一份新的 point snapshot materialization 后递增。
     static var pointSnapshotGeneration = 0
     static var clusterIndex: ClusterIndex?
     static var clusterScope: MapTimeScope?
@@ -126,13 +118,10 @@ enum SnapshotCache {
     }
 }
 
-/// 足迹地图：深色底图 + 频次高亮足迹 + 照片标记 + 时间轴 + 实时定位。
-/// 数据全部后台快照化：首帧零重活，万级数据不卡看门狗。
 struct MapScreen: View {
     @Environment(\.locale) private var locale
     @AppStorage("appLanguage") private var appLanguageRaw = AppLanguage.simplifiedChinese.rawValue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    // 不声明 @Query：13 万条主线程 fetch 会拖慢启动与重建；数据变化由 .dataImported 通知驱动
     @AppStorage("theme") private var themeRaw = AppTheme.crimson.rawValue
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
@@ -144,12 +133,9 @@ struct MapScreen: View {
     @State private var isBootstrapping = false
     @State private var originalPhotoReadTask: Task<Void, Never>?
 
-    // MARK: - 状态
-
     @State private var monthIndex: Double = 0
     @State private var minMonthIndex: Double = 0
     @State private var maxMonthIndex: Double = 0
-    /// 点模式默认开启（一生足迹逻辑：点密度=频次）；线与点可同时显示
     @State private var showDots = true
     @State private var showLines = true
     @State private var showWorkouts = true
@@ -162,24 +148,16 @@ struct MapScreen: View {
     @State private var displayedScope: MapTimeScope?
     @State private var photoScope: MapTimeScope?
     @State private var selectedPhotoRegion: MKCoordinateRegion?
-    /// 原生地图相机指令（单向：SwiftUI 发指令，MKMapView 执行）
     @State private var cameraCommand: MapCameraCommand = .none
     @State private var followsUser = false
     @State private var tapToast: String?
-    /// 底部照片架（点击照片标记弹出，Apple Maps 地点卡风格）
     private let tapHaptic = UIImpactFeedbackGenerator(style: .light)
-    /// 数据版本号：快照重载完成 +1，驱动原生图层重建
     @State private var reloadVersion = 0
-    /// 启动时是否已定位到数据全貌（防止快照加载期间用户操作被覆盖）
     @State private var hasPositioned = false
-    /// 足迹百分位包围盒（后台计算，供启动视野）
     @State private var dataRegion: MKCoordinateRegion?
-    /// 聚合级别切换时的跨度（级别边界迟滞）
-    /// 上次聚合计算的中心（平移超过视野 60% 触发补齐）
     @State private var lastClusterCenter: CLLocationCoordinate2D?
     @State private var clusterViewportGeneration = 0
     @State private var navigationFocusPending = false
-    /// 纯净模式（由 MainTabView 持有；两指点按地图 / 双击「地图」Tab / 图层菜单切换，单击地图恢复）
     @Binding var chromeHidden: Bool
     @Bindable var navigation: AppNavigationCoordinator
     @AppStorage("mapType") private var mapTypeRaw = "standard"
@@ -187,7 +165,6 @@ struct MapScreen: View {
     private var nativeMapSystem: CoordinateReferenceSystem { navigation.nativeMapSystem }
     @State private var cameraPitch: Double = 0
     @State private var headingFollowEnabled = false
-    /// 相机朝向是否偏离正北（FootprintMapView 回调；驱动自绘指北按钮显隐）
     @State private var mapIsRotated = false
     @State private var highlightedReviewPhoto: MapPhotoHighlight?
     @State private var globeMode = false
@@ -197,17 +174,13 @@ struct MapScreen: View {
     @State private var pendingLocationAction: PendingLocationAction?
     @State private var layerMenuVisible = false
     #if DEBUG
-    /// P0 验证：统计 body 求值频率（5 秒窗口写入 map_debug.txt）。
-    /// 必须是 @State：普通 let 会随 struct 重建而重置，永远等不到 5 秒窗口。
     @State private var bodyDiag = MapBodyDiag()
     #endif
 
-    // 后台快照（UI 只消费值类型）
     @State private var pointSnapshots: [FootprintSnapshot] = []
     @State private var clusterIndex: ClusterIndex?
     @State private var clusterMarkers: [PhotoCluster] = []
     @State private var clusterLevel: PhotoCluster.Level = .province
-    /// 聚合标记版本：镜头级别/区域变化 → +1 驱动原生标注重建
     @State private var markerToken = 0
     @State private var monthStarts: [Date] = []
     @State private var statsCache = FootprintStats()
@@ -256,21 +229,15 @@ struct MapScreen: View {
             nativeSystem: nativeMapSystem)
     }
 
-    // MARK: - 时间轴（基于缓存月份）
-
     private var months: [Date] { monthStarts }
 
     private var displayTimeScope: MapTimeScope {
         timeScope.resolved(now: scopeReferenceDate)
     }
 
-    /// 时间轴过滤 + 万级数据降采样（>2500 按步长抽样，保持时间序）与线/点图层
-    /// 全部由后台任务重算后缓存（P0：body 求值零重活，见 DerivedLayers）。
-    // MARK: - 派生图层缓存（P0-2）
-
     private struct DerivedKey: Equatable {
         var reloadVersion: Int
-        var monthIndex: Int        // 取整后的月份（滑块连续微调不触发重算）
+        var monthIndex: Int
         var monthCount: Int
         var scope: MapTimeScope
         var snapshotCount: Int
@@ -295,7 +262,6 @@ struct MapScreen: View {
     }
 
     @State private var derivedLayers = DerivedLayers()
-    /// 派生图层版本：重算落地后 +1，驱动原生图层重建（contentToken 的组成部分）
     @State private var derivedVersion = 0
     @State private var derivedKey = DerivedKey(reloadVersion: -1, monthIndex: -1,
                                                monthCount: -1, scope: .all, snapshotCount: -1,
@@ -316,7 +282,6 @@ struct MapScreen: View {
                    roadMatchVersion: roadMatchVersion)
     }
 
-    /// 同一范围刷新时保留图层；换日期时不展示上一个日期的几何。
     private func scheduleDerivedRebuild(_ key: DerivedKey) {
         guard scenePhase != .background, ready else { return }
         guard key != derivedKey else { return }
@@ -386,7 +351,6 @@ struct MapScreen: View {
         })
     }
 
-    /// 只匹配当天最近的 GPS 段。匹配过程可取消，数据版本变化后旧结果不得发布。
     private func scheduleRoadMatching(trajectories: [Trajectory],
                                       activityPlan: RecordedActivityPlan,
                                       revision: Int) {
@@ -432,7 +396,6 @@ struct MapScreen: View {
         }
     }
 
-    /// 纯函数：输入快照 + 时间窗口 → 全部图层（任意线程执行，不触碰任何状态）
     nonisolated static func computeDerivedLayers(snapshots sourceSnapshots: [FootprintSnapshot],
                                                          cutoff: Date?, scope: MapTimeScope,
                                                          showLines: Bool,
@@ -457,9 +420,6 @@ struct MapScreen: View {
             (cutoff.map { date < $0 } ?? true)
                 && (interval.map { date >= $0.start && date < $0.end } ?? true)
         }
-        // pointSnapshots 在进入页面状态前已经按时间排序。这里用两次只读扫描
-        // 代替百万级 filtered/auto/workout 三份值数组；筛选谓词、顺序及最终
-        // RouteLine 均保持不变。
         let isInWindow: (FootprintSnapshot) -> Bool = {
             includesDate($0.t)
         }
@@ -482,8 +442,6 @@ struct MapScreen: View {
         layers.visible = visible
         layers.region = boundsRegion(visible)
 
-        // 只有真实采样源可进入折线。历史 photo/csv/manual 点即使仍在数据库，
-        // 也不能连接成 Personal Trajectory。
         let autoRoutes = makeRoutes(
             from: snapshots, workout: false,
             presentationSystem: presentationSystem,
@@ -551,7 +509,6 @@ struct MapScreen: View {
         let dotSnapshots = MapLayerSemantics.footprintDots(
             visible, workoutSourceVisible: showWorkouts)
         let buckets = freqBuckets(of: dotSnapshots)
-        // 流畅优先：≤600 点采样（保持密度观感）
         let step = max(1, dotSnapshots.count / 600)
         var dots: [FootprintDot] = []
         for (index, s) in dotSnapshots.enumerated() where index % step == 0 {
@@ -578,7 +535,6 @@ struct MapScreen: View {
         ResolvedFootprintProjection.load(from: points, matching: footprintOriginalIDs)
     }
 
-    /// 频次表（每次构建一次，调用方持有）
     nonisolated private static func freqBuckets(of snaps: [FootprintSnapshot]) -> [Int: Int] {
         var dict: [Int: Int] = [:]
         for s in snaps {
@@ -623,7 +579,6 @@ struct MapScreen: View {
 
         func flush() {
             guard !Task.isCancelled else { return }
-            // 两个连续采样点已经能确定一条短路段；单点仍不成线。
             guard currentCoordinates.count >= 2, let first = firstSnapshot else {
                 currentCoordinates = []
                 currentFrequencySum = 0
@@ -666,8 +621,6 @@ struct MapScreen: View {
             if let p = prev {
                 let gap = s.t.timeIntervalSince(p.t)
                 let dist = GeoMath.distanceMeters(from: (p.lat, p.lon), to: (s.lat, s.lon))
-                // 真实轨迹判据：45 分钟内移动 ≤3km（步行/骑行/驾车的连续记录）
-                // 超界即断线——不同城市/时段的点绝不相连（消除杂乱蜘蛛网）
                 let crossedDomainBoundary = MapLayerSemantics.crossesTrajectoryBoundary(p, s)
                 let legacyNeedsInference = !MapLayerSemantics.hasExplicitTrajectoryBoundary(p, s)
                 if crossedDomainBoundary || (legacyNeedsInference
@@ -703,7 +656,6 @@ struct MapScreen: View {
                   let matched = matchedSegments[bridge.id], matched.usesRoadGeometry,
                   Set(matched.attachments.map(\.pointID))
                     == Set([bridge.from.id, bridge.to.id]) else { return nil }
-            // Reuse the exact same attachment as the displayed recorded dot.
             let from = attachedCoordinates[bridge.from.id] ?? RoadGeometryCoordinate(
                 latitude: bridge.from.latitude,
                 longitude: bridge.from.longitude)
@@ -732,7 +684,6 @@ struct MapScreen: View {
             longitude: snapshot.lon, timestamp: snapshot.t)
     }
 
-    // body 只读缓存，零重算
     private var scopeGeometryIsCurrent: Bool {
         displayedScope == displayTimeScope && (!isDayScope ||
             (displayedSafetyRevision == DataRevisionStore.displaySafetyRevision()
@@ -742,12 +693,8 @@ struct MapScreen: View {
     private var routes: [RouteLine] { scopeGeometryIsCurrent ? derivedLayers.routes : [] }
     private var workoutRoutes: [RouteLine] { scopeGeometryIsCurrent ? derivedLayers.workoutRoutes : [] }
 
-    /// 点视图：频次越高点越大越亮，高频带光晕（一生足迹的核心观感）
-    /// （原生 MKMapView 中由 DotOverlayRenderer 等价绘制）
-
     private var autoRegion: MKCoordinateRegion {
         if let region = dataRegion { return region }
-        // 启动缓存：上次数据视野（快照就绪前也能立即定位到数据区，无两次跳转）
         let ud = UserDefaults.standard
         if let lat = ud.object(forKey: "lastRegionLat") as? Double,
            let lon = ud.object(forKey: "lastRegionLon") as? Double,
@@ -760,14 +707,11 @@ struct MapScreen: View {
             span: MKCoordinateSpan(latitudeDelta: 8, longitudeDelta: 8))
     }
 
-    /// 百分位包围盒（剔除 ±1% 离群坐标，防止坏点撑爆视野；后台线程调用）
     nonisolated static func boundsRegion(_ snaps: [FootprintSnapshot]) -> MKCoordinateRegion? {
         guard !snaps.isEmpty else { return nil }
         let lats = snaps.map { $0.lat }.sorted()
         let lons = snaps.map { $0.lon }.sorted()
         let lo = min(Int(Double(snaps.count) * 0.01), snaps.count / 2)
-        // 单点数据时原算法会得到 hi=1 并越界。把上界夹在最后一个合法下标；
-        // 两点及以上时结果与原百分位算法完全一致。
         let hi = min(max(snaps.count - 1 - lo, lo + 1), snaps.count - 1)
         let minLat = lats[lo], maxLat = lats[hi]
         let minLon = lons[lo], maxLon = lons[hi]
@@ -777,8 +721,6 @@ struct MapScreen: View {
                 latitudeDelta: max(maxLat - minLat, 0.02) * 1.4,
                 longitudeDelta: max(maxLon - minLon, 0.02) * 1.4))
     }
-
-    // MARK: - 样式
 
     private func lineOpacity(_ freq: Int) -> Double {
         switch freq {
@@ -798,17 +740,12 @@ struct MapScreen: View {
         }
     }
 
-    // MARK: - Body
-
     var body: some View {
         #if DEBUG
         let _ = PerformanceDiagnostics.event("MapScreen.body")
         let _ = bodyDiag.tick()
         #endif
         ZStack(alignment: .top) {
-            // 原生 MKMapView 包装：点/线覆盖层 + 照片标注视图全部走 Apple 自家 UIKit 渲染，
-            // 真机 iOS 26 稳定显示，拖动/缩放零 SwiftUI 重建开销。
-            // ignoresSafeArea：边缘到边缘全屏（UIViewRepresentable 不像 SwiftUI Map 会自动全屏）
             FootprintMapView(
                 dayReadStartedUptime: dayReadStartedUptime,
                 daySnapshotReady: isDayScope && scopeGeometryIsCurrent && ready,
@@ -818,10 +755,7 @@ struct MapScreen: View {
                 workoutRoutes: workoutRoutes,
                 markers: photoScope == displayTimeScope ? clusterMarkers : [],
                 highlightedPhoto: highlightedReviewPhoto,
-                // 普通浏览只显示 DisplayLocationFilter 的稳定位置；
-                // 指南针跟随期间由 MapKit 暂时接管系统蓝点。
                 stableLocation: LocationService.shared.location?.coordinate,
-                // Current Location 不能自动形成实时历史线。
                 track: [],
                 showPhotos: showPhotos,
                 showDots: showDots,
@@ -844,8 +778,6 @@ struct MapScreen: View {
                 },
                 onDoubleTap: toggleChrome,
                 onHeadingChanged: { mapIsRotated = $0 },
-                // Publish the camera, photos and location marker in the same
-                // frame as the completed geometry, including during async rebuild.
                 nativeSystem: (dots.isEmpty && routes.isEmpty && workoutRoutes.isEmpty)
                     ? nativeMapSystem : derivedLayers.presentationSystem,
                 calibrationLocations: LocationService.shared.mapCalibrationLocations,
@@ -858,7 +790,6 @@ struct MapScreen: View {
                 #if DEBUG
                 PerformanceDiagnostics.event("MapScreen.mapView.onAppear")
                 #endif
-                // 仅首次出现时定位到数据全貌（防止每次切回标签页都跳镜头）
                 if !hasPositioned {
                     cameraCommand = .region(autoRegion, animated: false)
                 }
@@ -873,7 +804,6 @@ struct MapScreen: View {
                 LocationService.shared.start()
             }
             .onReceive(NotificationCenter.default.publisher(for: .photoRegionsUpdated)) { _ in
-                // 逆地理有进展 → 重载快照，照片标记渐进出现
                 #if DEBUG
                 PerformanceDiagnostics.event("photoRegionsUpdated.receive.MapScreen")
                 PerformanceDiagnostics.count("MapScreen.reload.requested")
@@ -881,7 +811,6 @@ struct MapScreen: View {
                 schedulePhotoReload()
             }
 
-            // 顶栏（纯净模式隐藏）
             if !chromeHidden {
             HStack(alignment: .top, spacing: 12) {
                 if navigation.suspendedReviewContext != nil {
@@ -926,7 +855,6 @@ struct MapScreen: View {
                 .padding(.top, 60)
             }
 
-            // 纯净模式仍保留一个低干扰、可聚焦的恢复入口；地图单击与快捷手势继续可用。
             if chromeHidden {
                 Button(action: toggleChrome) {
                     Image(systemName: "eye")
@@ -966,7 +894,6 @@ struct MapScreen: View {
                     .zIndex(41)
             }
 
-            // 「暂无照片」等轻提示；纯净模式下也允许显示（进入纯净模式的一次性提示）
             if let toast = tapToast {
                 Text(toast)
                     .font(.footnote.weight(.semibold))
@@ -978,7 +905,6 @@ struct MapScreen: View {
                     .padding(.bottom, 210)
             }
 
-            // 定位按钮：单击回到当前位置；双击进入「位置 + 指南针朝向」跟随。
             if !chromeHidden {
                 Image(systemName: headingFollowEnabled ? "location.north.line.fill" :
                       (followsUser ? "location.fill" : "location"))
@@ -1016,8 +942,6 @@ struct MapScreen: View {
                 .padding(.bottom, 104)
             }
 
-            // 指北按钮：相机偏离正北（双指旋转/朝向跟随）时出现在左下角，
-            // 替代被隐藏的系统右上角指南针（原位置与图层按钮重叠）。
             if !chromeHidden, mapIsRotated {
                 Button(action: resetNorth) {
                     Image(systemName: "safari")
@@ -1037,7 +961,6 @@ struct MapScreen: View {
                 .padding(.bottom, 104)
             }
 
-            // 自定义瓦片源必须保留版权署名；使用轻量标签代替原底部大面板。
             if !chromeHidden, let attribution = activeMapAttribution {
                 Text(attribution)
                     .font(.caption2.weight(.medium))
@@ -1049,14 +972,10 @@ struct MapScreen: View {
                     .background(.regularMaterial, in: Capsule())
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                     .padding(.trailing, 12)
-                    // 根层悬浮 Tab 高 62pt + 8pt 底距；额外留 10pt，避免长期遮挡署名。
                     .padding(.bottom, 80)
             }
         }
-        // MainTabView owns the bounded launch transition. Historical loading must
-        // not cover this map with a second, unbounded brand overlay.
         .preferredColorScheme(.dark)
-        // 纯净模式进入提示：无论从哪个入口（两指点按/双击 Tab/图层菜单）进入都提示恢复方式。
         .onChange(of: chromeHidden) { _, hidden in
             if hidden {
                 showTapToast(String(localized: "已进入纯净模式，单击屏幕恢复"))
@@ -1089,14 +1008,11 @@ struct MapScreen: View {
             #if DEBUG
             PerformanceDiagnostics.event("MapScreen.onAppear")
             #endif
-            // Confirmation may have committed just before the previous map's
-            // deferred callback was released with the background view tree.
             if let restored = NativeMapPresentationEvidence.restoredSystem() {
                 navigation.nativeMapSystem = restored
             }
             let loadedSources = MapSourceStore.load()
             customMapSources = loadedSources
-            // 内置专业等高线仅在配置 MapTiler Key 后可用；旧版本停留在该图层时平滑回退。
             if mapTypeRaw == "topographic", TopographicMapConfiguration.tileURLTemplate == nil {
                 mapTypeRaw = "standard"
             } else if let selectedID = selectedCustomMapID,
@@ -1104,8 +1020,6 @@ struct MapScreen: View {
                 mapTypeRaw = "standard"
             }
             if !ready {
-                // Photos may reuse their matching scope. Point caches remain
-                // merge input until the exact recent read, just like disk previews.
                 if !SnapshotCache.pointSnapshots.isEmpty {
                     if SnapshotCache.clusterScope == displayTimeScope {
                         clusterIndex = SnapshotCache.clusterIndex
@@ -1146,7 +1060,6 @@ struct MapScreen: View {
             handleLocationRequestState(state)
         }
         .onReceive(NotificationCenter.default.publisher(for: .dataRevisionChanged)) { notification in
-            // 足迹/照片入库完成 → 重载快照（替代主线程 @Query 监听）
             guard let change = notification.object as? DataRevisionChange,
                   !change.domains.intersection([.trajectory, .place, .photo]).isEmpty else { return }
             if let displayedSafetyRevision,
@@ -1190,7 +1103,6 @@ struct MapScreen: View {
             applyNavigationHighlight()
         }
         .onReceive(NotificationCenter.default.publisher(for: .mapSourcesChanged)) { _ in
-            // 必须用本次同步读取的结果判断，不能依赖尚未提交的 @State。
             let loadedSources = MapSourceStore.load()
             customMapSources = loadedSources
             if let selectedID = selectedCustomMapID,
@@ -1224,8 +1136,6 @@ struct MapScreen: View {
         }
     }
 
-    // MARK: - 地图图层
-
     private var layerButton: some View {
         Button {
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
@@ -1253,7 +1163,6 @@ struct MapScreen: View {
                 mapTypeRaw = MapBasePresentation.quietMapType
             }
             layerRow("卫星", selected: mapTypeRaw == "satellite") { mapTypeRaw = "satellite" }
-            // 内置等高线仅在提供 MapTiler Key 时可用；无 Key 不再展示不可用的选项。
             if TopographicMapConfiguration.tileURLTemplate != nil {
                 layerRow("户外", selected: mapTypeRaw == "topographic") { mapTypeRaw = "topographic" }
             }
@@ -1272,7 +1181,6 @@ struct MapScreen: View {
             layerRow("运动", selected: showWorkouts) { showWorkouts.toggle() }
             layerRow("照片", selected: showPhotos) { togglePhotos() }
             Divider().overlay(.white.opacity(0.10))
-            // 纯净模式显式入口；地图两指点按 / 双击地图 Tab 只是快捷方式。
             Button {
                 layerMenuVisible = false
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
@@ -1486,10 +1394,6 @@ struct MapScreen: View {
         appLog.info("[Map] 地图模式 → \(enabled ? "地球" : "平面")")
     }
 
-    // MARK: - 原生地图内容指纹 / 交互
-
-    /// 任一输入变化 → MKMapView 重建图层与标注（markerToken 独立——级别切换只更新照片覆盖层）。
-    /// P0-2：数据层只由 derivedVersion（重算落地版本）驱动，body 高频求值不再改变 token。
     private var contentToken: Int {
         var h = 1123
         h = h &* 31 &+ derivedVersion
@@ -1505,8 +1409,6 @@ struct MapScreen: View {
         return h
     }
 
-    /// 镜头/缩放变化（节流 250ms）→ 仅在聚合级别切换时异步重算（交互优先、计算异步）。
-    /// 平移/微缩不重算：标记由覆盖层按地理投影连续驱动（零重建）。
     private func handleRegionChanged(_ region: MKCoordinateRegion) {
         if navigationFocusPending, let target = navigation.mapPhotoHighlight?.focusRegion {
             let distance = GeoMath.distanceMeters(
@@ -1528,7 +1430,6 @@ struct MapScreen: View {
         let photoGeneration = photoLoadGeneration
         let requestedScope = displayTimeScope
 
-        // 缩放跨级或平移超过视野 35% 时刷新；小幅移动由画布投影连续跟随。
         var shouldRefresh = requestedLevel != clusterLevel
         if let last = lastClusterCenter {
             let moved = GeoMath.distanceMeters(from: (last.latitude, last.longitude),
@@ -1555,7 +1456,6 @@ struct MapScreen: View {
         }
     }
 
-    /// 用户手势拖动/缩放镜头 → 迟滞判断是否脱离跟随
     private func handleCameraMoved(_ center: CLLocationCoordinate2D) {
         cancelPendingLocationAction()
         hasPositioned = true
@@ -1569,7 +1469,6 @@ struct MapScreen: View {
         guard let loc = LocationService.shared.location else { return }
         let d = GeoMath.distanceMeters(from: (center.latitude, center.longitude),
                                        to: (loc.coordinate.latitude, loc.coordinate.longitude))
-        // 迟滞切换（300m 开 / 150m 关）：减少状态翻转
         if d > 300, followsUser {
             followsUser = false
             appLog.info("[Camera] 用户拖动地图（偏离 GPS \(Int(d))m）→ 显示「回到当前位置」")
@@ -1578,18 +1477,14 @@ struct MapScreen: View {
         }
     }
 
-    /// 点击照片标记 → 直接进入照片查看器（单张直接看该张，多张按组左右浏览）。
     private func handleMarkerTap(_ cluster: PhotoCluster) {
         tapHaptic.impactOccurred()
         appLog.info("[Marker] 创建 Location Review → \(cluster.name)（×\(cluster.count)）")
-        // 相机快照已由 handleRegionChanged 持续维护（含手势结束时的最终视野）。
         let ids = lockedPhotoIDs(for: cluster)
         openExplore(ids: ids, clusterID: cluster.id,
                     startAt: ids.isEmpty ? nil : Int.random(in: 0..<ids.count))
     }
 
-    /// 不改变 PhotoCluster 聚合，只在用户点击时还原该 Cluster 的完整照片 ID。
-    /// 粗层级 sampleIds 仅用于封面容错（最多 8 张），不能作为 Review 候选池。
     private func lockedPhotoIDs(for cluster: PhotoCluster) -> [String] {
         switch cluster.level {
         case .province:
@@ -1616,8 +1511,6 @@ struct MapScreen: View {
         }
     }
 
-    // MARK: - 后台快照加载（核心：万级数据零主线程阻塞）
-
     private func loadStartupPreview() {
         let revision = DataRevisionStore.snapshot()
         let safetyRevision = DataRevisionStore.displaySafetyRevision()
@@ -1643,8 +1536,6 @@ struct MapScreen: View {
             if !ready, let cached, current.trajectory >= revision.trajectory,
                current.place >= revision.place,
                DataRevisionStore.displaySafetyRevision() == safetyRevision {
-                // Keep history as merge input only. Even a same-day preview can
-                // be obsolete; publish geometry after the exact recent read.
                 preview = cached.points.map(\.snapshot)
                 statsCache = cached.stats
                 dataRegion = cached.region
@@ -1724,7 +1615,6 @@ struct MapScreen: View {
             monthIndex = maxMonthIndex
             usesLaunchPreview = true
             displayedSafetyRevision = safety
-            // A scoped publication never claims the full revision is loaded.
             displayedTrajectoryRevision = nil
             displayedScopedTrajectoryRevision = revision.trajectory
             displayedScopedInputRevision = inputRevision
@@ -1757,7 +1647,6 @@ struct MapScreen: View {
             return
         }
         guard !isLoading, !isBootstrapping else { pendingReload = true; return }
-        // Only the initial launch needs an independent, early original-position layer.
         if (!ready || usesLaunchPreview), clusterIndex == nil { loadOriginalPhotoLayer() }
         isLoading = true
         snapshotReadGeneration += 1
@@ -1787,9 +1676,6 @@ struct MapScreen: View {
             }
             #endif
             guard !Task.isCancelled else { return }
-            // 阶段 1：只读取足迹，先让地图可交互；照片聚合随后渐进出现。
-            // fetch 出来的 @Model 图只在这个作用域内存活。返回值类型快照后
-            // 立即释放 ModelContext/模型，避免与轨迹缓存解码的峰值叠加。
             var footprintResult: (snapshots: [FootprintSnapshot], originalPointIDs: [String], rowCount: Int)
             do { footprintResult = try FootprintReadProjection.load(container: container) }
             catch {
@@ -1856,8 +1742,6 @@ struct MapScreen: View {
                     resolvedOriginalIDs.insert(footprintOriginalIDs[index])
                 }
             }
-            // 原始 ID 只用于本轮去重，不再随 171 万个长期显示快照驻留。
-            // 输出筛选条件与原实现相同，仍保持原始顺序。
             var displaySnaps: [FootprintSnapshot] = []
             displaySnaps.reserveCapacity(snaps.count + trajectorySnaps.count)
             for index in snaps.indices
@@ -1901,8 +1785,6 @@ struct MapScreen: View {
                 .map { (year: $0.key, count: $0.value) }
             let completedStats = statsResult
             let completedSourceCountsResult = completedSourceCounts
-            // 捕获不可变绑定，避免 Swift 6 把后台任务中的可变数组捕获判为
-            // 潜在并发访问；Array 仍通过 CoW 共享同一底层 buffer。
             let completedDisplaySnaps = displaySnaps
 
             let snapCount = snaps.count
@@ -1933,8 +1815,6 @@ struct MapScreen: View {
                 displayedSafetyRevision = loadSafetyRevision
                 displayedTrajectoryRevision = loadRevision.trajectory
                 displayedScopedTrajectoryRevision = nil
-                // 同一份已排序数组同时交给缓存与页面状态；Array 的 CoW 共享底层
-                // buffer，避免主线程重复排序两次，元素及顺序完全不变。
                 SnapshotCache.pointSnapshots = completedDisplaySnaps
                 SnapshotCache.sourceCounts = completedSourceCountsResult
                 SnapshotCache.pointSnapshotGeneration += 1
@@ -1987,9 +1867,6 @@ struct MapScreen: View {
                     stats: completedStats, revision: loadRevision, safetyRevision: loadSafetyRevision)
             }
 
-            // phase 1 的长期数组已由 SnapshotCache/@State 以 CoW 共享。显式释放
-            // 构建用数组与交集集合，避免 Debug 真机把它们的生命周期延长到照片
-            // 索引结束；这不改变缓存或页面持有的显示快照。
             snaps.removeAll(keepingCapacity: false)
             trajectorySnaps.removeAll(keepingCapacity: false)
             resolvedOriginalIDs.removeAll(keepingCapacity: false)
@@ -2014,8 +1891,6 @@ struct MapScreen: View {
         }
     }
 
-    /// Refresh photos independently: neither point snapshots nor derived route
-    /// generations change. Missing associations alone require exact trajectory data.
     private func loadPhotoLayer(resolution suppliedResolution: TrajectoryResolution? = nil,
                                 fallbackSnapshots suppliedSnapshots: [FootprintSnapshot]? = nil,
                                 revision suppliedRevision: DataRevisionSnapshot? = nil,
@@ -2058,8 +1933,6 @@ struct MapScreen: View {
                     mainThread: true)
             }
             #endif
-            // 照片聚合索引不改变派生图层（点/线由 phase 1 数据驱动），
-            // 不再 bump reloadVersion，避免每次加载触发两轮无意义重算。
             PhotoStore.installRegionIndex(result.regions, container: container, revision: loadRevision.photo)
             SnapshotCache.clusterIndex = clIndex
             SnapshotCache.clusterScope = selectedScope
@@ -2092,7 +1965,6 @@ struct MapScreen: View {
         })
     }
 
-    /// Photo positions are available independently of historical route processing.
     private func loadOriginalPhotoLayer() {
         originalPhotoReadTask?.cancel()
         photoLoadGeneration += 1
@@ -2149,7 +2021,6 @@ struct MapScreen: View {
         }
     }
 
-    /// 数据变化后防抖重载
     private func scheduleReload() {
         guard scenePhase != .background else { return }
         reloadTask?.cancel()
@@ -2166,10 +2037,6 @@ struct MapScreen: View {
         }
     }
 
-    // MARK: - 交互
-
-    /// 纯净模式切换（两指点按地图 / 双击「地图」Tab 进入，单击地图恢复）。
-    /// 提示 toast 由 onChange(of: chromeHidden) 统一处理，覆盖所有入口。
     private func toggleChrome() {
         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
             chromeHidden.toggle()
@@ -2183,7 +2050,6 @@ struct MapScreen: View {
     }
 
     private func handleMapTap(_ coord: CLLocationCoordinate2D) {
-        // 纯净模式下单击 → 恢复全部功能（不触发探索）
         if chromeHidden {
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {
                 chromeHidden = false
@@ -2191,11 +2057,9 @@ struct MapScreen: View {
             appLog.info("[Chrome] 单击恢复显示")
             return
         }
-        // 普通地图点击不得打开 Review。Review 只由照片组的明确 tap 触发。
         appLog.debug("[Map] 普通点击不打开照片 Review: \(coord.latitude),\(coord.longitude)")
     }
 
-    /// 地点级探索：直接按照片 id 集合浏览（网格内全部照片，随机起点）
     private func openExplore(ids: [String], clusterID: String = "map-selection", startAt: Int? = nil) {
         guard !ids.isEmpty else {
             showTapToast(String(localized: "该区域暂无照片"))
@@ -2207,7 +2071,6 @@ struct MapScreen: View {
         navigation.locationReviewSession = newSession
     }
 
-    /// 打开照片探索。startAt 缺省时**随机起点**（用户要求：任何层级进入都随机显示照片）。
     private func openExplore(level: String, region name: String,
                              clusterID: String = "map-selection", startAt: Int? = nil) {
         guard !name.isEmpty else {
@@ -2234,7 +2097,6 @@ struct MapScreen: View {
         }
     }
 
-    /// 点选集合时的镜头粒度：粗集合缩放到城市，精细集合保留附近语境。
     private func mapDistance(for level: PhotoCluster.Level) -> Double {
         switch level {
         case .province: return 420_000
@@ -2263,8 +2125,6 @@ struct MapScreen: View {
         navigation.mapCameraSnapshot = MapCameraSnapshot(
             latitude: region.center.latitude, longitude: region.center.longitude,
             latitudeDelta: region.span.latitudeDelta, longitudeDelta: region.span.longitudeDelta)
-        // 回顾地点是一次明确的目的地聚焦：不沿用之前的全览尺度，
-        // 直接展示照片位置周围约 1.2 km 的街区语境。
         cameraCommand = .region(region, animated: !reduceMotion)
         refreshNavigationPhotoClusters(for: highlight)
     }
@@ -2305,7 +2165,6 @@ struct MapScreen: View {
         )
     }
 
-    /// 相机距离 → 可视区域（跨度近似；用于原生地图相机指令）
     private func region(centeredAt coordinate: CLLocationCoordinate2D, distance: Double) -> MKCoordinateRegion {
         let delta = max(distance / 55_000, 0.001)
         return MKCoordinateRegion(center: coordinate,
@@ -2441,8 +2300,6 @@ struct MapScreen: View {
         Double(yearStartIndex(months: months, year: year))
     }
 
-    // MARK: - 测试钩子（快照就绪后应用）
-
     private func applyTestHooks(markerCount: Int, sliderMax: Double) {
         #if DEBUG
         if TestHooks.photosHidden { showPhotos = false }
@@ -2546,7 +2403,6 @@ struct MapScreen: View {
 }
 
 #if DEBUG
-/// 只读计数：MapScreen body 求值频率采样（5 秒窗口），验证相机移动/切 Tab 不再触发重活。
 private final class MapBodyDiag {
     private var evals = 0
     private var lastLog = Date()

@@ -1,7 +1,5 @@
 import Foundation
 
-/// Recovery scheduling uses monotonic time. Repeated delegate errors cannot
-/// postpone an existing attempt or create multiple retries.
 public struct LocationRecoveryPolicy: Sendable {
     public struct Configuration: Sendable {
         public var initialDelay: TimeInterval
@@ -52,8 +50,6 @@ public struct LocationRecoveryPolicy: Sendable {
         lastSuccessUptime = uptime
     }
 
-    /// A consumed attempt is followed by another only if the service reports
-    /// another failure. This is not a periodic keep-alive timer.
     public mutating func takeRetryIfDue(at uptime: TimeInterval) -> Bool {
         guard let deadline = nextRetryUptime, uptime >= deadline else { return false }
         nextRetryUptime = nil

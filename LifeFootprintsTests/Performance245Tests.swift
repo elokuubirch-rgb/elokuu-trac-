@@ -99,8 +99,6 @@ final class Performance245Tests: XCTestCase {
         let loser = route(.coreLocation, "loser", 31)
         let winner = route(.healthWorkout, "winner", 40)
         let irrelevant = route(.healthWorkout, "irrelevant", 10)
-        // Persisted suppression metadata is authoritative even if its winner does
-        // not intersect the photo's spatial query. Both identities must survive.
         let conflict = TrajectoryConflict(winnerTrajectoryID: winner.id,
             suppressedTrajectoryID: loser.id, startTime: base,
             endTime: base.addingTimeInterval(120), overlapRatio: 1,

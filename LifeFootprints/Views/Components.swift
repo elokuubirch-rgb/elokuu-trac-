@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 深色玻璃卡片样式
 struct CardStyle: ViewModifier {
     func body(content: Content) -> some View {
         content
@@ -15,7 +14,6 @@ extension View {
     func cardStyle() -> some View { modifier(CardStyle()) }
 }
 
-/// 冷启动品牌过渡：用路线符号承接大数据加载，避免只有系统转圈的等待感。
 struct BrandLoadingView: View {
     let accent: Color
     @State private var breathing = false
@@ -54,7 +52,6 @@ struct BrandLoadingView: View {
             }
         }
         .onAppear {
-            // Reduce Motion 下只保留静态品牌页与 ProgressView，不做循环呼吸动画。
             guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
                 breathing = true

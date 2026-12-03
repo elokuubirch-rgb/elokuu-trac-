@@ -1,8 +1,6 @@
 import Foundation
 import SwiftData
 
-/// SwiftData 持久化模型：导入地点或 Core Location 自动足迹。
-/// 旧数据库可能仍含 source=photo 的兼容记录，但新照片只写入 PhotoRecord。
 @Model
 final class FootprintPoint {
     @Relationship(deleteRule: .cascade)
@@ -22,10 +20,8 @@ final class FootprintPoint {
     var horizontalAccuracy: Double?
     var speed: Double?
     var course: Double?
-    /// Populated only when the stored WGS-84 value differs from the source value.
     var rawLatitude: Double?
     var rawLongitude: Double?
-    /// nil in legacy databases means `.unknown`.
     var sourceCoordinateSystemRaw: String?
     var coordinateTransformVersion: Int?
 
@@ -57,7 +53,6 @@ final class FootprintPoint {
     var source: FootprintSource {
         FootprintSource(rawValue: sourceRaw) ?? .manual
     }
-
 
     var sourceCoordinateSystem: CoordinateReferenceSystem {
         sourceCoordinateSystemRaw.flatMap(CoordinateReferenceSystem.init(rawValue:)) ?? .unknown

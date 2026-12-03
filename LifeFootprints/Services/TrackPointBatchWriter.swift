@@ -1,9 +1,6 @@
 import Foundation
 import SwiftData
 
-/// Serial, bounded batches with an oldest-point deadline and autonomous retry.
-/// Memory buffer is backed by RecordingRecoveryCoordinator’s durable outbox
-/// for production GPS recording; direct legacy callers remain memory-only.
 final class TrackPointBatchWriter: @unchecked Sendable {
     static let shared = TrackPointBatchWriter()
     typealias Persistence = @Sendable ([FootprintDraft], ModelContainer) async -> Bool
@@ -19,7 +16,6 @@ final class TrackPointBatchWriter: @unchecked Sendable {
     private var timerGeneration: UInt64 = 0
     private var resetWaiters: [CheckedContinuation<Void, Never>] = []
 
-    // Internal injection keeps tests off the shared writer and real user stores.
     init(persist: @escaping Persistence = { drafts, container in
         await FootprintStore.persistTrackBatch(drafts, container: container)
     }) {
@@ -73,8 +69,6 @@ final class TrackPointBatchWriter: @unchecked Sendable {
         }
     }
 
-    /// Reject new points during the barrier; stale failures cannot resurrect points.
-    /// Reserving work and starting the reset share a lock, closing the old enter race.
     func discardPendingAndWait() async {
         await withCheckedContinuation { continuation in
             let completed = lock.withLock {
@@ -94,7 +88,6 @@ final class TrackPointBatchWriter: @unchecked Sendable {
         timerGeneration &+= 1
     }
 
-    /// Called only under lock. Reserve before launching any asynchronous work.
     private func prepareWorkLocked() -> Work? {
         cancelTimerLocked()
         guard let container else { return nil }
@@ -118,7 +111,6 @@ final class TrackPointBatchWriter: @unchecked Sendable {
 
     private func start(_ work: Work?, reason: String) {
         guard let work else { return }
-        // Strong ownership lasts until completion so reset waiters always resume.
         Task.detached(priority: .utility) { [self] in
             let lease = await BackgroundExecutionLease.begin(name: "TrackPointBatch")
             let saved = await persist(work.batch.drafts, work.container)

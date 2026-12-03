@@ -15,8 +15,6 @@ final class CSVImportIntegrityUITests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         settings.tap()
         let importFile = app.buttons["import-csv"]
-        // Form materializes rows lazily. New diagnostics sections or large text
-        // can put this row below the viewport; scroll before asserting existence.
         for _ in 0..<8 {
             if importFile.exists && importFile.isHittable { break }
             app.swipeUp()

@@ -1,8 +1,6 @@
 import CoreLocation
 import Foundation
 
-/// Opt-in alternate stream. The owner stops its legacy standard stream before
-/// starting this adapter. Both paths feed the same durable recording pipeline.
 @MainActor final class ModernLocationAdapter {
     typealias StreamFactory = @Sendable () -> AsyncThrowingStream<CLLocation, Error>
     typealias SessionFactory = @MainActor () -> (@MainActor () -> Void)

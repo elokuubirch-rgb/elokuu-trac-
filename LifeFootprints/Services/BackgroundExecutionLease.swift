@@ -9,8 +9,6 @@ protocol BackgroundTaskProviding: AnyObject {
 
 extension UIApplication: BackgroundTaskProviding {}
 
-/// A finite assertion around one already-started save. Expiration releases the
-/// assertion; it cannot make an in-flight database transaction durable by itself.
 @MainActor
 final class BackgroundExecutionLease {
     private let provider: BackgroundTaskProviding
@@ -27,8 +25,6 @@ final class BackgroundExecutionLease {
             self.onExpiration?()
             self.end()
         }
-        // Providers may refuse or expire during begin. Balance a valid token
-        // even in that synchronous-expiration case.
         if ended {
             if token != .invalid { provider.endBackgroundTask(token) }
         } else {

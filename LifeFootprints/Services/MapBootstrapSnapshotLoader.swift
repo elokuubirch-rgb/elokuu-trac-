@@ -1,8 +1,6 @@
 import Foundation
 import SwiftData
 
-/// An exact recent window plus an explicitly stale, bounded history preview.
-/// It never writes a partial result to full-history, statistics or LOD caches.
 enum MapBootstrapSnapshotLoader {
     struct Result: Sendable {
         let interval: DateInterval

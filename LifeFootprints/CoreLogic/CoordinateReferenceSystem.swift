@@ -1,9 +1,5 @@
 import Foundation
 
-/// Coordinates accepted at an external data boundary.
-///
-/// `.unknown` is intentionally a first-class value: an unverified source must never be
-/// converted merely because its numbers happen to fall inside a geographic rectangle.
 public enum CoordinateReferenceSystem: String, Codable, CaseIterable, Sendable {
     case unknown
     case wgs84
@@ -29,20 +25,12 @@ public struct CoordinateNormalization: Equatable, Sendable {
     public var wasTransformed: Bool { transformVersion != nil }
 }
 
-/// Auditable WGS-84 / GCJ-02 transformations used only at declared data boundaries.
-///
-/// The formula family follows the BSD-licensed `googollee/eviltransform` project. The
-/// implementation is kept locally because the app only needs two pure operations and must
-/// preserve a stable, testable algorithm version. This is a public approximation, not an
-/// authoritative survey transformation; real-world accuracy is established by control points.
 public enum CoordinateTransform {
     public static let algorithmVersion = 1
 
     private static let semiMajorAxis = 6_378_245.0
     private static let eccentricitySquared = 0.006_693_421_622_965_943_23
 
-    /// Coarse applicability bounds used by the referenced public implementation.
-    /// The name deliberately avoids implying that this rectangle is an official border.
     public static func isWithinApproximationBounds(latitude: Double,
                                                    longitude: Double) -> Bool {
         longitude >= 72.004 && longitude <= 137.8347
@@ -59,10 +47,6 @@ public enum CoordinateTransform {
                                longitude: longitude + delta.longitude)
     }
 
-    /// Numerically inverts the same public forward approximation.
-    ///
-    /// The tolerance describes formula residual only; it is not a claim about physical GPS or
-    /// survey accuracy. A bounded loop keeps malformed inputs from causing unbounded work.
     public static func gcj02ToWgs84(latitude: Double,
                                     longitude: Double,
                                     maximumIterations: Int = 8) -> CoordinateValue {
@@ -135,9 +119,6 @@ public enum CoordinateTransform {
     }
 }
 
-/// Canonical storage stays WGS-84. A native map's presentation frame is established
-/// from paired Core Location / MKUserLocation observations, not its style name or
-/// the user's language. Declared custom tiles retain their own coordinate contract.
 public enum MapCoordinatePresentation {
     public static func targetSystem(
         mapType: String,
@@ -170,8 +151,6 @@ public enum MapCoordinatePresentation {
     }
 }
 
-/// A short-lived, unfiltered standard fix used only to calibrate map presentation.
-/// Smoothed/held display positions and recorded history are unsuitable controls.
 public struct MapLocationObservation: Equatable, Sendable {
     public let coordinate: CoordinateValue
     public let timestamp: Date
@@ -185,14 +164,7 @@ public struct MapLocationObservation: Equatable, Sendable {
     }
 }
 
-/// Accurate, nearly simultaneous fixes must favour the same frame. An almost
-/// exact pair can confirm immediately; otherwise require two independent pairs.
-/// Testing both residuals rejects motion, stale fixes and unrelated GPS
-/// jumps; a large raw difference alone never implies GCJ-02. No coordinates are
-/// persisted by this calibration and it never changes the recording pipeline.
 public struct NativeMapCoordinateCalibration: Sendable {
-    /// Map providers can replay a recent stationary fix on activation. These
-    /// bounds identify a frame, not a current-position freshness guarantee.
     public static let maximumObservationAge: TimeInterval = 120
     public static let maximumPairTimeDifference: TimeInterval = 3
     public private(set) var confirmedSystem: CoordinateReferenceSystem?
@@ -227,8 +199,6 @@ public struct NativeMapCoordinateCalibration: Sendable {
         }
         let wgs = canonical.coordinate
         let gcj = CoordinateTransform.wgs84ToGcj02(latitude: wgs.latitude, longitude: wgs.longitude)
-        // Outside the approximation's applicability there is no distinguishable
-        // GCJ hypothesis. Leave the current native frame unconfirmed.
         let separation = distance(wgs, gcj)
         guard separation >= 100 else { diagnostic = "indistinguishableFrames"; return nil }
         let rawResidual = distance(wgs, native.coordinate)
@@ -287,10 +257,6 @@ public struct CoordinateSystemDiagnosis: Equatable, Sendable {
     public var isConclusive: Bool { recommendation != nil }
 }
 
-/// Conservative, time-aware diagnosis for an imported route against photo coordinates.
-///
-/// It never mutates data. A recommendation is returned only when both hypotheses have enough
-/// paired evidence and one has a materially lower median distance.
 public enum CoordinateSystemDiagnoser {
     public static func diagnose(
         candidates: [TimedCoordinateObservation],

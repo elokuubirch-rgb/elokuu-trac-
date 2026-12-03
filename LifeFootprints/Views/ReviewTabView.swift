@@ -7,8 +7,6 @@ private enum PhotoScreenMode: Equatable {
     case group(String)
 }
 
-/// 一组回顾（三卡之一）。id 保留最初封面照片 id，删除封面后也不改变组身份；
-/// 实际封面始终取剩余照片的第一张。completed 只表示“整组完整刷完”。
 struct ReviewOverviewGroup: Identifiable, Codable, Sendable {
     var id: String { previewID }
     let title: String
@@ -32,11 +30,6 @@ private enum OverviewMotion {
     static let radius: CGFloat = 20
 }
 
-/// Review 状态模型（规格：LOAD ≠ REVIEWED，PRELOAD ≠ REVIEWED，COVER ≠ REVIEWED）：
-/// - 三组属于同一个稳定 Session（持久化到 UserDefaults，切 Tab / 重启不重建）；
-/// - “再来一组” = 留在 Viewer 内直接切到 Session 下一组（A→B→C），无总览闪现；
-/// - 只有照片真正成为 Viewer 当前展示才更新 lastReviewedAt / reviewCount；
-/// - 组只有完整刷到最后一页才 completed；三组全部完成后生成下一轮 Session。
 struct ReviewTabView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
@@ -46,7 +39,6 @@ struct ReviewTabView: View {
     @AppStorage("reviewRecentDedupEnabled") private var reviewRecentDedupEnabled = true
     @Binding var session: ExploreSession?
     @Binding var groups: [ReviewOverviewGroup]
-    /// 常驻架构：回顾页即使被其他 Tab 覆盖也保持挂载；isActive 只影响子页面行为。
     let isActive: Bool
     let onShowLocation: (PhotoRecord, ExploreSession) -> Void
     let onReturnToMap: () -> Void
@@ -61,7 +53,6 @@ struct ReviewTabView: View {
     @State private var sessionLoadGeneration = 0
     @State private var sessionLoading = false
     @State private var sessionLoader = LatestTaskRunner<[ReviewOverviewGroup]?>()
-    /// 当前 Session 里正在/最后浏览的组索引（持久化，重启可恢复）
     @State private var currentGroupIndex: Int? = nil
 
     private static let sessionKey = ReviewSessionPersistence.groupsKey
@@ -90,11 +81,7 @@ struct ReviewTabView: View {
                         onNextGroup: advanceToNextGroup,
                         onConfirmedDeletion: advanceToNextGroup
                     )
-                    // Global Review 换组会创建新 session。显式切断旧 Viewer 的 @State，
-                    // 禁止旧组最后一张、背景、Live/手势瞬时状态跨 session 复用。
                     .id(session.id)
-                    // 只做透明度过渡。scale transition 会在 PhotoExploreView 的共同祖先
-                    // 上改变 global frame，使 ROOT/HEADER/MEDIA/LOCATION 同时产生 X 位移。
                     .transition(.opacity)
                 } else {
                     overview
@@ -105,7 +92,6 @@ struct ReviewTabView: View {
             await refreshOverviewWhenDataIsReady()
             #if DEBUG
             if TestHooks.autoReviewGroup {
-                // 等 onAppear 的中性态重置完成后再走真实 openGroup 路径。
                 try? await Task.sleep(for: .seconds(1))
                 for _ in 0..<24 {
                     if let first = groups.first {
@@ -128,7 +114,6 @@ struct ReviewTabView: View {
             PerformanceDiagnostics.event("ReviewTabView.onAppear")
             MapDebugLog.log("ReviewTabView onAppear（挂载）")
             #endif
-            // 即使根协调器保留了旧 session，初始界面也始终是中性总览。
             mode = .overview
             openedGroupID = nil
             session = nil
@@ -141,7 +126,6 @@ struct ReviewTabView: View {
             #if DEBUG
             PerformanceDiagnostics.event("dataRevision.receive.ReviewTabView")
             #endif
-            // 数据入库只在总览态幂等刷新；正在浏览照片组时绝不打断，也不重洗当前 Session。
             guard case .overview = mode else { return }
             prepareSessionIfNeeded()
         }
@@ -175,8 +159,6 @@ struct ReviewTabView: View {
     }
 
     private var overview: some View {
-        // 外层 GeometryReader 不忽略安全区，用于正确读取状态栏高度；
-        // 内层 ignoresSafeArea 保持背景与三卡全屏居中（卡片位置不因筛选器调整而位移）。
         GeometryReader { safe in
             let topInset = max(safe.safeAreaInsets.top, 20)
             GeometryReader { geo in
@@ -184,7 +166,6 @@ struct ReviewTabView: View {
                     overviewBackground
                     Color.black.opacity(0.20).ignoresSafeArea()
 
-                    // 空白处点击收起菜单：放在卡片层之下，不与卡片 Button 竞争命中。
                     Color.clear
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -194,7 +175,6 @@ struct ReviewTabView: View {
                     ReviewGroupStack(groups: groups, images: previewImages,
                                      reduceMotion: reduceMotion,
                                      onTap: openGroup)
-                        // 所有卡片共享同一个屏幕中心原点。
                         .frame(width: geo.size.width,
                                height: max(0, geo.size.height - 54),
                                alignment: .center)
@@ -263,9 +243,6 @@ struct ReviewTabView: View {
         .onTapGesture { }
     }
 
-    // MARK: - Session 生命周期（幂等，切 Tab / onAppear 不重建）
-
-    /// 需要新 Session：没有组，或三组全部完成（准备下一轮）。
     private var needsNewSession: Bool {
         groups.isEmpty || groups.allSatisfy { $0.completed }
     }
@@ -278,8 +255,6 @@ struct ReviewTabView: View {
         buildNewSession()
     }
 
-    /// 生成新一轮 Session：
-    /// 候选池(当前筛选) → 排除当前 Session 已用 → 近期去重分层排序 → 按 reviewGroupSize 分三组。
     private func buildNewSession(onReady: (() -> Void)? = nil) {
         guard let token = LocalImportCoordinator.shared.capture() else { return }
         sessionLoadGeneration += 1
@@ -317,7 +292,6 @@ struct ReviewTabView: View {
         })
     }
 
-    /// 冷启动恢复上一轮 Session（过滤已不存在的照片；空组丢弃）。
     private func restoreSessionIfNeeded() {
         guard LocalImportCoordinator.shared.capture() != nil else { return }
         guard groups.isEmpty else { return }
@@ -345,9 +319,6 @@ struct ReviewTabView: View {
         ReviewSessionPersistence.save(groups, currentIndex: currentGroupIndex)
     }
 
-    // MARK: - 组内导航
-
-    /// 唯一允许进入组内 Review 的路径：单张组卡 Button 的用户 tap。
     private func openGroup(_ group: ReviewOverviewGroup) {
         guard case .overview = mode,
               openedGroupID == nil,
@@ -359,7 +330,6 @@ struct ReviewTabView: View {
         }
         let next = ExploreSession(level: RegionLevel.country, regionName: group.title,
                                   context: context, source: .globalReview)
-        // 概览封面就是组内第一张；这里不能再次洗牌，否则用户点击后会“封面变图”。
         next.loadPhotos(ids: group.photoIDs, preservingOrder: true)
         session = next
         openedGroupID = group.id
@@ -369,7 +339,6 @@ struct ReviewTabView: View {
     }
 
     #if DEBUG
-    /// 确定性构造 portrait → landscape 顺序，只用于根/背景逐帧回归。
     private func orientationPairForTesting() -> ReviewOverviewGroup? {
         let records = PhotoStore.all(in: context)
         let portrait = records.first { record in
@@ -389,14 +358,12 @@ struct ReviewTabView: View {
     }
     #endif
 
-    /// “再来一组”：当前组完整刷完 → 标记完成 → 留在 Viewer 内直接切到 Session 下一组。
     private func advanceToNextGroup() {
         if let opened = openedGroupID, let idx = groups.firstIndex(where: { $0.id == opened }) {
             groups[idx].completed = true
             saveSession()
         }
         guard let idx = currentGroupIndex, idx + 1 < groups.count else {
-            // 当前轮次全部刷完：从最新 PhotoStore 自动构建新一轮 Session
             let previousGroupID = openedGroupID
             buildNewSession {
                 guard case .group = mode, openedGroupID == previousGroupID else { return }
@@ -430,7 +397,6 @@ struct ReviewTabView: View {
         preloadNextGroup(after: nextGroup.id)
     }
 
-    /// 当前组浏览期间预热下一组（Prepared ≠ Reviewed，不计回顾历史）。
     private func preloadNextGroup(after id: String) {
         guard let idx = groups.firstIndex(where: { $0.id == id }), idx + 1 < groups.count else { return }
         let nextIDs = Array(groups[idx + 1].photoIDs.prefix(3))
@@ -448,7 +414,6 @@ struct ReviewTabView: View {
         openedGroupID = nil
         session = nil
         onImmersiveChanged(false)
-        // 三组全部完成 → 生成下一轮；否则保持当前 Session 稳定。
         prepareSessionIfNeeded()
     }
 
@@ -460,11 +425,8 @@ struct ReviewTabView: View {
         openedGroupID = nil
         session = nil
         onImmersiveChanged(false)
-        // 筛选变化 = 新候选池 → 显式生成新 Session（用户主动操作）。
         buildNewSession()
     }
-
-    // MARK: - 封面图
 
     private func loadPreviewImages() {
         guard scenePhase == .active, isActive else { return }
@@ -489,7 +451,6 @@ struct ReviewTabView: View {
         }
     }
 
-    /// 加载失败时的中性占位，避免卡片一直显示 ProgressView。
     private static func neutralPreviewImage() -> UIImage {
         let size = OverviewMotion.cardSize
         let renderer = UIGraphicsImageRenderer(size: size)
@@ -499,7 +460,6 @@ struct ReviewTabView: View {
         }
     }
 
-    /// 冷启动时 SwiftData/相册扫描可能比 Tab 首次渲染稍晚。恢复 Session + 幂等生成，绝不创建组内会话。
     private func refreshOverviewWhenDataIsReady() async {
         restoreSessionIfNeeded()
         prepareSessionIfNeeded()
@@ -531,13 +491,11 @@ private struct ReviewGroupStack: View {
                 .transition(.opacity)
             }
             ForEach(Array(groups.prefix(3).enumerated()), id: \.element.id) { index, group in
-                // 按整组卡片的包围盒居中：1 张=0，2 张=-0.5/+0.5，3 张=-1/0/+1。
                 let visualPosition = CGFloat(index) - CGFloat(min(groups.count, 3) - 1) / 2
                 let isFront = abs(visualPosition) < 0.1
                 Button { onTap(group) } label: { card(group) }
                     .buttonStyle(OverviewCardPressStyle())
                     .frame(width: OverviewMotion.cardSize.width, height: OverviewMotion.cardSize.height)
-                    // 显式命中区：与卡片视觉圆角一致，旋转后点边角也可靠命中。
                     .contentShape(RoundedRectangle(cornerRadius: OverviewMotion.radius, style: .continuous))
                     .transition(reduceMotion
                                 ? .opacity

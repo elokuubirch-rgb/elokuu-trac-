@@ -1,7 +1,5 @@
 import Foundation
 
-/// Shared by exact full-history and recent-window reads. Display source and
-/// suppression semantics must not change between startup and the final map.
 enum ResolvedFootprintProjection {
     static func load(from points: [ResolvedTrajectoryPoint], matching originals: Set<String>) -> (
         snapshots: [FootprintSnapshot], matchedOriginalIDs: Set<String>, metadataCount: Int

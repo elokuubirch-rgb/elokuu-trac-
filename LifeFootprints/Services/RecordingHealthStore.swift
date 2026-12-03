@@ -1,8 +1,6 @@
 import Foundation
 import UIKit
 
-/// Observable, small and coordinate-free. Counters describe this process;
-/// last successful receipt/save dates survive launch for useful diagnostics.
 @Observable @MainActor
 final class RecordingHealthStore {
     static let shared = RecordingHealthStore()

@@ -9,7 +9,6 @@ public enum ConnectionDecision: Equatable, Sendable {
     public var isConnected: Bool { if case .connected = self { return true }; return false }
 }
 
-/// One owner for recording, historical geometry, distance and photo interpolation.
 public enum TrackConnectionPolicy {
     public static let version = 2
     public static let maximumContinuousInterval: TimeInterval = 30

@@ -1,7 +1,5 @@
 import Foundation
 
-/// Only measured edges inside a source/session/segment contribute distance.
-/// Daily values split an edge's distance at UTC midnight, without inventing points.
 public struct TrajectorySummary: Equatable, Sendable {
     public let distanceMeters: Double
     public let connectedEdgeCount: Int
@@ -52,7 +50,6 @@ public struct TrajectorySummary: Equatable, Sendable {
             case "gps": source = .coreLocation
             case "health": source = .healthWorkout
             case "csv":
-                // Unclassified CSV places have no evidence of a measured trip.
                 guard point.sessionID != nil || point.trajectoryID != nil else { continue }
                 source = .imported
             default: continue

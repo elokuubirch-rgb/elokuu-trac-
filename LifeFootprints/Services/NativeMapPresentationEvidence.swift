@@ -1,8 +1,5 @@
 import Foundation
 
-/// Coordinate-free warm-start evidence. A map rebuild is not a change in the
-/// provider's coordinate frame. New observation pairs still revalidate it and
-/// can replace it; this cache never claims a fresh current location.
 enum NativeMapPresentationEvidence {
     static let key = "nativeMapPresentationEvidenceV1"
     static let maximumAge: TimeInterval = 7 * 24 * 3600
@@ -21,8 +18,6 @@ enum NativeMapPresentationEvidence {
                   let raw = record["system"] as? String else { return nil }
             return knownSystem(raw)
         }
-        // Upgrade from 20: its paired confirmation was recorded but ignored by
-        // new map instances. Use only recent evidence, without extending its age.
         guard let raw = defaults.string(forKey: "nativeMapConfirmedCoordinateSystem"),
               let timestamp = defaults.object(forKey: "nativeMapCoordinateCalibrationAt") as? Double,
               validAge(timestamp, now: now, maximum: 24 * 3600) else { return nil }

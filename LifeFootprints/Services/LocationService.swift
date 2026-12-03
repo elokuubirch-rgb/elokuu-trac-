@@ -15,7 +15,6 @@ enum CurrentLocationRequestState: Equatable {
     case idle, waiting, ready, permissionRequired, unavailable
 }
 
-/// Core Location 生命周期适配器。显示、轨迹质量和采样策略均委托给独立领域对象。
 @Observable
 @MainActor
 final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate {
@@ -89,10 +88,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     private(set) var authorization: CLAuthorizationStatus = .notDetermined
     private(set) var accuracyAuthorization: CLAccuracyAuthorization = .fullAccuracy
     private(set) var locationServicesAvailable = true
-    /// 兼容现有地图调用；该值现在只来自 DisplayLocationFilter，而非 raw GPS。
     private(set) var location: CLLocation?
-    /// Recent standard fixes, before smoothing/holding. Bounded and in-memory;
-    /// used to compare the native map's frame with the recording source.
     private(set) var mapCalibrationLocations: [MapLocationObservation] = []
     private(set) var smoothedAltitude: Double = 0
     private(set) var altitudeHistory: [Double] = []
@@ -156,8 +152,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         self.standardUptime = standardUptime
         self.continuity = LocationContinuityPolicy(configuration: continuityConfiguration)
         self.activitySession = activitySession
-        // The recording owner holds one system session across either stream.
-        // Isolated adapters can still own a session when no owner is supplied.
         self.modernAdapter = modernAdapter ?? (activitySession == nil
             ? ModernLocationAdapter() : ModernLocationAdapter(sessionFactory: { {} }))
         self.appIsActive = appIsActive ?? (UIApplication.shared.applicationState == .active)
@@ -177,15 +171,12 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
                 }
             }
         }
-        // The system manager is constructed on MainActor; delegate callbacks
-        // are delivered on its owning main run loop.
         manager.delegate = self
         wakeupManager?.delegate = self
         updateAuthorizationDiagnostics()
         manager.pausesLocationUpdatesAutomatically = true
         manager.showsBackgroundLocationIndicator = false
         configureForegroundDisplay()
-        // 旧版曾持久化未经统一质量门处理的 raw last sample；升级后明确清除。
         for key in ["bgLastLat", "bgLastLon", "bgLastTime", "bgLastSpeed",
                     "bgLastAltitude", "bgLastAccuracy"] {
             defaults.removeObject(forKey: key)
@@ -208,8 +199,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         if let appIsActive { self.appIsActive = appIsActive }
         backgroundEnabled = defaults.bool(forKey: "bgFootprints")
         updateAuthorizationDiagnostics()
-        // Permission availability and the user's durable recording intent are
-        // separate. A temporary downgrade must not erase that intent.
         reconcileRuntime()
     }
 
@@ -244,8 +233,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         activitySession?.reconcile(recordingEnabled: backgroundEnabled,
             authorized: authorization == .authorizedAlways && locationServicesAvailable && !serviceDenied,
             appIsActive: appIsActive)
-        // Automatic recording requires Always authorization. Do not opt into a
-        // persistent prominent indicator; iOS still controls privacy indicators.
         manager.showsBackgroundLocationIndicator = false
         defer {
             executionMonitor?.setEnabled(isBackgroundLocationEnabled)
@@ -280,8 +267,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         applyContinuityAcquisitionSampling()
     }
 
-    /// Reuses the continuous stream: Core Location forbids requestLocation()
-    /// concurrently with startUpdatingLocation(). It never re-ingests cached history.
     func requestCurrentLocation() {
         updateAuthorizationDiagnostics()
         guard appIsActive else { return }
@@ -296,19 +281,14 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             return
         } else {
             currentLocationRequestState = .waiting
-            // A manual request should use an already-received fresh fix even
-            // when normal display smoothing is holding an older stop center.
             pipeline.resetDisplayState()
             publishRecentStandardSample()
             if hasFreshCurrentLocation { finishCurrentLocationRequest(); return }
-            // A user request is a real execution opportunity; a suspended timer is not.
             let lastActivity = [lastStandardReceiptAt, standardUpdatesStartedAt].compactMap { $0 }.max()
             if standardUpdatesActive, let lastActivity, standardUptime() - lastActivity > 30 {
                 if isBackgroundLocationEnabled {
                     restoreStandardStreamIfSilent(reason: .manual)
                 } else {
-                    // A foreground-only display request has no recording tail
-                    // to preserve and still needs its existing stalled-fix retry.
                     restartStandardUpdates()
                 }
             }
@@ -353,7 +333,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         }
     }
 
-    /// 产品只有“后台位置开启/关闭”两态。When In Use 与 Allow Once 都按关闭处理。
     func requestBackgroundLocationAuthorization(completion: ((Bool) -> Void)?) {
         updateAuthorizationDiagnostics()
         backgroundAuthorizationRequestInProgress = true
@@ -370,11 +349,8 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         case .authorizedWhenInUse:
             backgroundEnabled = false
             defaults.set(false, forKey: "bgFootprints")
-            // 每次明确点击“开启后台位置”都允许重新尝试系统升级。
             requestedAlwaysUpgrade = false
             requestAlwaysAuthorizationIfNeeded()
-            // “允许一次”会让 Always 请求被系统忽略；“保持仅使用期间”也不产生
-            // 新状态回调。因此发起升级后即结束本次交互，最终是否开启只看 Always。
             finishAuthorizationRequest(enabled: false)
         case .denied, .restricted:
             disableBackgroundLocation()
@@ -425,7 +401,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         activitySession?.stop()
         manager.showsBackgroundLocationIndicator = false
         modernAdapter.stop()
-        // 清空数据不是普通“关闭记录”：这里禁止 flush，避免删除后被在途批次写回。
         backgroundEnabled = false
         executionMonitor?.setEnabled(false)
         defaults.set(false, forKey: "bgFootprints")
@@ -489,7 +464,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
                 self.modernStreamFailed = true
                 self.standardUpdatesActive = false
                 self.recording?.recordEvent(.serviceFailure, detail: (error as NSError).code)
-                // One failure falls back for this process; do not bounce streams.
                 if self.isBackgroundLocationEnabled { self.startStandardUpdates() }
             }, onDiagnostic: { [weak diagnostics] scope, flags in
                 diagnostics?.record("sessionDiagnostic", flags: flags, labels: ["scope": scope])
@@ -527,9 +501,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             return
         }
         manager.desiredAccuracy = directive.desiredAccuracy
-        // Continuous recording uses the system stream without distance filtering.
-        // Business quality/duplicate gates still decide what becomes a track point.
-        // Keep this invariant in every sampling transition, not just at startup.
         manager.distanceFilter = kCLDistanceFilterNone
         manager.activityType = directive.state == .moving ? .fitness : .other
         let backgroundPrecision = !appIsActive && backgroundEnabled
@@ -613,8 +584,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         if let wakeupManager, manager === (wakeupManager as AnyObject) { source = .significantChange }
         else if wakeupManager != nil, manager !== (self.manager as AnyObject) { source = .unknownWakeup }
         else { source = .standard }
-        // While the modern stream owns standard delivery, a retired legacy
-        // callback may still arrive. Preserve it as an isolated wakeup event.
         handleLocations(locations, source: modernAdapter.active && source == .standard ? .unknownWakeup : source)
     }
 
@@ -627,8 +596,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             restoreStandardStreamIfSilent(reason: .wakeup)
         }
         lastLocationCallbackAt = Date()
-        // A wall-clock correction must not leave an old future watermark
-        // blocking every valid measurement after the clock changed.
         if let previous = lastStandardMeasurementAt,
            previous.timeIntervalSince(receiptDate) > configuration.futureTimestampTolerance {
             lastStandardMeasurementAt = nil
@@ -647,8 +614,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             lastStandardMeasurementAt = newest.timestamp
             recovery.succeeded(at: ProcessInfo.processInfo.systemUptime)
             cancelRecoveryTask()
-            // A fresh advancing measurement ends the bounded acquisition. An
-            // old cached sample must neither end it nor cancel a real retry.
             if continuityAcquisitionActive, receiptDate.timeIntervalSince(newest.timestamp) <= 15 {
                 cancelContinuityAcquisition()
                 reconcileRuntime()
@@ -833,8 +798,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             return
         }
         guard isBackgroundLocationEnabled else { return }
-        // Keep the pending window and segment through transient errors. Only a
-        // real service restart establishes a new segment.
         recovery.failed(at: ProcessInfo.processInfo.systemUptime)
         scheduleRecovery()
     }
@@ -901,7 +864,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         lastContinuityAcquisitionAt = nil
         flushCleanTrack(reason: "location-restart", resetTrackState: true)
         recorder.markLocationRestart()
-        // Call stop even if our bookkeeping disagrees with a paused manager.
         modernAdapter.stop()
         manager.stopUpdatingLocation()
         standardUpdatesActive = false
@@ -917,9 +879,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
                   lastReceipt: lastStandardReceiptAt, startedAt: standardUpdatesStartedAt,
                   lastAcquisition: lastContinuityAcquisitionAt)) else { return }
         recording?.recordEvent(.continuityRecovery, detail: reason.rawValue)
-        // A positive distance filter legitimately yields no callbacks while
-        // stationary. Increase sampling briefly without stop/start, clearing a
-        // pending tail, or inventing a location-restart segment boundary.
         lastContinuityAcquisitionAt = standardUptime()
         continuityAcquisitionActive = true
         cancelContinuityCheck()
@@ -972,8 +931,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             cancelContinuityCheck()
             return
         }
-        // Fresh fixes can postpone the required check without creating a task
-        // per fix. A faster motion state may bring an existing check forward.
         if let scheduled = continuityDeadline, scheduled <= deadline { return }
         cancelContinuityCheck()
         continuityDeadline = deadline
@@ -1013,8 +970,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         }
     }
 
-    /// Bounded scalar diagnostics, separate from location history. Ordinary
-    /// receipts are throttled; permission/runtime transitions are captured now.
     private func recordRuntimeDiagnostic(_ reason: String, force: Bool = false) {
         let uptime = standardUptime()
         let flags = [String(authorization.rawValue), String(accuracyAuthorization.rawValue),

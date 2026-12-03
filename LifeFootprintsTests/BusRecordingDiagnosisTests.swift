@@ -67,7 +67,6 @@ import SwiftData
     horizontalAccuracy: speed > 0 ? movingAccuracy : 5, verticalAccuracy: 5,
     course: -1, speed: speed, timestamp: time))
   }
-  // A delayed native batch follows the real service -> journal -> outbox -> SwiftData path.
   service.locationManager(CLLocationManager(), didUpdateLocations: locations)
   try await engine.recover(); engine.flush(); try await engine.recover()
   let deadline = ContinuousClock.now + .seconds(5)
@@ -121,7 +120,6 @@ import SwiftData
   }
   service.locationManager(CLLocationManager(), didUpdateLocations: moving)
   try await engine.recover(); engine.flush(); try await engine.recover()
-  // A later small stop callback is accepted even though the moving batch was lost.
   let stop = CLLocation(coordinate: .init(latitude: moving.last!.coordinate.latitude,
    longitude: moving.last!.coordinate.longitude + 20 / 95000), altitude: 0,
    horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: Date())

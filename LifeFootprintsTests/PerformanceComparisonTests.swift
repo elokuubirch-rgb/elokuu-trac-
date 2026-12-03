@@ -3,7 +3,6 @@ import SwiftData
 import MapKit
 @testable import LifeFootprints
 
-/// Explicit Release-only comparative benchmark. Fixtures and preparation are not timed.
 @MainActor
 final class PerformanceComparisonTests: XCTestCase {
     private func enabled() throws {

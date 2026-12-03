@@ -53,8 +53,6 @@ final class MapLoadingRegressionTests: XCTestCase {
         orphanPoint.latitude = 31.00015
         try context.save()
 
-        // Non-nil proves the incremental path succeeds instead of falling back to a
-        // second full read. Same-count coordinate edits in unrecorded routes are fresh.
         let result = try XCTUnwrap(repository.loadIncremental(from: stale))
         XCTAssertEqual(result.points.count, 6)
         XCTAssertEqual(Set(result.trajectories.map(\.sessionID)), ["known", "interrupted"])

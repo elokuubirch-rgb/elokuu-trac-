@@ -16,8 +16,6 @@ public struct ParsedMapSourceInput: Equatable, Sendable {
 }
 
 public enum MapSourceInputParser {
-    /// 接受普通 URL、XYZ 模板或完整 iframe。MapTiler 地图预览地址
-    /// 会自动转成 MapKit 可用的 512px XYZ 瓦片模板。
     public static func parse(_ input: String) -> ParsedMapSourceInput? {
         var value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return nil }

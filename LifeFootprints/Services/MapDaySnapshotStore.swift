@@ -1,8 +1,5 @@
 import Foundation
 
-/// An exact selected-day projection plus complete source context. The durable
-/// recording outbox supplies acknowledged GPS additions while the map was closed.
-/// This is disposable display data, never a source for statistics or recovery.
 final class MapDaySnapshotStore: @unchecked Sendable {
     static let shared = MapDaySnapshotStore(url: support.appendingPathComponent("map-day-snapshot-v1.plist"))
     static let journalURL = support.appendingPathComponent("Recording/location-journal-v1.sqlite")
@@ -101,9 +98,6 @@ final class MapDaySnapshotStore: @unchecked Sendable {
             var ids = Set(gps.map(\.id))
             var rawIDs = Set(raw.map { TrajectorySampleIdentity.footprint(source: $0.source,
                 latitude: $0.lat, longitude: $0.lon, timestamp: $0.t) })
-            // A newly materialized session may begin before midnight. Keep its
-            // source context for canonical resolution, while raw display stays
-            // strictly inside the selected day.
             let sessions = Set(gps.compactMap(\.sessionID)).union(additions.filter {
                 $0.timestamp >= interval.start && $0.timestamp < interval.end
             }.compactMap(\.sessionID))

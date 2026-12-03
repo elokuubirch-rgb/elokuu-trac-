@@ -15,7 +15,6 @@ struct PhotoAssetMetadata: Sendable {
     }
 }
 
-/// 照片缩略图：文件缓存优先，缺失时 PHImageManager 即时取图（后台线程安全）
 @MainActor
 enum PhotoThumbnailGenerator {
 
@@ -25,7 +24,6 @@ enum PhotoThumbnailGenerator {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    /// 用 Photos 系统分类缩小候选池，不做尺寸猜测或人脸识别。
     nonisolated static func matchingIDs(_ localIDs: [String], filter: ReviewMediaFilter) -> [String] {
         guard filter != .all, !localIDs.isEmpty else { return localIDs }
         let requested = Set(localIDs)
@@ -52,13 +50,9 @@ enum PhotoThumbnailGenerator {
         return result
     }
 
-    /// 不解码图片即可获取横竖比例和 Live Photo 标记，供卡堆预布局。
     nonisolated static func metadata(localIDs: [String]) -> [String: PhotoAssetMetadata] {
         guard !localIDs.isEmpty else { return [:] }
         #if DEBUG
-        // Simulator seed assets live in the app cache rather than Photos. Avoid asking
-        // Photos for these synthetic identifiers so orientation regression tests remain
-        // deterministic and do not trigger the system library permission sheet.
         var result = Dictionary(uniqueKeysWithValues: localIDs.compactMap { id -> (String, PhotoAssetMetadata)? in
             guard id.hasPrefix("seed-"), let index = Int(id.dropFirst(5)) else { return nil }
             let size: (Int, Int) = switch index % 3 {
@@ -85,7 +79,6 @@ enum PhotoThumbnailGenerator {
         return result
     }
 
-    /// 循环生成全部待生成缩略图（每 200 张一批，可中断续跑；App 生命周期内常驻）
     static func generateAllPending(in context: ModelContext) async {
         guard let token = LocalImportCoordinator.shared.capture() else { return }
         while true {
@@ -96,7 +89,6 @@ enum PhotoThumbnailGenerator {
         }
     }
 
-    /// 单批生成（旧入口保留：扫描后立即跑一批）
     static func generateForPending(in context: ModelContext, progress: (Int, Int) -> Void) async {
         let pending = PhotoStore.pendingThumbnails(in: context)
         guard !pending.isEmpty else {
@@ -114,7 +106,6 @@ enum PhotoThumbnailGenerator {
 
         var done = 0
         for record in pending {
-            // 批量生成：仅本地（iCloud 原图不触发下载，避免后台海量流量）
             if let image = await fetchThumbnail(localID: record.localIdentifier, allowNetwork: false) {
                 guard LocalImportCoordinator.shared.isCurrent(token) else { return }
                 let url = dir.appendingPathComponent("\(record.localIdentifier).jpg")
@@ -123,7 +114,6 @@ enum PhotoThumbnailGenerator {
                     record.thumbnailPath = url.path
                 }
             }
-            // 无论本地是否有原图，都更新状态，避免死循环重试打爆内存与 CPU
             guard LocalImportCoordinator.shared.isCurrent(token) else { return }
             record.thumbState = 1
             try? context.save()
@@ -132,8 +122,6 @@ enum PhotoThumbnailGenerator {
         appLog.info("[Thumb] 缩略图生成批次：\(done) / \(pending.count)")
     }
 
-    /// 取一张照片的缩略图：文件缓存优先；缺失时 PHImageManager 即时请求
-    /// （nonisolated：供照片架等后台线程调用，避免主线程解码；允许网络取 iCloud 缩略图）
     nonisolated static func thumbnailImage(for record: PhotoRecord) async -> UIImage? {
         if let path = record.thumbnailPath, let image = UIImage(contentsOfFile: path) {
             return image
@@ -141,9 +129,6 @@ enum PhotoThumbnailGenerator {
         return await fetchThumbnail(localID: record.localIdentifier, allowNetwork: true)
     }
 
-    /// 按 id 直接取图（聚合标记/探索卡牌缩略图后备）。
-    /// 先查缓存文件（localIdentifier 命名，不依赖记录路径）；成功后顺手写缓存——
-    /// 随用户浏览节奏写入，避免全量生成导致磁盘写入超限被杀。
     nonisolated static func image(localID: String) async -> UIImage? {
         let url = cacheURL(localID: localID)
         if let img = UIImage(contentsOfFile: url.path) {
@@ -156,7 +141,6 @@ enum PhotoThumbnailGenerator {
         return img
     }
 
-    /// 探索页高清预览：保留横竖图完整比例，原子化单次回调保护，避免内存暴涨与 Continuation 崩溃
     nonisolated static func previewImage(localID: String) async -> UIImage? {
         #if DEBUG
         if localID.hasPrefix("seed-"), let image = UIImage(contentsOfFile: cacheURL(localID: localID).path) {
@@ -204,7 +188,6 @@ enum PhotoThumbnailGenerator {
         }
     }
 
-    /// Live Photo 按需请求；普通照片直接返回 nil，原子化回调保护
     nonisolated static func livePhoto(localID: String, targetSize: CGSize) async -> PHLivePhoto? {
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil)
         guard let asset = assets.firstObject,

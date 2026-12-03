@@ -30,7 +30,6 @@ public enum ReviewCompletionLogic {
     }
 }
 
-/// V2 地图统一时间范围。地图的足迹、运动与照片必须消费同一个选择结果。
 public enum MapTimeScope: Hashable, Sendable {
     case today
     case all
@@ -41,8 +40,6 @@ public enum MapTimeScope: Hashable, Sendable {
         [.today, .all, .year(currentYear), .year(currentYear - 1)]
     }
 
-    /// Freeze a relative selection once per display generation so every layer uses
-    /// the same local day, even when background work finishes after midnight.
     public func resolved(now: Date = Date(), calendar: Calendar = .autoupdatingCurrent) -> Self {
         if case .today = self { return .day(calendar.startOfDay(for: now)) }
         return self
@@ -69,7 +66,6 @@ public enum MapTimeScope: Hashable, Sendable {
     }
 }
 
-/// 与 PhotoKit/SwiftData 解耦的候选快照，便于后台 Actor 计算及单元测试。
 public struct ReviewCandidate: Equatable, Sendable {
     public let id: String
     public let date: Date
@@ -89,8 +85,6 @@ public struct ReviewCandidate: Equatable, Sendable {
     }
 }
 
-/// 第一阶段的可解释回顾抽样：时间分层、地点分散、连续拍摄降权、最近曝光降权。
-/// 不读取图片，也不依赖 UI；后续可在相同接口下增加感知哈希和人生事件加权。
 public enum ReviewSelectionLogic {
     public static func select(_ source: [ReviewCandidate], limit: Int = 20,
                               now: Date = Date(), calendar: Calendar = .autoupdatingCurrent) -> [ReviewCandidate] {
@@ -140,7 +134,6 @@ public enum ReviewSelectionLogic {
     }
 }
 
-/// Live Photo 自动播放的纯状态门控。异步资源返回时必须再次通过此判断，避免快速滑动串图。
 public enum ReviewLivePlaybackLogic {
     public static func shouldStart(
         requestedAssetID: String,
@@ -158,9 +151,6 @@ public enum ReviewLivePlaybackLogic {
     }
 }
 
-/// SwiftUI task identity for Live Photo preparation/autoplay. Resource readiness
-/// is deliberately part of the identity: a request that was not ready at page
-/// commit must run again when PhotoKit finishes preparing that same asset.
 public struct ReviewLivePlaybackRequest: Hashable, Sendable {
     public let assetID: String
     public let autoPlayEnabled: Bool

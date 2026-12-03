@@ -1,6 +1,5 @@
 import Foundation
 
-/// Shared wording for scan/import outcomes; never label a partial save as complete.
 enum ImportFeedback {
     static func text(_ key: String, _ values: CVarArg...) -> String {
         let language = AppLanguage(rawValue: UserDefaults.standard.string(forKey: "appLanguage") ?? "")

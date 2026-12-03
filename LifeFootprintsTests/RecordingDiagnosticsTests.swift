@@ -125,7 +125,7 @@ final class RecordingDiagnosticsTests: XCTestCase {
     func testStorageFailureDropsOnlyDiagnosticsAndDoesNotThrowToCaller() async throws {
         let folder = directory()
         defer { try? FileManager.default.removeItem(at: folder) }
-        try Data().write(to: folder) // A file cannot be used as a directory.
+        try Data().write(to: folder)
         let store = RecordingDiagnostics(directory: folder)
         store.record("runtime")
         await store.flush()
@@ -158,8 +158,6 @@ final class RecordingDiagnosticsTests: XCTestCase {
             for _ in 0..<100 { monitor.sampleNow() }
             completed.signal()
         }
-        // Deliberately block this test's main thread; the independent observer
-        // still executes and queues at most one outstanding main-thread probe.
         XCTAssertEqual(completed.wait(timeout: .now() + 2), .success)
         blockForExecutionProbe()
         let deadline = ContinuousClock.now + .seconds(2)

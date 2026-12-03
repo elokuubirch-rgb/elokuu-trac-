@@ -1,8 +1,6 @@
 #if DEBUG && targetEnvironment(simulator)
 import CoreLocation
 
-/// Synthetic current-position delivery on an empty isolated store, with no GPS
-/// or user history involved. Excluded from every device Release build.
 @MainActor enum StartupLocationFixture {
     private static var enabled: Bool {
         let env = ProcessInfo.processInfo.environment

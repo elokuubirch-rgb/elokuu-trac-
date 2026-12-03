@@ -3,28 +3,6 @@ import UIKit
 import SwiftData
 
 #if DEBUG
-/// 仅 DEBUG 构建生效的自动化测试钩子（通过环境变量控制，正式包不受影响）
-///
-/// 用法示例：
-///   FP_SEED=1                      启动时注入一组模拟足迹（上海周边 2025-01~2026-08）
-///   FP_AUTO_SCAN=1                 引导页自动开始扫描相册（需先 simctl privacy 授权）
-///   FP_CSV=1                       启动时导入 App 沙盒 Documents/sample.csv
-///   FP_TAB=0|1|2                   初始选中标签（地图/统计/设置）
-///   FP_THEME=crimson|arctic|...    初始主题
-///   FP_MONTH=8                     地图时间轴初始月份（0 起）
-///   FP_DOT=1                       地图初始为点模式
-///   FP_SKIP_LOCATION=1             自动截图时跳过系统定位权限弹窗
-///   FP_HOLD_LOGO=1                 自动截图时将 Logo 过渡保持 3 秒
-///   FP_LANGUAGE=zh-Hans|zh-Hant|en|fr  初始应用语言
-///   FP_SEED_CUSTOM_MAP=1           注入并选中测试瓦片源（验证冷启动恢复）
-///   FP_PERF_VISUAL_SEED=1          注入确定性轨迹，供性能修复前后地图视觉回归
-///   FP_PERF_LARGE_SCALE_SEED=1     在隔离模拟器注入 182 万点确定性性能夹具
-///   FP_MAP=standard|quiet|satellite|topographic  初始地图源
-///   FP_PITCH=0...70                初始地图俯角
-///   FP_PHOTO_TOGGLE=1              快速关闭/开启照片图层回归测试
-///   FP_ROUTE_TOGGLE=1              快速隐藏/显示路线崩溃回归测试
-///   FP_HEADING_FOLLOW=1            开启位置+指南针朝向跟随回归测试
-///   FP_REVIEW_TEST=1               照片探索页直达结束页视觉回归测试
 enum TestHooks {
     private static var env: [String: String] { ProcessInfo.processInfo.environment }
 
@@ -70,9 +48,6 @@ enum TestHooks {
         env["FP_PERF_LARGE_SCALE_SEED"] == "1"
     }
 
-    /// 只用于隔离模拟器的等规模夹具。它不复刻用户坐标，而是精确复刻会影响
-    /// SwiftData、轨迹构建、冲突解析和 MapKit presentation 的记录数量与边界。
-    /// 若数据库不是空库或目标精确夹具，立即拒绝混写。
     nonisolated static func seedLargeScalePerformanceData(
         into container: ModelContainer
     ) async -> Bool {
@@ -323,12 +298,10 @@ enum TestHooks {
         return (22 + Double(row) * 0.08, 105 + Double(column) * 0.12)
     }
 
-    /// 性能专项的确定性地图夹具。坐标、顺序和来源固定，确保优化前后的截图可逐像素比较。
-    /// 仅 DEBUG 环境变量可触发，不进入正式业务路径。
     @MainActor
     static func seedPerformanceVisualData(into context: ModelContext) {
         let origin = (lat: 31.2304, lon: 121.4737)
-        let started = Date(timeIntervalSince1970: 1_753_948_800) // 2025-08-01 UTC
+        let started = Date(timeIntervalSince1970: 1_753_948_800)
         var drafts: [FootprintDraft] = []
 
         for route in 0..<4 {
@@ -374,8 +347,6 @@ enum TestHooks {
         appLog.info("[Seed] 注入性能视觉回归轨迹 \(drafts.count + 52) 点")
     }
 
-    /// 启动时注入一组模拟足迹：覆盖 2025-01 ~ 2026-08 的 8 条路线，
-    /// 常走路线更密（多次往返），与原型一致
     @MainActor
     static func seedSampleData(into context: ModelContext) {
         let routes: [(freq: Int, month: Int, coords: [(Double, Double)])] = [
@@ -393,7 +364,6 @@ enum TestHooks {
         var drafts: [FootprintDraft] = []
         var rng = SeededGenerator(seed: 20260816)
         for route in routes {
-            // 每条路线按频次重复「往返」，点密集程度 = 频次
             for pass in 0..<route.freq {
                 let forward = pass % 2 == 0
                 let coords = forward ? route.coords : route.coords.reversed()
@@ -414,8 +384,6 @@ enum TestHooks {
         _ = FootprintStore.importDrafts(drafts, into: context)
     }
 
-    /// 注入模拟照片数据：覆盖 10 个城市（含哈尔滨 2 个区），生成占位缩略图。
-    /// 区域名直接写入（regionState=1），缩略图为程序生成的渐变图（thumbState=1）。
     @MainActor
     static func seedPhotoData(into context: ModelContext) {
         let cities: [(province: String, city: String, district: String, lat: Double, lon: Double)] = [
@@ -437,7 +405,7 @@ enum TestHooks {
         var rng = SeededGenerator(seed: 99)
         var count = 0
         for (ci, city) in cities.enumerated() {
-            let photoCount = 3 + ci % 3   // 3~5 张
+            let photoCount = 3 + ci % 3
             for pi in 0..<photoCount {
                 let id = "seed-\(count)"
                 let lat = city.lat + (rng.next() - 0.5) * 0.02
@@ -462,9 +430,7 @@ enum TestHooks {
         appLog.info("[Seed] 注入模拟照片 \(count) 张（10 城市）")
     }
 
-    /// 生成渐变占位缩略图
     private static func makePlaceholderThumbnail(at url: URL, index: Int) {
-        // 交替生成横屏、竖屏与方形图，专门覆盖照片页布局回归。
         let size: CGSize
         switch index % 3 {
         case 0: size = CGSize(width: 420, height: 236)
@@ -486,7 +452,6 @@ enum TestHooks {
         }
     }
 
-    /// 从 App 沙盒 Documents/sample.csv 导入（配合 FP_CSV=1）
     @MainActor
     static func importSampleCSV(into context: ModelContext) {
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -499,14 +464,12 @@ enum TestHooks {
     }
 
     private static func monthStart(_ month: Int) -> Date {
-        // month: 1 = 2025-01, 20 = 2026-08
         let year = 2025 + (month - 1) / 12
         let m = (month - 1) % 12 + 1
         return Calendar.current.date(from: DateComponents(year: year, month: m, day: 1)) ?? Date()
     }
 }
 
-/// 确定性伪随机数生成器（保证每次测试数据一致）
 struct SeededGenerator {
     private var state: UInt64
     init(seed: UInt64) { state = seed }

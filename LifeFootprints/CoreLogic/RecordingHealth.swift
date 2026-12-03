@@ -18,7 +18,6 @@ public struct RecordingHealthSnapshot: Equatable, Codable, Sendable {
     public var callbackToCommitMilliseconds: Double?
     public var latestDerivedSpeed: Double?
     public var latestAccuracy: Double?
-    /// Lifetime since this projection was introduced; separate from run counters.
     public var durations: RecordingDurationSummary?
     public init() {}
 }

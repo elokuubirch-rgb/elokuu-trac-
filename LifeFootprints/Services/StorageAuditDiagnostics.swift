@@ -2,7 +2,6 @@
 import Foundation
 import SQLite3
 
-/// 显式诊断开关；数据库只读连接 + 单一读事务。只输出结构和汇总，不输出业务明细。
 enum StorageAuditDiagnostics {
     static func runIfRequested() {
         guard ProcessInfo.processInfo.environment["FP_STORAGE_AUDIT"] == "1" else { return }
@@ -62,7 +61,6 @@ enum StorageAuditDiagnostics {
                 "SELECT name, COUNT(*) AS pages, SUM(pgsize) AS allocated_bytes, SUM(payload) AS payload_bytes, SUM(unused) AS unused_bytes FROM dbstat GROUP BY name ORDER BY allocated_bytes DESC",
                 database: database)
         } catch {
-            // 部分 iOS SQLite 未编译 dbstat；明确报告缺失，不能用表行数冒充页占用。
             result["pageUsageUnavailable"] = error.localizedDescription
         }
         if counts["ZWORKOUTROUTEPOINT"] != nil {

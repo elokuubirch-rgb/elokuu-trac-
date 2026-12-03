@@ -1,6 +1,5 @@
 import CoreLocation
 
-/// System adapter boundary; only one manager owns continuous standard updates.
 @MainActor
 protocol LocationManaging: AnyObject {
     var delegate: CLLocationManagerDelegate? { get set }
@@ -24,9 +23,6 @@ protocol LocationManaging: AnyObject {
 }
 
 extension CLLocationManager: LocationManaging {
-    // CoreLocation reports .denied when system location services are disabled
-    // (CLLocationManager.h). Avoid a synchronous locationServicesEnabled IPC on
-    // the main thread during every app/scene transition.
     var locationServicesAvailable: Bool {
         authorizationStatus == .authorizedAlways || authorizationStatus == .authorizedWhenInUse
     }

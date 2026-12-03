@@ -1,6 +1,5 @@
 import Foundation
 
-/// Timing and state only. No location, photo identifiers, or free-text errors.
 struct RecordingDiagnosticEvent: Codable, Sendable {
     let schema: Int
     let at: Double
@@ -20,8 +19,6 @@ struct RecordingDiagnosticBatch: Sendable {
     let receivedUptime: Double
 }
 
-/// Best-effort bounded diagnostics. File I/O never runs on the receiving thread.
-/// Overflow/failure drops diagnostics only, never location samples.
 final class RecordingDiagnostics: @unchecked Sendable {
     static let shared = RecordingDiagnostics(directory: FileManager.default.urls(
         for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -40,10 +37,7 @@ final class RecordingDiagnostics: @unchecked Sendable {
     private var dropped = 0
     private var lastRecorded: [String: Double] = [:]
     private var lastReceipt: [String: Double] = [:]
-    // Observation time is independent of receipt cadence. Delayed/repeated fixes
-    // must not move the watermark backwards or contaminate a different source.
     private var newestMeasurementBySource: [String: Date] = [:]
-    // Only accessed on queue.
     private var handle: FileHandle?
     private var bytes = 0
     private var writes = 0
@@ -190,8 +184,6 @@ final class RecordingDiagnostics: @unchecked Sendable {
         #endif
         handle = try FileHandle(forWritingTo: file(0))
         bytes = Int(try handle!.seekToEnd())
-        // A killed process may leave an incomplete last JSON line. Start the
-        // next event on a new line so only that incomplete event is discarded.
         if bytes > 0 {
             let reader = try FileHandle(forReadingFrom: file(0))
             defer { try? reader.close() }
@@ -224,7 +216,6 @@ final class RecordingDiagnostics: @unchecked Sendable {
     }
 }
 
-/// Observes execution opportunity; it cannot wake a suspended process.
 final class RecordingExecutionMonitor: @unchecked Sendable {
     private let diagnostics: RecordingDiagnostics
     private let queue = DispatchQueue(label: "Trace.execution-observation", qos: .utility)
@@ -251,7 +242,6 @@ final class RecordingExecutionMonitor: @unchecked Sendable {
         }
     }
 
-    /// Also permits an explicit execution observation at a lifecycle boundary.
     func sampleNow() {
         let token = lock.withLock { generation }
         observe(token: token)

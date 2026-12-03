@@ -67,7 +67,6 @@ final class TrackPointBatchWriterTests: XCTestCase {
         let probe = BatchPersistenceProbe(automaticResults: Array(repeating: true, count: 20))
         let writer = try writer(probe: probe, maximumWait: 0.2)
         writer.append(point(0))
-        // Keep appending past the first deadline. The old debounce never saves.
         for id in 1...8 {
             try await Task.sleep(for: .milliseconds(40))
             writer.append(point(id))
@@ -174,7 +173,6 @@ final class TrackPointBatchWriterTests: XCTestCase {
             for: FootprintPoint.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))
         let writer = TrackPointBatchWriter { drafts, container in
-            // Simulate an atomic failure before any commit, then use the real store.
             guard await probe.persist(drafts) else { return false }
             return await FootprintStore.persistTrackBatch(drafts, container: container)
         }

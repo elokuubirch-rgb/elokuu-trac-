@@ -2,8 +2,6 @@ import XCTest
 import SwiftData
 @testable import LifeFootprints
 
-// Matches the previous shipping FootprintPoint fields and entity name. No
-// recording relationship exists in this legacy schema.
 private enum LegacyRecordingSchema {
     @Model final class FootprintPoint {
         var latitude: Double

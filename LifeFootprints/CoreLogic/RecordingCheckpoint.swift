@@ -17,8 +17,6 @@ public enum RecordingCodec {
     }
 }
 
-/// Complete bounded filtering state. Raw receipt and checkpoint have separate
-/// commits, so raw records beyond lastSequence remain available after a crash.
 public struct RecordingCheckpoint: Codable, Sendable {
     public var version = 1
     public var algorithmVersion = 2
@@ -28,8 +26,6 @@ public struct RecordingCheckpoint: Codable, Sendable {
     public var lastLiveTimestamp: Date?
     public var lastReceivedAt: Date?
     public var lastReceivedUptime: TimeInterval?
-    /// Optional for pre-duration checkpoints. Never reconstruct missing history
-    /// from thinned route points or already-pruned raw receipts.
     public var durations: RecordingDurationAccumulator?
     public var pipeline = CoreLocationPipeline()
     public var recorder = AutomaticTrajectoryRecorder()
