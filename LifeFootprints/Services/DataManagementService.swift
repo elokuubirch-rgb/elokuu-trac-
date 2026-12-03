@@ -7,6 +7,23 @@ extension Notification.Name {
 
 @MainActor
 enum DataManagementService {
+    private static let deleteBatchSize = 5_000
+
+    nonisolated private static func deleteInBatches<Model: PersistentModel>(
+        _ type: Model.Type, container: ModelContainer
+    ) throws {
+        while true {
+            let context = ModelContext(container)
+            context.autosaveEnabled = false
+            var descriptor = FetchDescriptor<Model>()
+            descriptor.fetchLimit = deleteBatchSize
+            let rows = try context.fetch(descriptor)
+            if rows.isEmpty { return }
+            for row in rows { context.delete(row) }
+            do { try context.save() } catch { context.rollback(); throw error }
+        }
+    }
+
     static func resetAllLocalData(in context: ModelContext) async throws {
         let imports = LocalImportCoordinator.shared
         let resetToken = try imports.beginReset()
@@ -15,6 +32,24 @@ enum DataManagementService {
         await HealthKitSyncCoordinator.shared.prepareForLocalDataReset()
         PhotoIndexSyncService.shared?.stopAutomaticSync()
         await imports.waitForActiveWrites()
+
+        if let configuration = context.container.configurations.first, !configuration.isStoredInMemoryOnly {
+            try TraceRestoreRequest.cancel(for: configuration.url)
+        }
+
+        let container = context.container
+        let names = Set(container.schema.entities.map(\.name))
+        try await Task.detached(priority: .userInitiated) {
+            try deleteInBatches(WorkoutRoutePoint.self, container: container)
+            try deleteInBatches(FootprintPoint.self, container: container)
+            if names.contains("LocationObservation") {
+                try deleteInBatches(LocationProcessingDecision.self, container: container)
+                try deleteInBatches(LocationObservation.self, container: container)
+            }
+            if names.contains("PhotoLibraryIndexEntry") {
+                try deleteInBatches(PhotoLibraryIndexEntry.self, container: container)
+            }
+        }.value
 
         do {
             try ReviewHistoryPersistence.reset(in: context) {

@@ -135,36 +135,74 @@ public enum TrajectoryConflictResolver {
     public static func materialize(
         _ trajectories: [Trajectory],
         conflicts: [TrajectoryConflict],
-        comparedPairCount: Int
+        comparedPairCount: Int,
+        adjustingPoints adjust: ((inout [ResolvedTrajectoryPoint]) -> Void)? = nil
     ) -> TrajectoryResolution {
-        let ordered = trajectories.sorted { $0.id < $1.id }
-        let orderedConflicts = conflicts.sorted {
-            if $0.startTime != $1.startTime { return $0.startTime < $1.startTime }
-            if $0.suppressedTrajectoryID != $1.suppressedTrajectoryID {
-                return $0.suppressedTrajectoryID < $1.suppressedTrajectoryID
-            }
-            return $0.winnerTrajectoryID < $1.winnerTrajectoryID
+        let context = MaterializationContext(trajectories, conflicts: conflicts)
+        var points: [ResolvedTrajectoryPoint] = []
+        points.reserveCapacity(context.ordered.reduce(0) { $0 + $1.quality.pointCount })
+        for trajectory in context.ordered {
+            points.append(contentsOf: context.resolvedPoints(for: trajectory))
         }
-        let conflictsByLoser = Dictionary(
-            grouping: orderedConflicts, by: \.suppressedTrajectoryID)
-        let preferenceRank = Dictionary(uniqueKeysWithValues: ordered.sorted {
-            prefers($0, over: $1)
-        }.enumerated().map { ($0.element.id, $0.offset) })
-        let sourceByID = Dictionary(uniqueKeysWithValues: ordered.map { ($0.id, $0.source) })
-        let flattenedPoints: [ResolvedTrajectoryPoint] = ordered.flatMap { trajectory in
-            Self.resolvedPoints(for: trajectory,
-                                conflicts: conflictsByLoser[trajectory.id] ?? [],
-                                preferenceRank: preferenceRank, sourceByID: sourceByID)
-        }.sorted {
-            if $0.point.timestamp != $1.point.timestamp {
-                return $0.point.timestamp < $1.point.timestamp
-            }
-            if $0.trajectoryID != $1.trajectoryID { return $0.trajectoryID < $1.trajectoryID }
-            return $0.point.id < $1.point.id
-        }
-        return TrajectoryResolution(trajectories: ordered, conflicts: orderedConflicts,
-                                    points: flattenedPoints,
+        points.sort(by: Self.precedes)
+        adjust?(&points)
+        return TrajectoryResolution(trajectories: context.ordered,
+                                    conflicts: context.orderedConflicts,
+                                    points: points,
                                     comparedPairCount: comparedPairCount)
+    }
+
+    public static func forEachMaterializedTrajectory(
+        _ trajectories: [Trajectory],
+        conflicts: [TrajectoryConflict],
+        _ body: (Trajectory, [ResolvedTrajectoryPoint]) throws -> Void
+    ) rethrows {
+        let context = MaterializationContext(trajectories, conflicts: conflicts)
+        for trajectory in context.ordered {
+            var points = context.resolvedPoints(for: trajectory)
+            points.sort(by: Self.precedes)
+            try body(trajectory, points)
+        }
+    }
+
+    private static func precedes(_ left: ResolvedTrajectoryPoint,
+                                 _ right: ResolvedTrajectoryPoint) -> Bool {
+        if left.point.timestamp != right.point.timestamp {
+            return left.point.timestamp < right.point.timestamp
+        }
+        if left.trajectoryID != right.trajectoryID { return left.trajectoryID < right.trajectoryID }
+        return left.point.id < right.point.id
+    }
+
+    private struct MaterializationContext {
+        let ordered: [Trajectory]
+        let orderedConflicts: [TrajectoryConflict]
+        let conflictsByLoser: [String: [TrajectoryConflict]]
+        let preferenceRank: [String: Int]
+        let sourceByID: [String: TrajectorySource]
+
+        init(_ trajectories: [Trajectory], conflicts: [TrajectoryConflict]) {
+            ordered = trajectories.sorted { $0.id < $1.id }
+            orderedConflicts = conflicts.sorted {
+                if $0.startTime != $1.startTime { return $0.startTime < $1.startTime }
+                if $0.suppressedTrajectoryID != $1.suppressedTrajectoryID {
+                    return $0.suppressedTrajectoryID < $1.suppressedTrajectoryID
+                }
+                return $0.winnerTrajectoryID < $1.winnerTrajectoryID
+            }
+            conflictsByLoser = Dictionary(
+                grouping: orderedConflicts, by: \.suppressedTrajectoryID)
+            preferenceRank = Dictionary(uniqueKeysWithValues: ordered.sorted {
+                TrajectoryConflictResolver.prefers($0, over: $1)
+            }.enumerated().map { ($0.element.id, $0.offset) })
+            sourceByID = Dictionary(uniqueKeysWithValues: ordered.map { ($0.id, $0.source) })
+        }
+
+        func resolvedPoints(for trajectory: Trajectory) -> [ResolvedTrajectoryPoint] {
+            TrajectoryConflictResolver.resolvedPoints(
+                for: trajectory, conflicts: conflictsByLoser[trajectory.id] ?? [],
+                preferenceRank: preferenceRank, sourceByID: sourceByID)
+        }
     }
 
     private static func conflict(

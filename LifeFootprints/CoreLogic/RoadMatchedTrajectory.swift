@@ -107,8 +107,8 @@ public struct RoadMatchedDisplayGeometry: Equatable, Sendable {
         let rawLine = segment.points.map {
             RoadGeometryCoordinate(latitude: $0.latitude, longitude: $0.longitude)
         }
-        let rawPoints = Dictionary(uniqueKeysWithValues: zip(
-            segment.points.map(\.id), rawLine))
+        let rawPoints = Dictionary(zip(
+            segment.points.map(\.id), rawLine), uniquingKeysWith: { first, _ in first })
         guard let matched, matched.sourceSegmentID == segment.id,
               matched.usesRoadGeometry,
               matched.attachments.count == segment.points.count else {
@@ -116,9 +116,9 @@ public struct RoadMatchedDisplayGeometry: Equatable, Sendable {
                 line: rawLine, pointCoordinates: rawPoints,
                 usesRoadGeometry: false)
         }
-        let attached = Dictionary(uniqueKeysWithValues: matched.attachments.map {
+        let attached = Dictionary(matched.attachments.map {
             ($0.pointID, $0.coordinate)
-        })
+        }, uniquingKeysWith: { first, _ in first })
         guard Set(attached.keys) == Set(rawPoints.keys) else {
             return RoadMatchedDisplayGeometry(
                 line: rawLine, pointCoordinates: rawPoints,

@@ -87,7 +87,7 @@ final class PhotoTrajectoryAssociationStore: @unchecked Sendable {
                 return Lookup(matches: [:], reusableRecords: [:],
                               missingPhotoIDs: Set(photos.map(\.localIdentifier)))
             }
-            let stored = Dictionary(uniqueKeysWithValues: envelope.records.map { ($0.photoID, $0) })
+            let stored = Dictionary(envelope.records.map { ($0.photoID, $0) }, uniquingKeysWith: { first, _ in first })
             var matches: [String: TrailSnapResult] = [:]
             var reusable: [String: PhotoTrajectoryAssociationRecord] = [:]
             var missing = Set<String>()

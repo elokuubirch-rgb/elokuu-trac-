@@ -59,17 +59,24 @@ final class TraceStoreStartupTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: transaction.path))
     }
 
-    func testMissingJournalPreventsCreatingAnEmptyLiveStore() throws {
+    func testJournalessTransactionIsDiscardedAndLiveStoreStaysUntouched() throws {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }
         let live = root.appendingPathComponent("live.store")
+        try seed(live, identifier: "original")
         let transaction = TraceStoreStartup.transactionDirectory(for: live)
-        try FileManager.default.createDirectory(at: transaction, withIntermediateDirectories: false)
-        XCTAssertThrowsError(try TraceStoreStartup.open(configuration: ModelConfiguration(url: live))) {
-            XCTAssertEqual($0 as? TraceRestoreStoreSwap.Failure, .missingJournal)
-        }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: live.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: transaction.path))
+        try FileManager.default.createDirectory(
+            at: transaction.appendingPathComponent("new", isDirectory: true),
+            withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: transaction.appendingPathComponent("user-state.json"))
+        let abandoned = root.appendingPathComponent(
+            TraceRestoreStoreSwap.stagingPrefix + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: abandoned, withIntermediateDirectories: false)
+        let reopened = try TraceStoreStartup.open(configuration: ModelConfiguration(url: live))
+        let photos = try ModelContext(reopened).fetch(FetchDescriptor<PhotoRecord>())
+        XCTAssertEqual(photos.map(\.localIdentifier), ["original"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: transaction.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: abandoned.path))
     }
 
     func testStartupRestoresRealSQLiteWhenInterruptedBeforeReplacement() throws {

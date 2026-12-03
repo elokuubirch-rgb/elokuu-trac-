@@ -83,64 +83,84 @@ struct TrajectoryRepository {
         #endif
 
         #if DEBUG
-        let footprintRows = try PerformanceDiagnostics.measure("SwiftData.trajectoryFootprint.fetch") {
-            try context.fetch(FetchDescriptor<FootprintPoint>(
-                predicate: #Predicate { $0.sourceRaw == "gps" || $0.sourceRaw == "csv" },
-                sortBy: [SortDescriptor(\.timestamp)]))
-        }
         let workouts = try PerformanceDiagnostics.measure("SwiftData.workout.fetch") {
             try context.fetch(FetchDescriptor<WorkoutRecord>())
         }
         #else
-        let footprintRows = try context.fetch(FetchDescriptor<FootprintPoint>(
-            predicate: #Predicate { $0.sourceRaw == "gps" || $0.sourceRaw == "csv" },
-            sortBy: [SortDescriptor(\.timestamp)]))
         let workouts = try context.fetch(FetchDescriptor<WorkoutRecord>())
         #endif
         let activityByWorkout = Dictionary(uniqueKeysWithValues: workouts.map {
             ($0.healthKitUUID, $0.workoutType)
         })
 
-        let footprintSamples = footprintRows.map { row in
-            TrajectorySample(
-                id: TrajectorySampleIdentity.footprint(
-                    source: row.sourceRaw, latitude: row.latitude,
-                    longitude: row.longitude, timestamp: row.timestamp),
-                source: row.sourceRaw == FootprintSource.gps.rawValue ? .coreLocation : .imported,
-                sourceIdentifier: row.sourceRaw,
-                sessionID: row.sessionID, segmentID: row.segmentID,
-                latitude: row.latitude, longitude: row.longitude, timestamp: row.timestamp,
-                altitude: row.altitude, horizontalAccuracy: row.horizontalAccuracy,
-                speed: row.speed, course: row.course)
+        #if DEBUG
+        let samples = try PerformanceDiagnostics.measure("SwiftData.trajectoryFootprint.fetch") {
+            try collectFootprintSamples(
+                predicate: #Predicate { $0.sourceRaw == "gps" || $0.sourceRaw == "csv" })
         }
-        let autoSamples = footprintSamples.filter { $0.source == .coreLocation }
-        let importedRaw = footprintSamples.filter { $0.source == .imported }
-        let importedSessions = ImportedTrajectoryClassifier.sessions(for: importedRaw)
-        let importedSamples = importedRaw.compactMap { sample -> TrajectorySample? in
-            guard let sessionID = importedSessions[sample.id] else { return nil }
+        #else
+        let samples = try collectFootprintSamples(
+            predicate: #Predicate { $0.sourceRaw == "gps" || $0.sourceRaw == "csv" })
+        #endif
+        #if DEBUG
+        let footprintSampleCount = samples.auto.count + samples.imported.count
+        #endif
+        let footprintTrajectories = TrajectoryBuilder.build(
+            coreLocation: samples.auto, imported: samples.imported)
+        let workoutResult = try loadWorkoutTrajectories(activityByWorkout: activityByWorkout)
+        let trajectories = (footprintTrajectories + workoutResult.trajectories)
+            .sorted { $0.startTime < $1.startTime }
+        #if DEBUG
+        PerformanceDiagnostics.count("Dataset.trajectorySamples",
+                                     by: footprintSampleCount + workoutResult.rowCount)
+        PerformanceDiagnostics.count("Dataset.trajectories", by: trajectories.count)
+        #endif
+        return trajectories
+    }
+
+    private func collectFootprintSamples(
+        predicate: Predicate<FootprintPoint>
+    ) throws -> (auto: [TrajectorySample], imported: [TrajectorySample]) {
+        var auto: [TrajectorySample] = []
+        var importedRaw: [TrajectorySample] = []
+        try autoreleasepool {
+            let context = ModelContext(container)
+            context.autosaveEnabled = false
+            try context.enumerate(
+                FetchDescriptor<FootprintPoint>(
+                    predicate: predicate, sortBy: [SortDescriptor(\.timestamp)]),
+                batchSize: TrajectoryReadPagingPolicy.batchSize
+            ) { row in
+                let sample = Self.sample(from: row)
+                if sample.source == .coreLocation {
+                    auto.append(sample)
+                } else {
+                    importedRaw.append(sample)
+                }
+            }
+        }
+        let sessions = ImportedTrajectoryClassifier.sessions(for: importedRaw)
+        let imported = importedRaw.compactMap { sample -> TrajectorySample? in
+            guard let sessionID = sessions[sample.id] else { return nil }
             return TrajectorySample(
                 id: sample.id, source: .imported, sourceIdentifier: "csv",
                 sessionID: sessionID, latitude: sample.latitude,
                 longitude: sample.longitude, timestamp: sample.timestamp)
         }
-        let workoutResult = try loadWorkoutTrajectories(activityByWorkout: activityByWorkout)
-        let workoutTrajectories = workoutResult.trajectories
-        #if DEBUG
-        let footprintTrajectories = PerformanceDiagnostics.measure(
-            "TrajectoryBuilder.footprints",
-            metadata: "samples=\(autoSamples.count + importedSamples.count)") {
-                TrajectoryBuilder.build(samples: autoSamples + importedSamples)
-            }
-        let trajectories = (footprintTrajectories + workoutTrajectories)
-            .sorted { $0.startTime < $1.startTime }
-        PerformanceDiagnostics.count("Dataset.trajectorySamples",
-                                     by: autoSamples.count + importedSamples.count + workoutResult.rowCount)
-        PerformanceDiagnostics.count("Dataset.trajectories", by: trajectories.count)
-        return trajectories
-        #else
-        return (TrajectoryBuilder.build(samples: autoSamples + importedSamples)
-                + workoutTrajectories).sorted { $0.startTime < $1.startTime }
-        #endif
+        return (auto, imported)
+    }
+
+    private static func sample(from row: FootprintPoint) -> TrajectorySample {
+        TrajectorySample(
+            id: TrajectorySampleIdentity.footprint(
+                source: row.sourceRaw, latitude: row.latitude,
+                longitude: row.longitude, timestamp: row.timestamp),
+            source: row.sourceRaw == FootprintSource.gps.rawValue ? .coreLocation : .imported,
+            sourceIdentifier: row.sourceRaw,
+            sessionID: row.sessionID, segmentID: row.segmentID,
+            latitude: row.latitude, longitude: row.longitude, timestamp: row.timestamp,
+            altitude: row.altitude, horizontalAccuracy: row.horizontalAccuracy,
+            speed: row.speed, course: row.course)
     }
 
     func loadIncremental(
@@ -193,7 +213,14 @@ struct TrajectoryRepository {
             }
         }
 
-        let footprintTrajectories = try loadCurrentFootprintTrajectories()
+        guard let footprintTrajectories = try loadCurrentFootprintTrajectories(
+            cached: stale.trajectories) else {
+            #if DEBUG
+            PerformanceDiagnostics.event(
+                "TrajectoryIncrementalRefresh.rejected", metadata: "reason=footprintCount")
+            #endif
+            return nil
+        }
         let rebuiltHealth = try loadWorkoutTrajectories(
             activityByWorkout: activityByWorkout,
             workoutIDs: changedWorkoutIDs).trajectories
@@ -240,45 +267,50 @@ struct TrajectoryRepository {
         #endif
     }
 
-    private func loadCurrentFootprintTrajectories() throws -> [Trajectory] {
-        let context = ModelContext(container)
-        context.autosaveEnabled = false
-        let rows = try context.fetch(FetchDescriptor<FootprintPoint>(
-            predicate: #Predicate { $0.sourceRaw == "gps" || $0.sourceRaw == "csv" },
-            sortBy: [SortDescriptor(\.timestamp)]))
-        let samples = rows.map { row in
-            TrajectorySample(
-                id: TrajectorySampleIdentity.footprint(
-                    source: row.sourceRaw, latitude: row.latitude,
-                    longitude: row.longitude, timestamp: row.timestamp),
-                source: row.sourceRaw == FootprintSource.gps.rawValue
-                    ? .coreLocation : .imported,
-                sourceIdentifier: row.sourceRaw,
-                sessionID: row.sessionID, segmentID: row.segmentID,
-                latitude: row.latitude, longitude: row.longitude,
-                timestamp: row.timestamp, altitude: row.altitude,
-                horizontalAccuracy: row.horizontalAccuracy,
-                speed: row.speed, course: row.course)
-        }
-        let autoSamples = samples.filter { $0.source == .coreLocation }
-        let importedRaw = samples.filter { $0.source == .imported }
-        let sessions = ImportedTrajectoryClassifier.sessions(for: importedRaw)
-        let importedSamples = importedRaw.compactMap { sample -> TrajectorySample? in
-            guard let sessionID = sessions[sample.id] else { return nil }
-            return TrajectorySample(
-                id: sample.id, source: .imported, sourceIdentifier: "csv",
-                sessionID: sessionID, latitude: sample.latitude,
-                longitude: sample.longitude, timestamp: sample.timestamp)
-        }
-        #if DEBUG
-        return PerformanceDiagnostics.measure(
-            "TrajectoryBuilder.footprints.incremental",
-            metadata: "samples=\(autoSamples.count + importedSamples.count)") {
-                TrajectoryBuilder.build(samples: autoSamples + importedSamples)
+    private func loadCurrentFootprintTrajectories(
+        cached: [Trajectory]
+    ) throws -> [Trajectory]? {
+        let cachedCore = cached.filter { $0.source == .coreLocation }
+        let cachedImported = cached.filter { $0.source == .imported }
+        var cutoff = Date.distantPast
+        if let latest = cachedCore.max(by: { $0.startTime < $1.startTime }) {
+            cutoff = latest.startTime
+            var changed = true
+            while changed {
+                changed = false
+                for trajectory in cachedCore
+                where trajectory.endTime >= cutoff && trajectory.startTime < cutoff {
+                    cutoff = trajectory.startTime
+                    changed = true
+                }
             }
-        #else
-        return TrajectoryBuilder.build(samples: autoSamples + importedSamples)
-        #endif
+        }
+        let reusedCore = cachedCore.filter { $0.endTime < cutoff }
+        let reusedCorePointCount = reusedCore.reduce(0) { total, trajectory in
+            total + trajectory.segments.reduce(0) { $0 + $1.points.count }
+        }
+        let counter = ModelContext(container)
+        counter.autosaveEnabled = false
+        let boundary = cutoff
+        let storedCoreBefore = try counter.fetchCount(FetchDescriptor<FootprintPoint>(
+            predicate: #Predicate { $0.sourceRaw == "gps" && $0.timestamp < boundary }))
+        guard storedCoreBefore == reusedCorePointCount else { return nil }
+        let storedImported = try counter.fetchCount(FetchDescriptor<FootprintPoint>(
+            predicate: #Predicate { $0.sourceRaw == "csv" }))
+        let cachedImportedPointCount = cachedImported.reduce(0) { total, trajectory in
+            total + trajectory.segments.reduce(0) { $0 + $1.points.count }
+        }
+        let reusesImported = storedImported == cachedImportedPointCount
+
+        let tail = try collectFootprintSamples(
+            predicate: reusesImported
+                ? #Predicate { $0.sourceRaw == "gps" && $0.timestamp >= boundary }
+                : #Predicate {
+                    ($0.sourceRaw == "gps" && $0.timestamp >= boundary) || $0.sourceRaw == "csv"
+                })
+        let rebuilt = TrajectoryBuilder.build(
+            coreLocation: tail.auto, imported: tail.imported)
+        return reusedCore + (reusesImported ? cachedImported : []) + rebuilt
     }
 
     private func loadWorkoutTrajectories(
@@ -615,7 +647,7 @@ final class TrajectoryResolutionCache: @unchecked Sendable {
 
     func discardTransientValue(for revision: Int) {
         lock.withLock {
-            guard storedRevision == revision else { return }
+            guard let current = storedRevision, current >= revision else { return }
             stored = nil
             storedRevision = nil
         }

@@ -29,7 +29,7 @@ struct SettingsScreen: View {
     @State private var locationService = LocationService.shared
     @State private var recordingStatus = TrackPointBatchWriter.shared.recordingStatus
     @State private var trajectoryCacheSnapshot =
-        PersistentTrajectoryCache.shared.diskSnapshot()
+        TrajectoryCacheDiskSnapshot(bytes: 0, budgetState: .normal)
 
     private var theme: AppTheme { AppTheme(rawValue: themeRaw) ?? .crimson }
     private var language: AppLanguage {
@@ -513,8 +513,12 @@ struct SettingsScreen: View {
     }
 
     private func refreshTrajectoryCacheSnapshot() {
-        trajectoryCacheSnapshot = PersistentTrajectoryCache.shared.diskSnapshot(
-            additionalDerivedBytes: PersistentRouteLODCache.shared.diskBytes())
+        Task {
+            trajectoryCacheSnapshot = await Task.detached(priority: .utility) {
+                PersistentTrajectoryCache.shared.diskSnapshot(
+                    additionalDerivedBytes: PersistentRouteLODCache.shared.diskBytes())
+            }.value
+        }
     }
 
     private func clearTrajectoryCache() {
@@ -572,7 +576,8 @@ struct SettingsScreen: View {
         Task.detached(priority: .userInitiated) {
             let accessing = url.startAccessingSecurityScopedResource()
             defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-            guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                  let text = CSVParser.decode(data) else {
                 await MainActor.run {
                     guard LocalImportCoordinator.shared.isCurrent(token) else { return }
                     busyText = nil

@@ -40,6 +40,25 @@ final class ExportIntegrityTests: XCTestCase {
         XCTAssertTrue(text.contains("2023-11-14T22:13:20.000Z"))
     }
 
+    func testExportedCSVCanBeImportedAgain() throws {
+        let container = try ModelContainer(
+            for: FootprintPoint.self, WorkoutRoutePoint.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = ModelContext(container)
+        let takenAt = Date(timeIntervalSince1970: 1_700_000_000.123)
+        context.insert(FootprintPoint(draft: FootprintDraft(
+            latitude: 31.2, longitude: 121.4, timestamp: takenAt, source: "gps")))
+        try context.save()
+
+        let url = try FootprintExportService.exportCSV(from: container)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let parsed = CSVParser.parse(try String(contentsOf: url, encoding: .utf8))
+        let mapped = parsed.validatedPoints(CSVParser.smartMapping(parsed))
+        XCTAssertTrue(mapped.issues.isEmpty)
+        XCTAssertEqual(mapped.points.count, 1)
+        XCTAssertEqual(mapped.points[0].timestamp.timeIntervalSince1970, 1_700_000_000.123, accuracy: 0.01)
+    }
+
     func testExportEscapesTextFieldsAndDoesNotPublishAfterCancellation() async throws {
         let container = try ModelContainer(
             for: FootprintPoint.self, WorkoutRoutePoint.self,

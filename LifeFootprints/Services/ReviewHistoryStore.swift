@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import UIKit
 import os
 
 @MainActor
@@ -11,6 +12,13 @@ enum ReviewHistoryStore {
     private static let log = Logger(subsystem: "com.footprints.LifeFootprints", category: "review-history")
 
     static func configure(container: ModelContainer?, defaults: UserDefaults = .standard) {
+        flushNow()
+        if terminationObserver == nil {
+            terminationObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { _ = ReviewHistoryStore.flushNow() }
+            }
+        }
         self.container = container
         self.defaults = defaults
         lastGoodHistory = [:]
@@ -21,6 +29,7 @@ enum ReviewHistoryStore {
 
     static func history() -> [String: ReviewHistoryEntry] {
         guard let container else { return [:] }
+        flushNow()
         do {
             lastGoodHistory = try ReviewHistoryPersistence.snapshot(in: container, defaults: defaults)
             lastFailure = nil
@@ -31,20 +40,83 @@ enum ReviewHistoryStore {
         return lastGoodHistory
     }
 
+    private static var pending: [String: ReviewIncrement] = [:]
+    private static var flushTask: Task<Void, Never>?
+    private static var terminationObserver: NSObjectProtocol?
+    private static let flushDelay: Duration = .seconds(3)
+
     @discardableResult static func recordReviewed(photoIDs: [String], at date: Date) -> Bool {
-        guard !photoIDs.isEmpty, let container, LocalImportCoordinator.shared.capture() != nil else { return false }
+        guard !photoIDs.isEmpty, container != nil, LocalImportCoordinator.shared.capture() != nil,
+              date.timeIntervalSince1970.isFinite else { return false }
+        for id in Set(photoIDs) where !id.isEmpty {
+            var increment = pending[id] ?? ReviewIncrement(count: 0, date: date)
+            increment.count += 1
+            increment.date = max(increment.date, date)
+            pending[id] = increment
+        }
+        scheduleFlush()
+        return true
+    }
+
+    private static func scheduleFlush() {
+        guard flushTask == nil else { return }
+        flushTask = Task {
+            try? await Task.sleep(for: flushDelay)
+            flushTask = nil
+            guard !Task.isCancelled else { return }
+            await flushInBackground()
+        }
+    }
+
+    static func flushInBackground() async {
+        guard let container, !pending.isEmpty else { return }
+        let batch = pending
+        pending = [:]
+        let defaults = self.defaults
+        let result = await Task.detached(priority: .utility) {
+            Result { try ReviewHistoryPersistence.record(increments: batch, in: container, defaults: defaults) }
+        }.value
+        switch result {
+        case .success:
+            lastFailure = nil
+        case .failure(let error):
+            lastFailure = error
+            log.error("Review history save failed; will retry: \(error.localizedDescription, privacy: .public)")
+            requeue(batch)
+        }
+    }
+
+    @discardableResult static func flushNow() -> Bool {
+        guard let container, !pending.isEmpty else { return true }
+        let batch = pending
+        pending = [:]
+        flushTask?.cancel()
+        flushTask = nil
         do {
-            try ReviewHistoryPersistence.record(photoIDs: photoIDs, at: date, in: container, defaults: defaults)
+            try ReviewHistoryPersistence.record(increments: batch, in: container, defaults: defaults)
             lastFailure = nil
             return true
         } catch {
             lastFailure = error
             log.error("Review history save failed; will retry: \(error.localizedDescription, privacy: .public)")
+            requeue(batch)
             return false
         }
     }
 
+    private static func requeue(_ batch: [String: ReviewIncrement]) {
+        for (id, increment) in batch {
+            var merged = pending[id] ?? ReviewIncrement(count: 0, date: increment.date)
+            merged.count += increment.count
+            merged.date = max(merged.date, increment.date)
+            pending[id] = merged
+        }
+    }
+
     static func reset() {
+        pending = [:]
+        flushTask?.cancel()
+        flushTask = nil
         defaults.removeObject(forKey: ReviewHistoryPersistence.legacyKey)
         lastGoodHistory = [:]
         lastFailure = nil

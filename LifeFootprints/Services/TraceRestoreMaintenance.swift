@@ -2,6 +2,16 @@ import Foundation
 
 @MainActor
 enum TraceRestoreMaintenance {
+    nonisolated static func finishOnMain() throws {
+        if Thread.isMainThread {
+            try MainActor.assumeIsolated { try finish() }
+        } else {
+            try DispatchQueue.main.sync {
+                try MainActor.assumeIsolated { try finish() }
+            }
+        }
+    }
+
     static func finish() throws {
         guard PersistentTrackSpool.shared.removeAll() else { throw CocoaError(.fileWriteUnknown) }
         HealthKitService.resetLocalSyncState()

@@ -31,10 +31,53 @@ public enum CoordinateTransform {
     private static let semiMajorAxis = 6_378_245.0
     private static let eccentricitySquared = 0.006_693_421_622_965_943_23
 
+    private static let mainlandOutline: [(lon: Double, lat: Double)] = [
+        (73.6, 39.4), (74.8, 40.5), (75.9, 40.3), (80.2, 42.2), (80.2, 45.0), (82.0, 45.3),
+        (83.0, 47.2), (85.5, 47.0), (87.3, 49.1), (90.0, 47.9), (91.0, 45.1), (96.4, 42.7),
+        (100.0, 42.6), (105.0, 41.6), (111.9, 43.7), (111.4, 44.4), (116.0, 45.7), (118.5, 47.5),
+        (117.3, 49.6), (119.8, 50.3), (120.1, 52.8), (123.5, 53.5), (126.0, 53.3), (127.5, 49.8),
+        (130.6, 48.9), (131.0, 47.7), (133.0, 48.1), (134.7, 48.3), (135.0, 47.5), (133.5, 45.0),
+        (131.0, 44.9), (131.3, 43.4), (130.7, 42.4), (129.4, 42.4), (128.1, 41.4), (126.5, 41.4),
+        (124.3, 39.9), (123.0, 38.5), (123.0, 37.5), (123.5, 35.0), (123.5, 33.0), (123.5, 31.5),
+        (122.5, 29.5), (122.0, 28.5), (121.0, 27.0), (120.4, 25.9), (119.9, 25.2), (119.2, 24.3),
+        (118.6, 23.5), (117.2, 22.9), (115.5, 22.6), (114.4, 22.56), (114.2, 22.56), (114.05, 22.5), (113.85, 22.5), (113.75, 22.45),
+        (113.6, 22.33), (113.5, 22.22), (113.35, 22.05), (113.0, 21.8), (112.0, 21.45), (111.0, 21.3),
+        (110.6, 20.6), (110.2, 20.2), (109.8, 20.5), (109.9, 21.0), (109.0, 21.45), (108.3, 21.55),
+        (108.0, 21.5), (107.0, 21.9), (106.7, 22.8), (105.5, 23.2), (104.4, 22.8), (103.0, 22.5),
+        (102.2, 22.4), (101.7, 21.2), (100.1, 21.5), (99.3, 22.1), (98.8, 23.9), (97.7, 23.9),
+        (97.5, 24.8), (98.7, 25.9), (98.7, 27.5), (97.5, 28.5), (96.4, 28.4), (96.1, 29.3),
+        (95.2, 29.0), (94.2, 29.0), (92.0, 27.8), (91.6, 27.8), (90.0, 28.2), (88.9, 28.0),
+        (88.0, 27.9), (86.0, 28.0), (84.0, 28.8), (82.0, 30.1), (81.0, 30.2), (79.0, 31.4),
+        (78.7, 32.5), (78.4, 34.0), (78.0, 35.5), (76.5, 35.9), (75.0, 37.0), (74.5, 38.5)
+    ]
+
+    private static let hainanOutline: [(lon: Double, lat: Double)] = [
+        (108.6, 18.9), (109.0, 19.9), (110.0, 20.2), (111.1, 19.9),
+        (111.1, 18.7), (110.2, 17.9), (109.0, 18.2)
+    ]
+
+    private static func contains(_ outline: [(lon: Double, lat: Double)],
+                                 latitude: Double, longitude: Double) -> Bool {
+        var inside = false
+        var previous = outline.count - 1
+        for index in outline.indices {
+            let a = outline[index]
+            let b = outline[previous]
+            if (a.lat > latitude) != (b.lat > latitude),
+               longitude < (b.lon - a.lon) * (latitude - a.lat) / (b.lat - a.lat) + a.lon {
+                inside.toggle()
+            }
+            previous = index
+        }
+        return inside
+    }
+
     public static func isWithinApproximationBounds(latitude: Double,
                                                    longitude: Double) -> Bool {
-        longitude >= 72.004 && longitude <= 137.8347
-            && latitude >= 0.8293 && latitude <= 55.8271
+        guard longitude >= 72.004 && longitude <= 137.8347
+                && latitude >= 0.8293 && latitude <= 55.8271 else { return false }
+        return contains(mainlandOutline, latitude: latitude, longitude: longitude)
+            || contains(hainanOutline, latitude: latitude, longitude: longitude)
     }
 
     public static func wgs84ToGcj02(latitude: Double,

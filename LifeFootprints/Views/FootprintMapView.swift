@@ -533,8 +533,8 @@ struct MapPresentationDiff: Equatable {
 
     static func make(current: [MapRoutePresentationState],
                      desired: [MapRoutePresentationState]) -> Self {
-        let currentByID = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0.fingerprint) })
-        let desiredByID = Dictionary(uniqueKeysWithValues: desired.map { ($0.id, $0.fingerprint) })
+        let currentByID = Dictionary(current.map { ($0.id, $0.fingerprint) }, uniquingKeysWith: { first, _ in first })
+        let desiredByID = Dictionary(desired.map { ($0.id, $0.fingerprint) }, uniquingKeysWith: { first, _ in first })
         return Self(
             added: desired.compactMap { currentByID[$0.id] == nil ? $0.id : nil },
             removed: current.compactMap { desiredByID[$0.id] == nil ? $0.id : nil },
@@ -571,6 +571,23 @@ struct ZoomAwareRouteGeometry {
 
     let rawPoints: [MKMapPoint]
     let levels: [Level]
+    let boundingMapRect: MKMapRect
+
+    private static func bounds(of points: [MKMapPoint]) -> MKMapRect {
+        guard let first = points.first else { return .null }
+        var minX = first.x
+        var maxX = first.x
+        var minY = first.y
+        var maxY = first.y
+        for point in points.dropFirst() {
+            minX = min(minX, point.x)
+            maxX = max(maxX, point.x)
+            minY = min(minY, point.y)
+            maxY = max(maxY, point.y)
+        }
+        return MKMapRect(
+            x: minX, y: minY, width: max(maxX - minX, 1), height: max(maxY - minY, 1))
+    }
 
     static func cached(coordinates: [CLLocationCoordinate2D],
                        stableID: String,
@@ -601,6 +618,7 @@ struct ZoomAwareRouteGeometry {
 
     private init(rawPoints raw: [MKMapPoint]) {
         rawPoints = raw
+        boundingMapRect = Self.bounds(of: raw)
         guard raw.count > 2, !Self.crossesWorldWrap(raw) else {
             levels = []
             return
@@ -619,6 +637,7 @@ struct ZoomAwareRouteGeometry {
     private init(rawPoints: [MKMapPoint], levels: [Level]) {
         self.rawPoints = rawPoints
         self.levels = levels
+        boundingMapRect = Self.bounds(of: rawPoints)
     }
 
     func level(for zoomScale: MKZoomScale) -> Level {
@@ -986,22 +1005,7 @@ private struct GroupedRouteEntry {
         self.state = state
         self.geometry = geometry
         self.style = style
-        guard let first = geometry.rawPoints.first else {
-            boundingMapRect = .null
-            return
-        }
-        var minX = first.x
-        var maxX = first.x
-        var minY = first.y
-        var maxY = first.y
-        for point in geometry.rawPoints.dropFirst() {
-            minX = min(minX, point.x)
-            maxX = max(maxX, point.x)
-            minY = min(minY, point.y)
-            maxY = max(maxY, point.y)
-        }
-        boundingMapRect = MKMapRect(
-            x: minX, y: minY, width: max(maxX - minX, 1), height: max(maxY - minY, 1))
+        boundingMapRect = geometry.boundingMapRect
     }
 }
 
@@ -1391,7 +1395,7 @@ struct FootprintMapView: UIViewRepresentable {
                 replaceDotsOverlay(on: mapView, context: c)
                 c.committedLiveHistoryCoordinates = historyCoordinates
                 c.updateLiveTrack(on: mapView)
-                replacePhotoAnnotations(on: mapView, context: c, full: true)
+                replacePhotoAnnotations(on: mapView, context: c)
             }
         } else {
             if showDots != c.lastShowDots {
@@ -1408,7 +1412,7 @@ struct FootprintMapView: UIViewRepresentable {
             }
             if showPhotos != c.lastShowPhotos {
                 c.lastShowPhotos = showPhotos
-                replacePhotoAnnotations(on: mapView, context: c, full: true)
+                replacePhotoAnnotations(on: mapView, context: c)
             }
         }
 
@@ -1499,8 +1503,7 @@ struct FootprintMapView: UIViewRepresentable {
         mapView.addOverlay(overlay, level: .aboveLabels)
     }
 
-    private func replacePhotoAnnotations(on mapView: MKMapView, context c: MapCoordinator,
-                                         full: Bool = false) {
+    private func replacePhotoAnnotations(on mapView: MKMapView, context c: MapCoordinator) {
         let existing = mapView.annotations.compactMap { $0 as? PhotoClusterAnnotation }
         guard showPhotos else {
             if !existing.isEmpty {
@@ -1512,27 +1515,32 @@ struct FootprintMapView: UIViewRepresentable {
             }
             return
         }
-        if full {
-            if !existing.isEmpty {
-                #if DEBUG
-                PerformanceDiagnostics.count("MapKit.annotations.remove", by: existing.count)
-                c.diagnosticMutationCount += existing.count
-                #endif
-                mapView.removeAnnotations(existing)
-            }
-            let added = markers.map {
-                PhotoClusterAnnotation(cluster: $0, displaySystem: presentationSystem)
-            }
-            #if DEBUG
-            PerformanceDiagnostics.count("MapKit.annotations.add", by: added.count)
-            c.diagnosticMutationCount += added.count
-            #endif
-            mapView.addAnnotations(added)
-            c.updatePhotoMarkerSizes(on: mapView)
-            return
+        let desired = markers.map {
+            PhotoClusterAnnotation(cluster: $0, displaySystem: presentationSystem)
         }
-        let wantedIDs = Set(markers.map(\.id))
-        let toRemove = existing.filter { !wantedIDs.contains($0.cluster.id) }
+        var keptByID: [String: PhotoClusterAnnotation] = [:]
+        var toRemove: [PhotoClusterAnnotation] = []
+        for annotation in existing {
+            if keptByID[annotation.cluster.id] == nil {
+                keptByID[annotation.cluster.id] = annotation
+            } else {
+                toRemove.append(annotation)
+            }
+        }
+        var toAdd: [PhotoClusterAnnotation] = []
+        var retainedIDs = Set<String>()
+        for annotation in desired {
+            let id = annotation.cluster.id
+            if let old = keptByID[id], !retainedIDs.contains(id),
+               old.cluster.hasSameContent(as: annotation.cluster),
+               old.coordinate.latitude == annotation.coordinate.latitude,
+               old.coordinate.longitude == annotation.coordinate.longitude {
+                retainedIDs.insert(id)
+            } else {
+                toAdd.append(annotation)
+            }
+        }
+        toRemove += keptByID.values.filter { !retainedIDs.contains($0.cluster.id) }
         if !toRemove.isEmpty {
             #if DEBUG
             PerformanceDiagnostics.count("MapKit.annotations.remove", by: toRemove.count)
@@ -1540,9 +1548,6 @@ struct FootprintMapView: UIViewRepresentable {
             #endif
             mapView.removeAnnotations(toRemove)
         }
-        let existingIDs = Set(existing.map(\.cluster.id))
-        let toAdd = markers.filter { !existingIDs.contains($0.id) }
-            .map { PhotoClusterAnnotation(cluster: $0, displaySystem: presentationSystem) }
         if !toAdd.isEmpty {
             #if DEBUG
             PerformanceDiagnostics.count("MapKit.annotations.add", by: toAdd.count)
@@ -1579,6 +1584,8 @@ struct FootprintMapView: UIViewRepresentable {
         return result
     }
 
+    private static let routeGroupShardSize = 64
+
     private func desiredRouteGroups(
         from routes: [DesiredRoutePresentation]
     ) -> [DesiredRouteGroup] {
@@ -1589,16 +1596,24 @@ struct FootprintMapView: UIViewRepresentable {
             let entries = matching.map {
                 GroupedRouteEntry(state: $0.state, geometry: $0.geometry, style: $0.style)
             }
-            var fingerprint: UInt64 = 14_695_981_039_346_656_037
-            for entry in entries {
-                fingerprint ^= entry.state.fingerprint
-                fingerprint &*= 1_099_511_628_211
+            let visible = matching.first?.visible ?? true
+            var shard = 0
+            var start = 0
+            while start < entries.count {
+                let end = min(start + Self.routeGroupShardSize, entries.count)
+                let slice = Array(entries[start..<end])
+                var fingerprint: UInt64 = 14_695_981_039_346_656_037
+                for entry in slice {
+                    fingerprint ^= entry.state.fingerprint
+                    fingerprint &*= 1_099_511_628_211
+                }
+                result.append(DesiredRouteGroup(
+                    state: MapRoutePresentationState(
+                        id: "route-group:\(tag):\(shard)", fingerprint: fingerprint),
+                    entries: slice, tag: tag, visible: visible))
+                shard += 1
+                start = end
             }
-            result.append(DesiredRouteGroup(
-                state: MapRoutePresentationState(
-                    id: "route-group:\(tag)", fingerprint: fingerprint),
-                entries: entries, tag: tag,
-                visible: matching.first?.visible ?? true))
         }
         return result
     }

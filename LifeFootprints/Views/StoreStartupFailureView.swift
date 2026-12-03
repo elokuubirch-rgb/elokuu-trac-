@@ -45,3 +45,17 @@ struct StoreStartupFailureView: View {
         .background(Color(uiColor: .systemBackground))
     }
 }
+
+struct StoreOpeningView: View {
+    var body: some View {
+        VStack(spacing: 16) {
+            ProgressView()
+            Text("正在准备 Trace 数据…")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: .systemBackground))
+        .accessibilityIdentifier("store-opening")
+    }
+}

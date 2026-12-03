@@ -10,6 +10,19 @@ import XCTest
                 try XCTUnwrap(UserDefaults(suiteName: suite)), suite)
     }
 
+    func testQueuedReviewsAreFlushedInOneBatchWithCounts() throws {
+        let (container, defaults, suite) = try fixture()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        ReviewHistoryStore.configure(container: container, defaults: defaults)
+        defer { ReviewHistoryStore.reset() }
+        XCTAssertTrue(ReviewHistoryStore.recordReviewed(photoIDs: ["a"], at: Date(timeIntervalSince1970: 10)))
+        XCTAssertTrue(ReviewHistoryStore.recordReviewed(photoIDs: ["a", "b"], at: Date(timeIntervalSince1970: 20)))
+        XCTAssertTrue(ReviewHistoryStore.flushNow())
+        let history = try ReviewHistoryPersistence.snapshot(in: container, defaults: defaults)
+        XCTAssertEqual(history["a"], ReviewHistoryEntry(lastReviewedAt: 20, reviewCount: 2))
+        XCTAssertEqual(history["b"], ReviewHistoryEntry(lastReviewedAt: 20, reviewCount: 1))
+    }
+
     func testLegacyMigrationRetainsCountsAndRunsOnceAcrossNewContexts() throws {
         let (container, defaults, suite) = try fixture()
         defer { defaults.removePersistentDomain(forName: suite) }

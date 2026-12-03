@@ -19,6 +19,34 @@ enum TraceBackupService {
         }
     }
 
+    private static let recordingReasons: Set<String> = [
+        "FootprintStore.trackBatch", "FootprintStore.backgroundDraft"
+    ]
+
+    private final class SourceWatch: @unchecked Sendable {
+        private let lock = NSLock()
+        private var changed = false
+        private var token: NSObjectProtocol?
+
+        init() {
+            token = NotificationCenter.default.addObserver(
+                forName: .dataRevisionChanged, object: nil, queue: nil) { [weak self] note in
+                guard let change = note.object as? DataRevisionChange,
+                      !TraceBackupService.recordingReasons.contains(change.reason) else { return }
+                self?.markChanged()
+            }
+        }
+
+        deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+
+        private func markChanged() { lock.withLock { changed = true } }
+
+        func hasChanged() -> Bool {
+            if !Thread.isMainThread { DispatchQueue.main.sync {} }
+            return lock.withLock { changed }
+        }
+    }
+
     enum SectionID: UInt8, CaseIterable {
         case footprints = 1
         case photos
@@ -64,9 +92,13 @@ enum TraceBackupService {
         let includesDayRecords = container.schema.entities.contains { $0.name == "DayUserRecord" }
         let includesEvidence = container.schema.entities.contains { $0.name == "LocationObservation" }
         let reviewHistory = try ReviewHistoryPersistence.snapshot(in: container, defaults: defaults)
+        let watch = SourceWatch()
         func sourceIsCurrent() throws -> Bool {
+            let revision = DataRevisionStore.snapshot()
             guard LocalImportCoordinator.shared.isCurrent(importToken),
-                  DataRevisionStore.snapshot() == startingRevision else { return false }
+                  revision.photo == startingRevision.photo,
+                  revision.evidence == startingRevision.evidence,
+                  !watch.hasChanged() else { return false }
             return try ReviewHistoryPersistence.snapshot(in: container, defaults: defaults) == reviewHistory
         }
         let basename = "Trace-\(UUID().uuidString)"

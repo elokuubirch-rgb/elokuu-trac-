@@ -48,10 +48,11 @@ enum TraceRestoreStoreSwap {
         guard files.fileExists(atPath: preparedStore.path) else {
             throw Failure.missingPreparedStore
         }
-        try files.createDirectory(at: directory, withIntermediateDirectories: false)
+        let staging = stagingDirectory(beside: directory)
+        try files.createDirectory(at: staging, withIntermediateDirectories: false)
         do {
-            let newDirectory = directory.appendingPathComponent("new", isDirectory: true)
-            let oldDirectory = directory.appendingPathComponent("old", isDirectory: true)
+            let newDirectory = staging.appendingPathComponent("new", isDirectory: true)
+            let oldDirectory = staging.appendingPathComponent("old", isDirectory: true)
             try files.createDirectory(at: newDirectory, withIntermediateDirectories: false)
             try files.createDirectory(at: oldDirectory, withIntermediateDirectories: false)
             let newFiles = Set(suffixes.filter {
@@ -67,16 +68,40 @@ enum TraceRestoreStoreSwap {
             var oldHashes: [String: String] = [:]
             for suffix in oldFiles { oldHashes[suffix] = try hash(sibling(liveStore, suffix: suffix)) }
             if let userState {
-                try userState.write(to: directory.appendingPathComponent("user-state.json"), options: .atomic)
+                try userState.write(to: staging.appendingPathComponent("user-state.json"), options: .atomic)
             }
             try save(Journal(phase: .staged, oldFiles: oldFiles, newFiles: newFiles,
                              oldHashes: oldHashes,
                              userStateHash: userState.map { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() }),
-                     in: directory)
+                     in: staging)
+            try files.moveItem(at: staging, to: directory)
         } catch {
-            try? files.removeItem(at: directory)
+            try? files.removeItem(at: staging)
             throw error
         }
+    }
+
+    static let stagingPrefix = "Trace-restore-transaction-staging-"
+
+    private static func stagingDirectory(beside directory: URL) -> URL {
+        directory.deletingLastPathComponent()
+            .appendingPathComponent(stagingPrefix + UUID().uuidString, isDirectory: true)
+    }
+
+    static func discardAbandonedStages(beside directory: URL) {
+        let files = FileManager.default
+        let parent = directory.deletingLastPathComponent()
+        let names = (try? files.contentsOfDirectory(atPath: parent.path)) ?? []
+        for name in names where name.hasPrefix(stagingPrefix) {
+            try? files.removeItem(at: parent.appendingPathComponent(name, isDirectory: true))
+        }
+    }
+
+    static func discardUnjournaledTransaction(at directory: URL) throws {
+        let files = FileManager.default
+        guard files.fileExists(atPath: directory.path),
+              !files.fileExists(atPath: directory.appendingPathComponent(journalName).path) else { return }
+        try files.removeItem(at: directory)
     }
 
     static func install(liveStore: URL, in directory: URL,

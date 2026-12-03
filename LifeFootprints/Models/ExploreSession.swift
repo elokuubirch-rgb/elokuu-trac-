@@ -161,7 +161,7 @@ final class ExploreSession: Identifiable {
     func loadPhotos(ids: [String], startAt: Int = 0, preservingOrder: Bool = false) {
         let sourcePhotos = PhotoStore.records(ids: ids, in: context)
         if preservingOrder {
-            let byID = Dictionary(uniqueKeysWithValues: sourcePhotos.map { ($0.localIdentifier, $0) })
+            let byID = Dictionary(sourcePhotos.map { ($0.localIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
             photos = ids.compactMap { byID[$0] }
         } else {
             photos = timeStratifiedSample(sourcePhotos)

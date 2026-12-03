@@ -97,6 +97,54 @@ final class TrajectoryAndHealthTests: XCTestCase {
         XCTAssertNil(TrajectoryResolutionCache.shared.value)
     }
 
+    func testResolutionCacheTransientDiscardCoversNewerStoredRevision() {
+        let resolution = TrajectoryConflictResolver.resolve([])
+        TrajectoryResolutionCache.shared.store(resolution, for: 43)
+
+        TrajectoryResolutionCache.shared.discardTransientValue(for: 42)
+        XCTAssertNil(TrajectoryResolutionCache.shared.value(for: 43))
+    }
+
+    @MainActor
+    func testIncrementalFootprintRefreshMatchesFullLoadAfterAppend() throws {
+        let container = try ModelContainer(
+            for: FootprintPoint.self, WorkoutRecord.self,
+            WorkoutRouteRecord.self, WorkoutRoutePoint.self,
+            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let context = ModelContext(container)
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        func insertSession(_ name: String, offset: TimeInterval) {
+            for index in 0..<5 {
+                context.insert(FootprintPoint(draft: FootprintDraft(
+                    latitude: 31 + Double(index) * 0.0001, longitude: 121,
+                    timestamp: base.addingTimeInterval(offset + Double(index) * 10),
+                    source: "gps", sessionID: name, segmentID: "\(name)-segment",
+                    horizontalAccuracy: 5)))
+            }
+        }
+        insertSession("first", offset: 0)
+        insertSession("second", offset: 7_200)
+        try context.save()
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("IncrementalFootprintTests.\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = PersistentTrajectoryCache(
+            fileURL: directory.appendingPathComponent("resolution.plist"))
+        let repository = TrajectoryRepository(container: container, persistentCache: cache)
+        XCTAssertTrue(cache.save(
+            TrajectoryConflictResolver.resolve(try repository.load()), dataRevision: 1))
+
+        insertSession("third", offset: 14_400)
+        try context.save()
+
+        let stale = try XCTUnwrap(cache.loadStaleTrajectories(before: 2))
+        let incremental = try XCTUnwrap(repository.loadIncremental(from: stale))
+        let full = TrajectoryConflictResolver.resolve(try repository.load())
+        XCTAssertEqual(incremental, full)
+        XCTAssertEqual(full.trajectories.count, 3)
+    }
+
     func testResolutionCacheTransientDiscardRequiresMatchingRevision() {
         let resolution = TrajectoryConflictResolver.resolve([])
         TrajectoryResolutionCache.shared.store(resolution, for: 41)
