@@ -12,16 +12,15 @@ enum DataManagementService {
     nonisolated private static func deleteInBatches<Model: PersistentModel>(
         _ type: Model.Type, container: ModelContainer
     ) throws {
-        let context = ModelContext(container)
-        context.autosaveEnabled = false
         while true {
+            let context = ModelContext(container)
+            context.autosaveEnabled = false
             var descriptor = FetchDescriptor<Model>()
             descriptor.fetchLimit = deleteBatchSize
             let rows = try context.fetch(descriptor)
             if rows.isEmpty { return }
             for row in rows { context.delete(row) }
             do { try context.save() } catch { context.rollback(); throw error }
-            context.reset()
         }
     }
 
