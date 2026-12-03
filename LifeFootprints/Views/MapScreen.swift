@@ -187,6 +187,10 @@ struct MapScreen: View {
     @State private var displayedTrajectoryRevision: Int?
     @State private var displayedPlaceRevision: Int?
     @State private var reloadTask: Task<Void, Never>?
+    @State private var reloadDeadline: Date?
+    @State private var lastFootprintLoadAt: Date?
+    @State private var nonLiveChangePending = false
+    private static let liveReloadInterval: TimeInterval = 300
     @State private var roadMatchTask: Task<Void, Never>?
     @State private var roadMatchedSegments: [String: RoadMatchedSegment] = [:]
     @State private var activityRoadBridges: [ActivityRoadBridge] = []
@@ -1080,6 +1084,12 @@ struct MapScreen: View {
                     }
                 }
                 loadStartupPreview()
+            } else {
+                let current = DataRevisionStore.snapshot()
+                if displayedTrajectoryRevision != current.trajectory
+                    || displayedPlaceRevision != current.place {
+                    scheduleReload()
+                }
             }
             applyNavigationHighlight()
         }
@@ -1116,7 +1126,10 @@ struct MapScreen: View {
             if change.domains.contains(.trajectory) {
                 TrajectoryResolutionCache.shared.invalidate(for: change.current.trajectory)
             }
-            scheduleReload()
+            let isLiveBatch = change.reason == "FootprintStore.trackBatch"
+                && !change.domains.contains(.photo)
+            if !isLiveBatch { nonLiveChangePending = true }
+            scheduleReload(throttled: isLiveBatch)
         }
         .onChange(of: navigation.mapPhotoHighlight) { _, _ in applyNavigationHighlight() }
         .onReceive(NotificationCenter.default.publisher(for: .mapSourcesChanged)) { _ in
@@ -1446,6 +1459,7 @@ struct MapScreen: View {
         loadOriginalPhotoLayer()
         guard !isLoading else { pendingReload = true; return }
         isLoading = true
+        nonLiveChangePending = false
         #if DEBUG
         PerformanceDiagnostics.event("MapScreen.loadSnapshots.start")
         PerformanceDiagnostics.count("MapScreen.rebuild.started")
@@ -1653,6 +1667,7 @@ struct MapScreen: View {
                 #endif
                 reloadVersion += 1
                 usesLaunchPreview = false
+                lastFootprintLoadAt = Date()
                 displayedSafetyRevision = loadSafetyRevision
                 displayedTrajectoryRevision = loadRevision.trajectory
                 displayedPlaceRevision = loadRevision.place
@@ -1867,7 +1882,8 @@ struct MapScreen: View {
                   selectedScope == timeScope else {
                 isLoading = false
                 pendingReload = false
-                scheduleReload()
+                scheduleReload(throttled: !nonLiveChangePending
+                    && current.photo == loadRevision.photo)
                 return
             }
             #if DEBUG
@@ -1906,7 +1922,7 @@ struct MapScreen: View {
             applyTestHooks(markerCount: clusterMarkers.count, sliderMax: count)
             if pendingReload {
                 pendingReload = false
-                scheduleReload()
+                scheduleReload(throttled: !nonLiveChangePending)
             }
         }
     }
@@ -1947,14 +1963,22 @@ struct MapScreen: View {
                                    longitudeDelta: snapshot.longitudeDelta))
     }
 
-    private func scheduleReload() {
+    private func scheduleReload(throttled: Bool = false) {
+        let now = Date()
+        var fireAt = now.addingTimeInterval(0.9)
+        if throttled, let last = lastFootprintLoadAt {
+            if let pending = reloadDeadline, pending > now { return }
+            fireAt = max(fireAt, last.addingTimeInterval(Self.liveReloadInterval))
+        }
+        reloadDeadline = fireAt
         reloadTask?.cancel()
         #if DEBUG
         PerformanceDiagnostics.count("MapScreen.reload.debounceScheduled")
         #endif
         reloadTask = Task {
-            try? await Task.sleep(nanoseconds: 900_000_000)
+            try? await Task.sleep(for: .seconds(max(0, fireAt.timeIntervalSinceNow)))
             guard !Task.isCancelled else { return }
+            reloadDeadline = nil
             #if DEBUG
             PerformanceDiagnostics.count("MapScreen.reload.debounceFired")
             #endif
