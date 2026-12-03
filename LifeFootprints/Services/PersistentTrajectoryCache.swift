@@ -235,21 +235,19 @@ final class PersistentTrajectoryCache: @unchecked Sendable {
     }
 
     func diskSnapshot(additionalDerivedBytes: Int64 = 0) -> TrajectoryCacheDiskSnapshot {
-        lock.withLock {
-            let bytes = [fileURL, legacyFileURL].compactMap { $0 }
-                .reduce(Int64(0)) { $0 + Self.allocatedBytes(at: $1) }
-                + Self.allocatedBytes(at: chunkedDirectoryURL)
-                + max(0, additionalDerivedBytes)
-            let state: TrajectoryCacheBudgetState
-            if bytes > configuration.hardDiskBudget {
-                state = .aboveHardBudget
-            } else if bytes > configuration.softDiskBudget {
-                state = .aboveSoftBudget
-            } else {
-                state = .normal
-            }
-            return TrajectoryCacheDiskSnapshot(bytes: bytes, budgetState: state)
+        let bytes = [fileURL, legacyFileURL].compactMap { $0 }
+            .reduce(Int64(0)) { $0 + Self.allocatedBytes(at: $1) }
+            + Self.allocatedBytes(at: chunkedDirectoryURL)
+            + max(0, additionalDerivedBytes)
+        let state: TrajectoryCacheBudgetState
+        if bytes > configuration.hardDiskBudget {
+            state = .aboveHardBudget
+        } else if bytes > configuration.softDiskBudget {
+            state = .aboveSoftBudget
+        } else {
+            state = .normal
         }
+        return TrajectoryCacheDiskSnapshot(bytes: bytes, budgetState: state)
     }
 
     private func loadChunked(dataRevision: Int) throws -> TrajectoryResolution {
@@ -286,11 +284,10 @@ final class PersistentTrajectoryCache: @unchecked Sendable {
             canonicalPointCount += decoded.canonicalPointCount
             segmentCount += decoded.metrics.segmentCount
         }
-        let baseResolution = TrajectoryConflictResolver.materialize(
+        let resolution = TrajectoryConflictResolver.materialize(
             trajectories, conflicts: manifest.conflicts,
-            comparedPairCount: manifest.comparedPairCount)
-        let resolution = Self.applying(
-            manifest.pointExceptions, to: baseResolution)
+            comparedPairCount: manifest.comparedPairCount
+        ) { Self.apply(manifest.pointExceptions, to: &$0) }
         let totalBytes = Int(Self.allocatedBytes(at: chunkedDirectoryURL))
         let conflictBytes = min(totalBytes, manifest.conflictEncodedBytes)
         let componentBytes = min(totalBytes, geometryBytes + indexBytes + conflictBytes)
@@ -541,50 +538,64 @@ final class PersistentTrajectoryCache: @unchecked Sendable {
     private static func pointExceptions(
         in resolution: TrajectoryResolution
     ) throws -> [TrajectoryPointResolutionException] {
-        let baseline = TrajectoryConflictResolver.materialize(
-            resolution.trajectories, conflicts: resolution.conflicts,
-            comparedPairCount: resolution.comparedPairCount)
-        guard baseline.points.count == resolution.points.count else {
-            throw CacheDecodeError.corrupt
+        var indicesByTrajectory: [String: [Int]] = [:]
+        for (index, point) in resolution.points.enumerated() {
+            indicesByTrajectory[point.trajectoryID, default: []].append(index)
         }
-        return try zip(resolution.points, baseline.points).compactMap { point, expected in
-            guard point.trajectoryID == expected.trajectoryID, point.point == expected.point else {
+        var exceptions: [TrajectoryPointResolutionException] = []
+        var visitedCount = 0
+        try TrajectoryConflictResolver.forEachMaterializedTrajectory(
+            resolution.trajectories, conflicts: resolution.conflicts
+        ) { trajectory, expectedPoints in
+            let indices = indicesByTrajectory[trajectory.id] ?? []
+            guard indices.count == expectedPoints.count else {
                 throw CacheDecodeError.corrupt
             }
-            guard expected.sessionID != point.sessionID
-                    || expected.segmentID != point.segmentID
-                    || expected.source != point.source
-                    || expected.confidence != point.confidence
-                    || expected.suppressedByTrajectoryID != point.suppressedByTrajectoryID
-                    || expected.suppressedBySource != point.suppressedBySource else {
-                return nil
+            visitedCount += indices.count
+            for (index, expected) in zip(indices, expectedPoints) {
+                let point = resolution.points[index]
+                guard point.trajectoryID == expected.trajectoryID,
+                      point.point == expected.point else {
+                    throw CacheDecodeError.corrupt
+                }
+                guard expected.sessionID != point.sessionID
+                        || expected.segmentID != point.segmentID
+                        || expected.source != point.source
+                        || expected.confidence != point.confidence
+                        || expected.suppressedByTrajectoryID != point.suppressedByTrajectoryID
+                        || expected.suppressedBySource != point.suppressedBySource else {
+                    continue
+                }
+                exceptions.append(TrajectoryPointResolutionException(
+                    trajectoryID: point.trajectoryID, pointID: point.point.id,
+                    sessionID: point.sessionID, segmentID: point.segmentID,
+                    source: point.source.rawValue, confidence: point.confidence,
+                    suppressedByTrajectoryID: point.suppressedByTrajectoryID,
+                    suppressedBySource: point.suppressedBySource?.rawValue))
             }
-            return TrajectoryPointResolutionException(
-                trajectoryID: point.trajectoryID, pointID: point.point.id,
-                sessionID: point.sessionID, segmentID: point.segmentID,
-                source: point.source.rawValue, confidence: point.confidence,
-                suppressedByTrajectoryID: point.suppressedByTrajectoryID,
-                suppressedBySource: point.suppressedBySource?.rawValue)
         }
+        guard visitedCount == resolution.points.count else { throw CacheDecodeError.corrupt }
+        return exceptions
     }
 
-    private static func applying(
+    private static func apply(
         _ exceptions: [TrajectoryPointResolutionException],
-        to resolution: TrajectoryResolution
-    ) -> TrajectoryResolution {
-        guard !exceptions.isEmpty else { return resolution }
+        to points: inout [ResolvedTrajectoryPoint]
+    ) {
+        guard !exceptions.isEmpty else { return }
         var byKey: [String: TrajectoryPointResolutionException] = [:]
         byKey.reserveCapacity(exceptions.count)
         for exception in exceptions {
             byKey["\(exception.trajectoryID)\u{0}\(exception.pointID)"] = exception
         }
-        let points = resolution.points.map { point -> ResolvedTrajectoryPoint in
+        for index in points.indices {
+            let point = points[index]
             let key = "\(point.trajectoryID)\u{0}\(point.point.id)"
             guard let exception = byKey[key],
                   let source = TrajectorySource(rawValue: exception.source) else {
-                return point
+                continue
             }
-            return ResolvedTrajectoryPoint(
+            points[index] = ResolvedTrajectoryPoint(
                 trajectoryID: point.trajectoryID,
                 sessionID: exception.sessionID,
                 segmentID: exception.segmentID,
@@ -596,11 +607,6 @@ final class PersistentTrajectoryCache: @unchecked Sendable {
                     TrajectorySource(rawValue: $0)
                 })
         }
-        return TrajectoryResolution(
-            trajectories: resolution.trajectories,
-            conflicts: resolution.conflicts,
-            points: points,
-            comparedPairCount: resolution.comparedPairCount)
     }
 
     private func loadBinary(dataRevision: Int) throws -> TrajectoryResolution {
@@ -882,6 +888,15 @@ private enum StableCacheFingerprint {
             value &*= 1_099_511_628_211
         }
 
+        mutating func combine(bytes: UnsafeRawBufferPointer) {
+            var current = value
+            for byte in bytes {
+                current ^= UInt64(byte)
+                current &*= 1_099_511_628_211
+            }
+            value = current
+        }
+
         mutating func combine(_ value: UInt64) {
             var littleEndian = value.littleEndian
             Swift.withUnsafeBytes(of: &littleEndian) { bytes in
@@ -919,7 +934,7 @@ private enum StableCacheFingerprint {
 
     static func hex(of data: Data) -> String {
         var hasher = Hasher()
-        for byte in data { hasher.combine(byte) }
+        data.withUnsafeBytes { hasher.combine(bytes: $0) }
         return String(format: "%016llx", hasher.value)
     }
 
