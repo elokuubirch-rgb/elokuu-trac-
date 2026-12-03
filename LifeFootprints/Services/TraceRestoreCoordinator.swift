@@ -98,9 +98,9 @@ enum TraceRestoreCoordinator {
             throw TraceRestorePreparation.Failure.countMismatch
         }
         let rows = try context.fetch(FetchDescriptor<ReviewHistoryRecord>())
-        let actual = Dictionary(uniqueKeysWithValues: rows.map {
+        let actual = Dictionary(rows.map {
             ($0.localIdentifier, ReviewHistoryEntry(lastReviewedAt: $0.lastReviewedAt, reviewCount: $0.reviewCount))
-        })
-        guard actual == history else { throw TraceRestorePreparation.Failure.countMismatch }
+        }, uniquingKeysWith: { first, _ in first })
+        guard actual.count == rows.count, actual == history else { throw TraceRestorePreparation.Failure.countMismatch }
     }
 }

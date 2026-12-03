@@ -184,10 +184,11 @@ enum TraceRestorePreparation {
                 throw Failure.contentMismatch
             }
             let storedHistory = try audit.fetch(FetchDescriptor<ReviewHistoryRecord>())
-            guard Dictionary(uniqueKeysWithValues: storedHistory.map { record in
+            guard Set(storedHistory.map(\.localIdentifier)).count == storedHistory.count,
+                  Dictionary(storedHistory.map { record in
                 (record.localIdentifier, ReviewHistoryEntry(
                     lastReviewedAt: record.lastReviewedAt, reviewCount: record.reviewCount))
-            }) == reviewHistory,
+            }, uniquingKeysWith: { first, _ in first }) == reviewHistory,
                   try audit.fetchCount(FetchDescriptor<ReviewHistoryMigrationCheckpoint>()) == 1 else {
                 throw Failure.contentMismatch
             }

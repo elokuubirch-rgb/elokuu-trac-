@@ -557,7 +557,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             configuration: sleepConfiguration)
         manager.distanceFilter = kCLDistanceFilterNone
         switch directive.travelMode {
-        case .automotive: manager.activityType = .automotiveNavigation
+        case .automotive: manager.activityType = .otherNavigation
         case .pedestrian: manager.activityType = .fitness
         case .unknown: manager.activityType = directive.state == .moving ? .fitness : .other
         }
@@ -864,11 +864,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         if isWakeupManager(manager), (error as? CLError)?.code != .denied {
             recordRuntimeDiagnostic("wakeupFailure:\((error as NSError).code)")
             appLog.warning("[Loc.Wakeup] 辅助监听失败，保留标准定位: \((error as NSError).code)")
-            return
-        }
-        if let transient = error as? CLError, transient.code == .locationUnknown || transient.code == .network {
-            recordRuntimeDiagnostic("transientFailure:\(transient.errorCode)")
-            appLog.warning("[Loc] 暂时无法定位，等待系统继续: \(error.localizedDescription)")
             return
         }
         defer { recordRuntimeDiagnostic("failure:\((error as NSError).code)") }

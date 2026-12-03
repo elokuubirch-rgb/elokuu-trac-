@@ -36,13 +36,11 @@ final class BackgroundLocationLifecycleTests: XCTestCase {
         }
     }
 
-    func testTransientStandardFailureKeepsRecordingStreamRunning() throws {
+    func testTransientStandardFailureSchedulesRecoveryWithoutStoppingWakeChannel() throws {
         try withService { service, standard, wake in
             service.restoreBackgroundMonitoring()
             service.locationManager(standard, didFailWithError: CLError(.locationUnknown))
-            service.locationManager(standard, didFailWithError: CLError(.network))
-            XCTAssertEqual(standard.standardStops, 0)
-            XCTAssertNil(service.nextLocationRetryUptime)
+            XCTAssertNotNil(service.nextLocationRetryUptime)
             XCTAssertEqual(wake.significantChangeStops, 0)
         }
     }

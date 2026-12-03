@@ -131,7 +131,7 @@ final class ObservationEvidenceStore: @unchecked Sendable {
 
     func recordFinalized(_ points: [FinalizedTrackPoint]) {
         operationLock.lock(); defer { operationLock.unlock() }
-        guard let context, !points.isEmpty else { return }
+        guard let context, !points.isEmpty, recordCount > 0 else { return }
         do {
             try finalize(points, context: context)
             try saveIfChanged(context)

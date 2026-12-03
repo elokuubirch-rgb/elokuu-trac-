@@ -203,10 +203,10 @@ public enum TrajectoryConflictResolver {
             }
             conflictsByLoser = Dictionary(
                 grouping: orderedConflicts, by: \.suppressedTrajectoryID)
-            preferenceRank = Dictionary(uniqueKeysWithValues: ordered.sorted {
+            preferenceRank = Dictionary(ordered.sorted {
                 TrajectoryConflictResolver.prefers($0, over: $1)
-            }.enumerated().map { ($0.element.id, $0.offset) })
-            sourceByID = Dictionary(uniqueKeysWithValues: ordered.map { ($0.id, $0.source) })
+            }.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+            sourceByID = Dictionary(ordered.map { ($0.id, $0.source) }, uniquingKeysWith: { first, _ in first })
         }
 
         func resolvedPoints(for trajectory: Trajectory) -> [ResolvedTrajectoryPoint] {

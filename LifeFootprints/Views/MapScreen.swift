@@ -1110,7 +1110,10 @@ struct MapScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in refreshCurrentDay() }
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in refreshCurrentDay() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { refreshCurrentDay() }
+            if phase == .active {
+                refreshCurrentDay()
+                if reloadDeadline.map({ $0 > Date().addingTimeInterval(1) }) == true { scheduleReload() }
+            }
             else { cancelPendingLocationAction() }
         }
         .onChange(of: LocationService.shared.location?.timestamp) { _, _ in
@@ -1156,6 +1159,7 @@ struct MapScreen: View {
             if !change.domains.intersection([.trajectory, .place]).isEmpty {
                 let isLiveBatch = change.reason == "FootprintStore.trackBatch"
                     && !change.domains.contains(.photo)
+                    && !LocationService.shared.liveTrackSnapshot.points.isEmpty
                 if !isLiveBatch { nonLiveChangePending = true }
                 scheduleReload(throttled: isLiveBatch)
             } else {

@@ -72,7 +72,7 @@ final class ObservationReprocessingService {
         context.autosaveEnabled = false
         let models = try context.fetch(FetchDescriptor<LocationProcessingDecision>(
             predicate: #Predicate { $0.timestamp >= start && $0.timestamp < end }))
-        let byID = Dictionary(uniqueKeysWithValues: models.map { ($0.observationID, $0) })
+        let byID = Dictionary(models.map { ($0.observationID, $0) }, uniquingKeysWith: { first, _ in first })
         var changed = 0
         do {
             for value in decisions {
@@ -125,7 +125,7 @@ final class ObservationReprocessingService {
         let decisions = try context.fetch(FetchDescriptor<LocationProcessingDecision>(
             predicate: #Predicate { $0.timestamp < upper }))
         guard decisions.count <= ObservationEvidenceStore.maximumRecords else { throw Failure.capacity }
-        let byID = Dictionary(uniqueKeysWithValues: decisions.map { ($0.observationID, BackupProcessingDecision($0)) })
+        let byID = Dictionary(decisions.map { ($0.observationID, BackupProcessingDecision($0)) }, uniquingKeysWith: { first, _ in first })
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         var digest = SHA256()
         var inputs: [Input] = []

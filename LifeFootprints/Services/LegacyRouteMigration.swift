@@ -67,8 +67,8 @@ enum LegacyRouteMigration {
                     WorkoutRouteRawPoint(id: String(index), latitude: point.latitude,
                                          longitude: point.longitude, timestamp: point.timestamp)
                 }
-                let metadata = Dictionary(uniqueKeysWithValues:
-                    WorkoutRouteMetadata.assign(raw).map { ($0.id, $0) })
+                let metadata = Dictionary(
+                    WorkoutRouteMetadata.assign(raw).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 for (index, point) in rows.enumerated() {
                     point.routeID = routeID
                     point.segmentIndex = metadata[String(index)]?.segmentIndex

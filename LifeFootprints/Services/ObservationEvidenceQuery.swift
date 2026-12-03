@@ -40,7 +40,7 @@ enum ObservationEvidenceQuery {
         let ids = samples.map { $0.observationID.uuidString }
         let decisions = try context.fetch(FetchDescriptor<LocationProcessingDecision>(
             predicate: #Predicate { ids.contains($0.observationID) }))
-        let byID = Dictionary(uniqueKeysWithValues: decisions.map { ($0.observationID, BackupProcessingDecision($0)) })
+        let byID = Dictionary(decisions.map { ($0.observationID, BackupProcessingDecision($0)) }, uniquingKeysWith: { first, _ in first })
         return ObservationEvidencePage(
             items: samples.map { ObservationEvidenceItem(sample: $0, decision: byID[$0.observationID.uuidString]) },
             page: page, totalCount: total, gpsPointCount: gps, hasNext: observations.count > pageSize)

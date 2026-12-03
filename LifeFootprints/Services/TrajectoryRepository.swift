@@ -89,9 +89,9 @@ struct TrajectoryRepository {
         #else
         let workouts = try context.fetch(FetchDescriptor<WorkoutRecord>())
         #endif
-        let activityByWorkout = Dictionary(uniqueKeysWithValues: workouts.map {
+        let activityByWorkout = Dictionary(workouts.map {
             ($0.healthKitUUID, $0.workoutType)
-        })
+        }, uniquingKeysWith: { first, _ in first })
 
         #if DEBUG
         let samples = try PerformanceDiagnostics.measure("SwiftData.trajectoryFootprint.fetch") {
@@ -170,13 +170,13 @@ struct TrajectoryRepository {
             return nil
         }
 
-        let activityByWorkout = Dictionary(uniqueKeysWithValues: workouts.map {
+        let activityByWorkout = Dictionary(workouts.map {
             ($0.healthKitUUID, $0.workoutType)
-        })
+        }, uniquingKeysWith: { first, _ in first })
         let cachedHealth = stale.trajectories.filter { $0.source == .healthWorkout }
-        let cachedByWorkout = Dictionary(uniqueKeysWithValues: cachedHealth.map {
+        let cachedByWorkout = Dictionary(cachedHealth.map {
             ($0.sessionID, $0)
-        })
+        }, uniquingKeysWith: { first, _ in first })
         let routeStarts = try inventory.fetch(FetchDescriptor<WorkoutRoutePoint>(
             predicate: #Predicate { $0.pointIndex == 0 }))
         let recordedRouteIDs = Set(routeRecords.map(\.routeID))
