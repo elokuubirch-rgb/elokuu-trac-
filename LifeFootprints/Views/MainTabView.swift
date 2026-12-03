@@ -332,6 +332,7 @@ struct MainTabView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             LocationService.shared.setAppActive(phase == .active)
+            if phase != .active { ReviewHistoryStore.flushNow() }
             if phase == .active { PhotoIndexSyncService.shared?.refreshAutomaticSync() }
         }
         .onChange(of: navigation.selectedTab) { oldTab, newTab in

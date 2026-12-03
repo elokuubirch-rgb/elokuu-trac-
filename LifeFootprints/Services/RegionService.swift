@@ -41,11 +41,12 @@ enum RegionService {
 
     static func geocodeNextBatch(in context: ModelContext) async -> Int {
         guard let token = LocalImportCoordinator.shared.capture() else { return 0 }
-        let working = ModelContext(context.container)
-        working.autosaveEnabled = false
-        let pending = PhotoStore.mapPhotosInBackground(in: working).filter { $0.regionState == 0 }
+        let container = context.container
+        let pending = await Task.detached(priority: .utility) {
+            PhotoStore.pendingGeocodeInBackground(container: container, limit: 3000)
+        }.value
         guard !pending.isEmpty else { return 0 }
-        var gridMap: [String: [PhotoRecord]] = [:]
+        var gridMap: [String: [PendingGeocodePhoto]] = [:]
         for r in pending {
             gridMap[gridKey(CLLocationCoordinate2D(latitude: r.latitude, longitude: r.longitude)),
                     default: []].append(r)
@@ -60,25 +61,16 @@ enum RegionService {
             guard LocalImportCoordinator.shared.isCurrent(token) else { return processed }
             switch outcome {
             case .success(let region):
-                for r in records {
-                    r.countryName = region.country
-                    r.provinceName = region.province
-                    r.cityName = region.city
-                    r.districtName = region.district
-                    r.regionState = 1
-                }
+                await applyRegion(region, state: 1, ids: records.map(\.id), container: container)
                 processed += records.count
                 consecutiveFailures = 0
             case .noResult:
-                for r in records { r.regionState = 2 }
+                await applyRegion(nil, state: 2, ids: records.map(\.id), container: container)
                 processed += records.count
                 consecutiveFailures = 0
             case .failure:
                 consecutiveFailures += 1
                 appLog.info("[Region] 网格失败（限速/网络）→ 退避 3s，保持待处理")
-            }
-            do { try working.save() } catch {
-                appLog.error("[Region] 地区结果保存失败：\(error.localizedDescription, privacy: .public)")
             }
             if consecutiveFailures >= 5 { break }
             try? await Task.sleep(nanoseconds: UInt64((outcome == .failure ? 3.0 : 0.4) * 1e9))
@@ -88,6 +80,19 @@ enum RegionService {
         #endif
         appLog.info("[Region] 批量处理完成：\(processed) 条 / 本轮网格 \(top.count)")
         return processed
+    }
+
+    private static func applyRegion(_ region: RegionInfo?, state: Int, ids: [String],
+                                    container: ModelContainer) async {
+        let country = region?.country
+        let province = region?.province
+        let city = region?.city
+        let district = region?.district
+        await Task.detached(priority: .utility) {
+            PhotoStore.applyRegionInBackground(country: country, province: province, city: city,
+                                               district: district, state: state, ids: ids,
+                                               container: container)
+        }.value
     }
 
     private static func gridKey(_ c: CLLocationCoordinate2D) -> String {

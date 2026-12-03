@@ -63,7 +63,7 @@ enum PhotoThumbnailGenerator {
     nonisolated static func metadata(localIDs: [String]) -> [String: PhotoAssetMetadata] {
         guard !localIDs.isEmpty else { return [:] }
         #if DEBUG
-        var result = Dictionary(uniqueKeysWithValues: localIDs.compactMap { id -> (String, PhotoAssetMetadata)? in
+        var result = Dictionary(localIDs.compactMap { id -> (String, PhotoAssetMetadata)? in
             guard id.hasPrefix("seed-"), let index = Int(id.dropFirst(5)) else { return nil }
             let size: (Int, Int) = switch index % 3 {
             case 0: (420, 236)
@@ -71,7 +71,7 @@ enum PhotoThumbnailGenerator {
             default: (300, 300)
             }
             return (id, PhotoAssetMetadata(width: size.0, height: size.1, isLivePhoto: false))
-        })
+        }, uniquingKeysWith: { first, _ in first })
         let photosIDs = localIDs.filter { result[$0] == nil }
         guard !photosIDs.isEmpty else { return result }
         #else
@@ -115,31 +115,46 @@ enum PhotoThumbnailGenerator {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         var done = 0
+        var unsaved = 0
+        var saveContext: ModelContext?
+        func flush() {
+            guard unsaved > 0 else { return }
+            do { try saveContext?.save() } catch {
+                appLog.error("[Thumb] 缩略图状态保存失败：\(error.localizedDescription, privacy: .public)")
+            }
+            unsaved = 0
+        }
         for record in pending {
             let revision = DataRevisionStore.snapshot().photo
-            if let image = await fetchThumbnail(localID: record.localIdentifier, allowNetwork: false) {
+            let localID = record.localIdentifier
+            if let image = await fetchThumbnail(localID: localID, allowNetwork: false) {
                 guard LocalImportCoordinator.shared.isCurrent(token), revision == DataRevisionStore.snapshot().photo else { return }
-                let url = dir.appendingPathComponent("\(record.localIdentifier).jpg")
-                if let data = image.jpegData(compressionQuality: 0.75) {
-                    try? data.write(to: url)
-                    record.thumbnailPath = url.path
+                let url = dir.appendingPathComponent("\(localID).jpg")
+                if let path = await writeThumbnail(image, to: url) {
+                    record.thumbnailPath = path
                 }
             }
             guard LocalImportCoordinator.shared.isCurrent(token), revision == DataRevisionStore.snapshot().photo else { return }
             record.thumbState = 1
-            do { try record.modelContext?.save() } catch {
-                appLog.error("[Thumb] 缩略图状态保存失败：\(error.localizedDescription, privacy: .public)")
-            }
+            saveContext = record.modelContext
+            unsaved += 1
+            if unsaved >= 20 { flush() }
             done += 1
         }
+        flush()
         appLog.info("[Thumb] 缩略图生成批次：\(done) / \(pending.count)")
     }
 
-    nonisolated static func thumbnailImage(for record: PhotoRecord) async -> UIImage? {
-        let localID = record.localIdentifier
+    nonisolated private static func writeThumbnail(_ image: UIImage, to url: URL) async -> String? {
+        guard let data = image.jpegData(compressionQuality: 0.75) else { return nil }
+        do { try data.write(to: url) } catch { return nil }
+        return url.path
+    }
+
+    nonisolated static func thumbnailImage(localID: String, path: String?) async -> UIImage? {
         let epoch = cacheEpochs.epoch(id: localID)
         if let cached = memoryCache.image(id: localID, epoch: epoch) { return cached }
-        if let path = record.thumbnailPath, let image = UIImage(contentsOfFile: path) {
+        if let path, let image = UIImage(contentsOfFile: path) {
             let decoded = image.preparingForDisplay() ?? image
             memoryCache.store(decoded, id: localID, epoch: epoch)
             return decoded
@@ -177,42 +192,48 @@ enum PhotoThumbnailGenerator {
         #endif
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil)
         guard let asset = assets.firstObject else { return nil }
-        return await withCheckedContinuation { continuation in
-            let options = PHImageRequestOptions()
-            options.deliveryMode = .highQualityFormat
-            options.resizeMode = .fast
-            options.isNetworkAccessAllowed = true
-            options.isSynchronous = false
+        let handle = ImageRequestHandle()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let options = PHImageRequestOptions()
+                options.deliveryMode = .highQualityFormat
+                options.resizeMode = .fast
+                options.isNetworkAccessAllowed = true
+                options.isSynchronous = false
 
-            let lock = NSLock()
-            var hasResumed = false
+                let lock = NSLock()
+                var hasResumed = false
 
-            PHImageManager.default().requestImage(
-                for: asset,
-                targetSize: CGSize(width: 1_200, height: 1_200),
-                contentMode: .aspectFit,
-                options: options
-            ) { image, info in
-                let isCancelled = (info?[PHImageCancelledKey] as? Bool) == true
-                let isError = info?[PHImageErrorKey] != nil
-                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
+                let requestID = PHImageManager.default().requestImage(
+                    for: asset,
+                    targetSize: CGSize(width: 1_200, height: 1_200),
+                    contentMode: .aspectFit,
+                    options: options
+                ) { image, info in
+                    let isCancelled = (info?[PHImageCancelledKey] as? Bool) == true
+                    let isError = info?[PHImageErrorKey] != nil
+                    let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
 
-                lock.lock()
-                defer { lock.unlock() }
+                    lock.lock()
+                    defer { lock.unlock() }
 
-                guard !hasResumed else { return }
+                    guard !hasResumed else { return }
 
-                if isCancelled || isError {
-                    hasResumed = true
-                    continuation.resume(returning: nil)
-                    return
+                    if isCancelled || isError {
+                        hasResumed = true
+                        continuation.resume(returning: nil)
+                        return
+                    }
+
+                    if !isDegraded {
+                        hasResumed = true
+                        continuation.resume(returning: image)
+                    }
                 }
-
-                if !isDegraded {
-                    hasResumed = true
-                    continuation.resume(returning: image)
-                }
+                handle.set(requestID)
             }
+        } onCancel: {
+            handle.cancel()
         }
     }
 
@@ -302,6 +323,29 @@ enum PhotoThumbnailGenerator {
                 }
             }
         }
+    }
+}
+
+private final class ImageRequestHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requestID: PHImageRequestID?
+    private var cancelled = false
+
+    func set(_ id: PHImageRequestID) {
+        let shouldCancel = lock.withLock { () -> Bool in
+            if cancelled { return true }
+            requestID = id
+            return false
+        }
+        if shouldCancel { PHImageManager.default().cancelImageRequest(id) }
+    }
+
+    func cancel() {
+        let id = lock.withLock { () -> PHImageRequestID? in
+            cancelled = true
+            return requestID
+        }
+        if let id { PHImageManager.default().cancelImageRequest(id) }
     }
 }
 

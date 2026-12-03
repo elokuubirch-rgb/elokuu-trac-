@@ -126,11 +126,13 @@ struct ReviewTabView: View {
             PerformanceDiagnostics.event("dataRevision.receive.ReviewTabView")
             #endif
             guard case .overview = mode else { return }
+            PhotoStore.refreshIndexInBackground(in: context)
             buildNewSession(preservingExisting: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: .localDataReset)) { _ in
             overviewLoadGeneration += 1
             candidateTask?.cancel()
+            candidateTask = nil
             candidateGeneration += 1
             mode = .overview
             openedGroupID = nil
@@ -147,7 +149,7 @@ struct ReviewTabView: View {
             }
             loadPreviewImages()
         }
-        .onDisappear { candidateTask?.cancel(); candidateGeneration += 1 }
+        .onDisappear { candidateTask?.cancel(); candidateTask = nil; candidateGeneration += 1 }
     }
 
     private var overview: some View {
@@ -256,6 +258,7 @@ struct ReviewTabView: View {
         let container = context.container
         let revision = DataRevisionStore.snapshot().photo
         candidateTask = Task {
+            defer { if generation == candidateGeneration { candidateTask = nil } }
             let worker = Task.detached(priority: .userInitiated) {
                 PhotoStore.reviewIDsInBackground(filter: filter, in: ModelContext(container))
             }
@@ -450,17 +453,22 @@ struct ReviewTabView: View {
     }
 
     private func loadPreviewImages() {
-        let records = PhotoStore.all(in: context)
         overviewLoadGeneration += 1
         let generation = overviewLoadGeneration
-        let missing = groups.compactMap { group in
-            records.first(where: { $0.localIdentifier == group.photoIDs.first })
-        }.filter { previewImages[$0.localIdentifier] == nil }
         Task {
+            await PhotoStore.prepareIndex(in: context)
+            guard generation == overviewLoadGeneration else { return }
+            let records = PhotoStore.all(in: context)
+            let recordsByID = Dictionary(records.map { ($0.localIdentifier, $0.thumbnailPath) },
+                                         uniquingKeysWith: { first, _ in first })
+            let missing: [(id: String, path: String?)] = groups.compactMap { group in
+                guard let id = group.photoIDs.first, let path = recordsByID[id] else { return nil }
+                return (id, path)
+            }.filter { previewImages[$0.id] == nil }
             await withTaskGroup(of: (String, UIImage?).self) { group in
-                for record in missing {
+                for item in missing {
                     group.addTask {
-                        (record.localIdentifier, await PhotoThumbnailGenerator.thumbnailImage(for: record))
+                        (item.id, await PhotoThumbnailGenerator.thumbnailImage(localID: item.id, path: item.path))
                     }
                 }
                 for await (id, image) in group {
@@ -481,6 +489,7 @@ struct ReviewTabView: View {
     }
 
     private func refreshOverviewWhenDataIsReady() async {
+        await PhotoStore.prepareIndex(in: context)
         restoreSessionIfNeeded()
         prepareSessionIfNeeded()
         guard groups.isEmpty else { return }

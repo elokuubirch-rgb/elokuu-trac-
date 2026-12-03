@@ -5,6 +5,11 @@ import PhotosUI
 import CoreLocation
 import SwiftData
 
+private struct ImageLoad {
+    let token: UUID
+    let task: Task<Void, Never>
+}
+
 enum PhotoDisplayMode {
     case fit
     case fill
@@ -75,6 +80,7 @@ struct PhotoExploreView: View {
     @State private var assetMetadata: [String: PhotoAssetMetadata] = [:]
     @State private var precisePlaces: [String: String] = [:]
     @State private var preparedLivePhotos: [String: PHLivePhoto] = [:]
+    @State private var imageLoads: [String: ImageLoad] = [:]
     @State private var deletionInProgress = false
     @State private var deletionErrorMessage: String?
 
@@ -284,6 +290,7 @@ struct PhotoExploreView: View {
                 loadPrecisePlaceForCurrentPhoto()
             }
         }
+        .onDisappear { cancelImageLoads() }
         .onAppear {
             prefetch(from: session.index)
             loadPrecisePlaceForCurrentPhoto()
@@ -421,7 +428,6 @@ struct PhotoExploreView: View {
     private func backgroundImage(for photo: PhotoRecord) -> UIImage? {
         backgroundImages[photo.localIdentifier]
             ?? asyncImages[photo.localIdentifier]
-            ?? photo.thumbnailPath.flatMap(UIImage.init(contentsOfFile:))
     }
 
     private func prefetch(from index: Int) {
@@ -431,54 +437,78 @@ struct PhotoExploreView: View {
         let neighbors = session.photos[lower..<upper].map {
             (id: $0.localIdentifier, path: $0.thumbnailPath)
         }
-        let missingImages = neighbors.filter { asyncImages[$0.id] == nil }
-        Task.detached(priority: .userInitiated) {
-            let metadata = PhotoThumbnailGenerator.metadata(localIDs: neighbors.map(\.id))
-            await MainActor.run { assetMetadata.merge(metadata) { _, new in new } }
-            for item in missingImages {
-                if let path = item.path, let image = UIImage(contentsOfFile: path) {
-                    let ambient = image.preparingThumbnail(
-                        of: CGSize(width: 96, height: 96)
-                    ) ?? image
+        let unknownMetadata = neighbors.map(\.id).filter { assetMetadata[$0] == nil }
+        if !unknownMetadata.isEmpty {
+            Task.detached(priority: .userInitiated) {
+                let metadata = PhotoThumbnailGenerator.metadata(localIDs: unknownMetadata)
+                await MainActor.run { assetMetadata.merge(metadata) { _, new in new } }
+            }
+        }
+        for item in neighbors { startImageLoad(id: item.id, path: item.path) }
+    }
+
+    private func startImageLoad(id: String, path: String?) {
+        guard imageLoads[id] == nil, !highResolutionIDs.contains(id) else { return }
+        let batch = session.batchID
+        let token = UUID()
+        let task = Task.detached(priority: .userInitiated) {
+            if let path, let low = await PhotoThumbnailGenerator.thumbnailImage(localID: id, path: path),
+               !Task.isCancelled {
+                let ambient = low.preparingThumbnail(of: CGSize(width: 96, height: 96)) ?? low
+                await MainActor.run { acceptImage(low, ambient: ambient, id: id, batch: batch, highResolution: false) }
+            }
+            if !Task.isCancelled {
+                var image = await PhotoThumbnailGenerator.previewImage(localID: id)
+                let highResolution = image != nil
+                if image == nil, !Task.isCancelled {
+                    image = await PhotoThumbnailGenerator.image(localID: id)
+                }
+                if let image, !Task.isCancelled {
+                    let ambient = image.preparingThumbnail(of: CGSize(width: 96, height: 96)) ?? image
                     await MainActor.run {
-                        asyncImages[item.id] = image
-                        backgroundImages[item.id] = ambient
-                        if item.id == session.currentPhoto?.localIdentifier {
-                            lastAmbientImage = ambient
-                        }
+                        acceptImage(image, ambient: ambient, id: id, batch: batch, highResolution: highResolution)
                     }
                 }
             }
-            await withTaskGroup(of: (String, UIImage?).self) { group in
-                for item in missingImages {
-                    group.addTask {
-                        (item.id, await PhotoThumbnailGenerator.previewImage(localID: item.id))
-                    }
-                }
-                for await (id, image) in group {
-                    if let image {
-                        let ambient = image.preparingThumbnail(
-                            of: CGSize(width: 96, height: 96)
-                        ) ?? image
-                        await MainActor.run {
-                            asyncImages[id] = image
-                            highResolutionIDs.insert(id)
-                            backgroundImages[id] = ambient
-                            if id == session.currentPhoto?.localIdentifier,
-                               let bg = backgroundImages[id] {
-                                lastAmbientImage = bg
-                            }
-                            ProgressTraceLogger.log(
-                                event: "imageLoaded",
-                                index: session.index,
-                                totalCount: session.photos.count,
-                                photo: session.photos.first(where: { $0.localIdentifier == id }),
-                                meta: assetMetadata[id]
-                            )
-                        }
-                    }
-                }
-            }
+            await MainActor.run { if imageLoads[id]?.token == token { imageLoads[id] = nil } }
+        }
+        imageLoads[id] = ImageLoad(token: token, task: task)
+    }
+
+    private func acceptImage(_ image: UIImage, ambient: UIImage, id: String, batch: UUID,
+                             highResolution: Bool) {
+        guard session.batchID == batch, isInImageWindow(id) else { return }
+        if highResolution {
+            asyncImages[id] = image
+            highResolutionIDs.insert(id)
+        } else {
+            guard !highResolutionIDs.contains(id) else { return }
+            if asyncImages[id] == nil { asyncImages[id] = image }
+        }
+        if backgroundImages[id] == nil || highResolution { backgroundImages[id] = ambient }
+        if id == session.currentPhoto?.localIdentifier { lastAmbientImage = ambient }
+        if highResolution {
+            ProgressTraceLogger.log(
+                event: "imageLoaded",
+                index: session.index,
+                totalCount: session.photos.count,
+                photo: session.photos.first(where: { $0.localIdentifier == id }),
+                meta: assetMetadata[id]
+            )
+        }
+    }
+
+    private func isInImageWindow(_ id: String) -> Bool {
+        guard !session.photos.isEmpty else { return false }
+        let clamped = min(max(session.index, 0), session.photos.count - 1)
+        let range = max(0, clamped - 2)...min(session.photos.count - 1, clamped + 2)
+        return session.photos[range].contains { $0.localIdentifier == id }
+    }
+
+    private func cancelImageLoads(keeping keep: Set<String> = []) {
+        for (id, load) in imageLoads where !keep.contains(id) {
+            load.task.cancel()
+            imageLoads[id] = nil
         }
     }
 
@@ -486,37 +516,7 @@ struct PhotoExploreView: View {
         if assetMetadata[photo.localIdentifier] == nil {
             assetMetadata.merge(PhotoThumbnailGenerator.metadata(localIDs: [photo.localIdentifier])) { _, new in new }
         }
-        guard asyncImages[photo.localIdentifier] == nil else { return }
-        let localID = photo.localIdentifier
-        if let path = photo.thumbnailPath,
-           FileManager.default.fileExists(atPath: path) { return }
-        Task {
-            if let image = await PhotoThumbnailGenerator.previewImage(localID: localID) {
-                await MainActor.run {
-                    asyncImages[localID] = image
-                    highResolutionIDs.insert(localID)
-                    if localID == session.currentPhoto?.localIdentifier {
-                        lastAmbientImage = image
-                    }
-                    ProgressTraceLogger.log(
-                        event: "imageLoaded",
-                        index: session.index,
-                        totalCount: session.photos.count,
-                        photo: photo,
-                        meta: assetMetadata[localID]
-                    )
-                }
-                return
-            }
-            let candidates = session.photos.map(\.localIdentifier)
-                .filter { $0 != localID }.shuffled().prefix(3)
-            for id in candidates {
-                if let image = await PhotoThumbnailGenerator.image(localID: id) {
-                    asyncImages[localID] = image
-                    break
-                }
-            }
-        }
+        startImageLoad(id: photo.localIdentifier, path: photo.thumbnailPath)
     }
 
     private func trimImageCaches(around index: Int) {
@@ -524,6 +524,7 @@ struct PhotoExploreView: View {
         let clamped = min(max(index, 0), session.photos.count - 1)
         let keepRange = max(0, clamped - 2)...min(session.photos.count - 1, clamped + 2)
         let keep = Set(session.photos[keepRange].map(\.localIdentifier))
+        cancelImageLoads(keeping: keep)
         let threshold = 8
         if asyncImages.count > threshold {
             asyncImages = asyncImages.filter { keep.contains($0.key) }
@@ -797,6 +798,7 @@ struct PhotoExploreView: View {
     }
 
     private func resetTransientStateForBatchTransition() {
+        cancelImageLoads()
         asyncImages.removeAll(keepingCapacity: false)
         backgroundImages.removeAll(keepingCapacity: false)
         highResolutionIDs.removeAll(keepingCapacity: false)
@@ -907,8 +909,6 @@ struct PhotoExploreView: View {
         Group {
             if let image = asyncImages[photo.localIdentifier] {
                 Image(uiImage: image).resizable().scaledToFill()
-            } else if let path = photo.thumbnailPath, let image = UIImage(contentsOfFile: path) {
-                Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Color.white.opacity(0.08).overlay(ProgressView().tint(.white.opacity(0.7)))
             }
@@ -919,9 +919,15 @@ struct PhotoExploreView: View {
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(.white.opacity(0.22)))
         .shadow(color: .black.opacity(0.24), radius: 12, y: 7)
         .task(id: photo.localIdentifier) {
-            guard asyncImages[photo.localIdentifier] == nil,
-                  let image = await PhotoThumbnailGenerator.previewImage(localID: photo.localIdentifier) else { return }
-            asyncImages[photo.localIdentifier] = image
+            let id = photo.localIdentifier
+            guard asyncImages[id] == nil else { return }
+            if let low = await PhotoThumbnailGenerator.thumbnailImage(localID: id, path: photo.thumbnailPath),
+               asyncImages[id] == nil {
+                asyncImages[id] = low
+            }
+            guard !highResolutionIDs.contains(id),
+                  let image = await PhotoThumbnailGenerator.previewImage(localID: id) else { return }
+            asyncImages[id] = image
         }
     }
 
@@ -986,9 +992,6 @@ struct PhotoExploreView: View {
                     Group {
                         if let image = asyncImages[photo.localIdentifier] {
                             Image(uiImage: image).resizable().scaledToFill()
-                        } else if let path = photo.thumbnailPath,
-                                  let image = UIImage(contentsOfFile: path) {
-                            Image(uiImage: image).resizable().scaledToFill()
                         } else {
                             Color.white.opacity(0.08)
                                 .overlay(ProgressView().tint(.white.opacity(0.5)))
@@ -1001,10 +1004,12 @@ struct PhotoExploreView: View {
                             .stroke(.white.opacity(0.16), lineWidth: 1)
                     )
                     .task(id: photo.localIdentifier) {
-                        guard asyncImages[photo.localIdentifier] == nil,
-                              photo.thumbnailPath == nil else { return }
-                        guard let image = await PhotoThumbnailGenerator.previewImage(localID: photo.localIdentifier) else { return }
-                        asyncImages[photo.localIdentifier] = image
+                        let id = photo.localIdentifier
+                        guard asyncImages[id] == nil,
+                              let image = await PhotoThumbnailGenerator.thumbnailImage(
+                                localID: id, path: photo.thumbnailPath),
+                              asyncImages[id] == nil else { return }
+                        asyncImages[id] = image
                     }
                 }
             }
@@ -1222,13 +1227,6 @@ private struct PhotoSwipeCardStack: View {
                         .blur(radius: highResolutionIDs.contains(photo.localIdentifier) ? 0 : 1.6)
                         .animation(.easeOut(duration: 0.14),
                                    value: highResolutionIDs.contains(photo.localIdentifier))
-                        .clipped()
-                } else if let path = photo.thumbnailPath, let image = UIImage(contentsOfFile: path) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .aspectRatio(contentMode: displayMode == .fill ? .fill : .fit)
-                        .frame(width: fitted.width, height: fitted.height)
-                        .blur(radius: 1.2)
                         .clipped()
                 } else {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
