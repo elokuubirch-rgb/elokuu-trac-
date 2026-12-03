@@ -262,6 +262,7 @@ struct MapScreen: View {
                                                presentationSystem: .wgs84,
                                                roadMatchVersion: -1)
     @State private var derivedGeneration = 0
+    @State private var derivedTask: Task<Void, Never>?
 
     private var currentDerivedKey: DerivedKey {
         DerivedKey(reloadVersion: reloadVersion,
@@ -292,7 +293,8 @@ struct MapScreen: View {
         #if DEBUG
         let startedAt = CACurrentMediaTime()
         #endif
-        Task.detached(priority: .userInitiated) {
+        derivedTask?.cancel()
+        derivedTask = Task.detached(priority: .userInitiated) {
             #if DEBUG
             let layers = PerformanceDiagnostics.measure(
                 "CanonicalTrajectory.generation",
@@ -317,6 +319,7 @@ struct MapScreen: View {
             #if DEBUG
             let ms = (CACurrentMediaTime() - startedAt) * 1000
             #endif
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard self.derivedGeneration == generation else { return }
                 self.derivedLayers = layers
@@ -409,6 +412,7 @@ struct MapScreen: View {
             filteredOffset += 1
         }
         layers.visible = visible
+        guard !Task.isCancelled else { return layers }
 
         let autoRoutes = makeRoutes(
             from: snapshots, workout: false,
@@ -428,6 +432,7 @@ struct MapScreen: View {
                 isInWindow($0) && MapLayerSemantics.isWorkoutTrajectory(
                     $0, autoSourceVisible: showLines)
             })
+        guard !Task.isCancelled else { return layers }
         var attachedCoordinates: [String: RoadGeometryCoordinate] = [:]
         let roadAttachedPointIDs = autoRoutes.roadAttachedPointIDs
             .union(workoutRoutes.roadAttachedPointIDs)
@@ -642,7 +647,10 @@ struct MapScreen: View {
             firstSnapshot = nil
         }
 
+        var iterations = 0
         for s in snapshots where includes(s) {
+            iterations += 1
+            if iterations & 0x1FFF == 0, Task.isCancelled { return RouteBuildResult() }
             if let p = prev {
                 let gap = s.t.timeIntervalSince(p.t)
                 let dist = GeoMath.distanceMeters(from: (p.lat, p.lon), to: (s.lat, s.lon))
