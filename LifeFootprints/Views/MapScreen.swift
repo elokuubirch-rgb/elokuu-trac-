@@ -349,10 +349,12 @@ struct MapScreen: View {
                                       activityPlan: RecordedActivityPlan,
                                       revision: Int) {
         roadMatchTask?.cancel()
-        roadMatchedSegments = [:]
         activityRoadBridges = activityPlan.roadBridges
-        roadMatchVersion += 1
-        guard !trajectories.isEmpty else { return }
+        guard !trajectories.isEmpty else {
+            roadMatchedSegments = [:]
+            roadMatchVersion += 1
+            return
+        }
         let startOfToday = Calendar.current.startOfDay(for: Date())
         let service = RoadMatchingService(provider: RoadMatchingProviderFactory.make())
         roadMatchTask = Task(priority: .utility) {
