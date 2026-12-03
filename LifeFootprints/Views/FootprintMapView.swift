@@ -571,6 +571,23 @@ struct ZoomAwareRouteGeometry {
 
     let rawPoints: [MKMapPoint]
     let levels: [Level]
+    let boundingMapRect: MKMapRect
+
+    private static func bounds(of points: [MKMapPoint]) -> MKMapRect {
+        guard let first = points.first else { return .null }
+        var minX = first.x
+        var maxX = first.x
+        var minY = first.y
+        var maxY = first.y
+        for point in points.dropFirst() {
+            minX = min(minX, point.x)
+            maxX = max(maxX, point.x)
+            minY = min(minY, point.y)
+            maxY = max(maxY, point.y)
+        }
+        return MKMapRect(
+            x: minX, y: minY, width: max(maxX - minX, 1), height: max(maxY - minY, 1))
+    }
 
     static func cached(coordinates: [CLLocationCoordinate2D],
                        stableID: String,
@@ -601,6 +618,7 @@ struct ZoomAwareRouteGeometry {
 
     private init(rawPoints raw: [MKMapPoint]) {
         rawPoints = raw
+        boundingMapRect = Self.bounds(of: raw)
         guard raw.count > 2, !Self.crossesWorldWrap(raw) else {
             levels = []
             return
@@ -619,6 +637,7 @@ struct ZoomAwareRouteGeometry {
     private init(rawPoints: [MKMapPoint], levels: [Level]) {
         self.rawPoints = rawPoints
         self.levels = levels
+        boundingMapRect = Self.bounds(of: rawPoints)
     }
 
     func level(for zoomScale: MKZoomScale) -> Level {
@@ -986,22 +1005,7 @@ private struct GroupedRouteEntry {
         self.state = state
         self.geometry = geometry
         self.style = style
-        guard let first = geometry.rawPoints.first else {
-            boundingMapRect = .null
-            return
-        }
-        var minX = first.x
-        var maxX = first.x
-        var minY = first.y
-        var maxY = first.y
-        for point in geometry.rawPoints.dropFirst() {
-            minX = min(minX, point.x)
-            maxX = max(maxX, point.x)
-            minY = min(minY, point.y)
-            maxY = max(maxY, point.y)
-        }
-        boundingMapRect = MKMapRect(
-            x: minX, y: minY, width: max(maxX - minX, 1), height: max(maxY - minY, 1))
+        boundingMapRect = geometry.boundingMapRect
     }
 }
 
@@ -1580,6 +1584,8 @@ struct FootprintMapView: UIViewRepresentable {
         return result
     }
 
+    private static let routeGroupShardSize = 64
+
     private func desiredRouteGroups(
         from routes: [DesiredRoutePresentation]
     ) -> [DesiredRouteGroup] {
@@ -1590,16 +1596,24 @@ struct FootprintMapView: UIViewRepresentable {
             let entries = matching.map {
                 GroupedRouteEntry(state: $0.state, geometry: $0.geometry, style: $0.style)
             }
-            var fingerprint: UInt64 = 14_695_981_039_346_656_037
-            for entry in entries {
-                fingerprint ^= entry.state.fingerprint
-                fingerprint &*= 1_099_511_628_211
+            let visible = matching.first?.visible ?? true
+            var shard = 0
+            var start = 0
+            while start < entries.count {
+                let end = min(start + Self.routeGroupShardSize, entries.count)
+                let slice = Array(entries[start..<end])
+                var fingerprint: UInt64 = 14_695_981_039_346_656_037
+                for entry in slice {
+                    fingerprint ^= entry.state.fingerprint
+                    fingerprint &*= 1_099_511_628_211
+                }
+                result.append(DesiredRouteGroup(
+                    state: MapRoutePresentationState(
+                        id: "route-group:\(tag):\(shard)", fingerprint: fingerprint),
+                    entries: slice, tag: tag, visible: visible))
+                shard += 1
+                start = end
             }
-            result.append(DesiredRouteGroup(
-                state: MapRoutePresentationState(
-                    id: "route-group:\(tag)", fingerprint: fingerprint),
-                entries: entries, tag: tag,
-                visible: matching.first?.visible ?? true))
         }
         return result
     }
