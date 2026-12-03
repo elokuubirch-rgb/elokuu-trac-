@@ -33,6 +33,15 @@ struct PhotoCluster: Identifiable {
     var locationEvidence: String? = nil
 
     var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: lat, longitude: lon) }
+
+    func hasSameContent(as other: PhotoCluster) -> Bool {
+        id == other.id && level == other.level && name == other.name
+            && count == other.count && visits == other.visits
+            && lat == other.lat && lon == other.lon
+            && isCountryLevel == other.isCountryLevel
+            && thumbPath == other.thumbPath
+            && locationEvidence == other.locationEvidence
+    }
 }
 
 private struct ClusterCell {

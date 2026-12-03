@@ -1391,7 +1391,7 @@ struct FootprintMapView: UIViewRepresentable {
                 replaceDotsOverlay(on: mapView, context: c)
                 c.committedLiveHistoryCoordinates = historyCoordinates
                 c.updateLiveTrack(on: mapView)
-                replacePhotoAnnotations(on: mapView, context: c, full: true)
+                replacePhotoAnnotations(on: mapView, context: c)
             }
         } else {
             if showDots != c.lastShowDots {
@@ -1408,7 +1408,7 @@ struct FootprintMapView: UIViewRepresentable {
             }
             if showPhotos != c.lastShowPhotos {
                 c.lastShowPhotos = showPhotos
-                replacePhotoAnnotations(on: mapView, context: c, full: true)
+                replacePhotoAnnotations(on: mapView, context: c)
             }
         }
 
@@ -1499,8 +1499,7 @@ struct FootprintMapView: UIViewRepresentable {
         mapView.addOverlay(overlay, level: .aboveLabels)
     }
 
-    private func replacePhotoAnnotations(on mapView: MKMapView, context c: MapCoordinator,
-                                         full: Bool = false) {
+    private func replacePhotoAnnotations(on mapView: MKMapView, context c: MapCoordinator) {
         let existing = mapView.annotations.compactMap { $0 as? PhotoClusterAnnotation }
         guard showPhotos else {
             if !existing.isEmpty {
@@ -1512,27 +1511,32 @@ struct FootprintMapView: UIViewRepresentable {
             }
             return
         }
-        if full {
-            if !existing.isEmpty {
-                #if DEBUG
-                PerformanceDiagnostics.count("MapKit.annotations.remove", by: existing.count)
-                c.diagnosticMutationCount += existing.count
-                #endif
-                mapView.removeAnnotations(existing)
-            }
-            let added = markers.map {
-                PhotoClusterAnnotation(cluster: $0, displaySystem: presentationSystem)
-            }
-            #if DEBUG
-            PerformanceDiagnostics.count("MapKit.annotations.add", by: added.count)
-            c.diagnosticMutationCount += added.count
-            #endif
-            mapView.addAnnotations(added)
-            c.updatePhotoMarkerSizes(on: mapView)
-            return
+        let desired = markers.map {
+            PhotoClusterAnnotation(cluster: $0, displaySystem: presentationSystem)
         }
-        let wantedIDs = Set(markers.map(\.id))
-        let toRemove = existing.filter { !wantedIDs.contains($0.cluster.id) }
+        var keptByID: [String: PhotoClusterAnnotation] = [:]
+        var toRemove: [PhotoClusterAnnotation] = []
+        for annotation in existing {
+            if keptByID[annotation.cluster.id] == nil {
+                keptByID[annotation.cluster.id] = annotation
+            } else {
+                toRemove.append(annotation)
+            }
+        }
+        var toAdd: [PhotoClusterAnnotation] = []
+        var retainedIDs = Set<String>()
+        for annotation in desired {
+            let id = annotation.cluster.id
+            if let old = keptByID[id], !retainedIDs.contains(id),
+               old.cluster.hasSameContent(as: annotation.cluster),
+               old.coordinate.latitude == annotation.coordinate.latitude,
+               old.coordinate.longitude == annotation.coordinate.longitude {
+                retainedIDs.insert(id)
+            } else {
+                toAdd.append(annotation)
+            }
+        }
+        toRemove += keptByID.values.filter { !retainedIDs.contains($0.cluster.id) }
         if !toRemove.isEmpty {
             #if DEBUG
             PerformanceDiagnostics.count("MapKit.annotations.remove", by: toRemove.count)
@@ -1540,9 +1544,6 @@ struct FootprintMapView: UIViewRepresentable {
             #endif
             mapView.removeAnnotations(toRemove)
         }
-        let existingIDs = Set(existing.map(\.cluster.id))
-        let toAdd = markers.filter { !existingIDs.contains($0.id) }
-            .map { PhotoClusterAnnotation(cluster: $0, displaySystem: presentationSystem) }
         if !toAdd.isEmpty {
             #if DEBUG
             PerformanceDiagnostics.count("MapKit.annotations.add", by: toAdd.count)
