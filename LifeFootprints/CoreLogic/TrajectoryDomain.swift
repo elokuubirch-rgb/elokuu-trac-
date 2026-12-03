@@ -182,6 +182,21 @@ public enum TrajectoryBuilder {
         return trajectories.sorted { $0.startTime < $1.startTime }
     }
 
+    public static func build(coreLocation: [TrajectorySample], imported: [TrajectorySample],
+                             configuration: TrajectoryBuilderConfiguration = .init()) -> [Trajectory] {
+        func valid(_ samples: [TrajectorySample]) -> [TrajectorySample] {
+            samples.allSatisfy { GeoMath.isValid(latitude: $0.latitude, longitude: $0.longitude) }
+                ? samples
+                : samples.filter { GeoMath.isValid(latitude: $0.latitude, longitude: $0.longitude) }
+        }
+        let trajectories =
+            buildGapDelimited(samples: valid(coreLocation), source: .coreLocation,
+                              configuration: configuration)
+            + buildGapDelimited(samples: valid(imported), source: .imported,
+                                configuration: configuration)
+        return trajectories.sorted { $0.startTime < $1.startTime }
+    }
+
     private static func buildHealth(samples: [TrajectorySample],
                                     configuration: TrajectoryBuilderConfiguration) -> [Trajectory] {
         let sessions = Dictionary(grouping: samples) { sample in
