@@ -25,6 +25,20 @@ struct RecordingHealthView: View {
                     LabeledContent("最近收件耗时") { Text(delay, format: .number.precision(.fractionLength(1))) + Text(" ms") }
                 }
             }
+            Section("静止休眠与唤醒") {
+                LabeledContent("进入休眠") { Text(store.sleepWake.sleepCount, format: .number) }
+                LabeledContent("无移动后重新休眠") { Text(store.sleepWake.backToSleepCount, format: .number) }
+                if let radius = store.sleepWake.lastSleepRadius {
+                    LabeledContent("最近围栏半径") { Text(radius, format: .number.precision(.fractionLength(0))) + Text(" m") }
+                }
+                LabeledContent("唤醒：离开围栏") { Text(store.sleepWake.wakeCount(.geofenceExit), format: .number) }
+                LabeledContent("唤醒：显著位置变化") { Text(store.sleepWake.wakeCount(.significantChange), format: .number) }
+                LabeledContent("唤醒：到访离开") { Text(store.sleepWake.wakeCount(.visit), format: .number) }
+                LabeledContent("唤醒：回到前台") { Text(store.sleepWake.wakeCount(.foreground), format: .number) }
+                LabeledContent("唤醒：系统重新启动") { Text(store.sleepWake.wakeCount(.relaunch), format: .number) }
+                LabeledContent("被忽略的唤醒") { Text(store.sleepWake.ignoredWakeCount, format: .number) }
+                LabeledContent("移动中最长采样间隔") { Text(store.sleepWake.longestMovingGapSeconds, format: .number.precision(.fractionLength(0))) + Text(" s") }
+            }
             Section {
                 Text("关闭后台记录会保留已收到的数据。用户强制退出后，请重新打开 Trace 恢复记录；未收到的位置不会补成路线。")
                     .font(.footnote).foregroundStyle(.secondary)

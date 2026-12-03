@@ -340,6 +340,17 @@
 "成功交付的点" = "Successfully delivered points";
 "恢复尝试" = "Recovery attempts";
 "最近收件耗时" = "Last reception duration";
+"静止休眠与唤醒" = "Stationary sleep and wake";
+"进入休眠" = "Sleep entered";
+"无移动后重新休眠" = "Back to sleep without movement";
+"最近围栏半径" = "Last geofence radius";
+"唤醒：离开围栏" = "Wake: left geofence";
+"唤醒：显著位置变化" = "Wake: significant change";
+"唤醒：到访离开" = "Wake: visit departure";
+"唤醒：回到前台" = "Wake: returned to foreground";
+"唤醒：系统重新启动" = "Wake: system relaunch";
+"被忽略的唤醒" = "Ignored wakes";
+"移动中最长采样间隔" = "Longest sample gap while moving";
 "暂无记录" = "No records yet";
 "关闭后台记录会保留已收到的数据。用户强制退出后，请重新打开 Trace 恢复记录；未收到的位置不会补成路线。" = "Turning off background recording keeps received data. After force-quitting, reopen Trace to resume. Missing locations are never filled in as a recorded route.";
 "数据存储暂时不可用" = "Data storage is temporarily unavailable";

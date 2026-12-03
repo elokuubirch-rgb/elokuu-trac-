@@ -114,22 +114,22 @@ final class LocationRuntimeTests: XCTestCase {
                    timestamp: Date())
     }
 
-    func testAlwaysRecordingContinuesWithoutRequestingProminentBackgroundIndicator() {
+    func testAlwaysRecordingShowsBackgroundIndicatorAndContinues() {
         let manager = RecordingManagerProbe()
         let service = LocationService(manager: manager, defaults: defaults,
             writer: TrackPointBatchWriter(), appIsActive: true)
         service.start()
-        XCTAssertFalse(manager.showsBackgroundLocationIndicator,
-            "Always-authorized automatic recording must not request a persistent prominent indicator")
+        XCTAssertTrue(manager.showsBackgroundLocationIndicator,
+            "Always-authorized automatic recording shows the background location indicator")
         service.setAppActive(false)
-        XCTAssertFalse(manager.showsBackgroundLocationIndicator)
+        XCTAssertTrue(manager.showsBackgroundLocationIndicator)
         XCTAssertTrue(manager.allowsBackgroundLocationUpdates)
         XCTAssertFalse(manager.pausesLocationUpdatesAutomatically)
         XCTAssertEqual(manager.starts, 1)
         XCTAssertEqual(manager.stops, 0)
         XCTAssertGreaterThan(manager.visitStarts, 0)
         service.setAppActive(true)
-        XCTAssertFalse(manager.showsBackgroundLocationIndicator)
+        XCTAssertTrue(manager.showsBackgroundLocationIndicator)
         XCTAssertEqual(manager.stops, 0)
         service.disableBackgroundLocation()
         XCTAssertFalse(manager.showsBackgroundLocationIndicator)
@@ -380,7 +380,7 @@ final class LocationRuntimeTests: XCTestCase {
         service.locationManager(adapter, didUpdateLocations: [point(0)])
         try await engine.recover(); engine.flush(); try await engine.recover()
         service.setAppActive(false)
-        XCTAssertFalse(manager.showsBackgroundLocationIndicator)
+        XCTAssertTrue(manager.showsBackgroundLocationIndicator)
         XCTAssertTrue(manager.allowsBackgroundLocationUpdates)
         XCTAssertFalse(manager.pausesLocationUpdatesAutomatically)
         service.locationManager(adapter, didUpdateLocations: [point(1)])

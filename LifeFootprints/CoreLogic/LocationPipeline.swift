@@ -571,13 +571,7 @@ public struct BackgroundTrackingPolicy: Sendable {
     }
 
     public static func adaptiveDirective(for state: BackgroundTrackingState, speed: Double?,
-                                         experimentalLowPower: Bool = false,
                                          travelMode: BackgroundTravelMode = .unknown) -> BackgroundSamplingDirective {
-        if experimentalLowPower, state == .stationary {
-            return .init(state: .stationary, wantsStandardUpdates: false,
-                         desiredAccuracy: kCLLocationAccuracyHundredMeters, distanceFilter: 100,
-                         travelMode: travelMode)
-        }
         var distance = pedestrianDistanceFilter
         if state == .moving, let speed, speed.isFinite, speed >= 0 {
             distance = speed <= 3.5 ? pedestrianDistanceFilter : max(5, min(25, speed * 1.5))

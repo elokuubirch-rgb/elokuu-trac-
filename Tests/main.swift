@@ -641,6 +641,7 @@ check(HealthRouteRetryPolicy.stateAfterEmptyResult(
 runLocationPipelineChecks()
 runLiveTrackChecks()
 runTrackBatchBufferChecks()
+runStationarySleepChecks()
 runImportIntegrityChecks()
 
 check(ReviewSessionLogic.clampedGroupSize(0) == 1, "回顾-组大小下限")

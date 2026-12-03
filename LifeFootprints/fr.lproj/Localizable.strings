@@ -340,6 +340,17 @@
 "成功交付的点" = "Points transmis avec succès";
 "恢复尝试" = "Tentatives de récupération";
 "最近收件耗时" = "Durée de la dernière réception";
+"静止休眠与唤醒" = "Veille à l'arrêt et réveil";
+"进入休眠" = "Veilles activées";
+"无移动后重新休眠" = "Retours en veille sans mouvement";
+"最近围栏半径" = "Dernier rayon de géorepérage";
+"唤醒：离开围栏" = "Réveil : sortie du géorepérage";
+"唤醒：显著位置变化" = "Réveil : changement significatif";
+"唤醒：到访离开" = "Réveil : départ de visite";
+"唤醒：回到前台" = "Réveil : retour au premier plan";
+"唤醒：系统重新启动" = "Réveil : relance système";
+"被忽略的唤醒" = "Réveils ignorés";
+"移动中最长采样间隔" = "Plus long écart entre échantillons en mouvement";
 "暂无记录" = "Aucun enregistrement";
 "关闭后台记录会保留已收到的数据。用户强制退出后，请重新打开 Trace 恢复记录；未收到的位置不会补成路线。" = "Désactiver l’enregistrement en arrière-plan conserve les données reçues. Après une fermeture forcée, rouvrez Trace. Les positions manquantes ne sont jamais ajoutées comme trajet enregistré.";
 "数据存储暂时不可用" = "Stockage temporairement indisponible";

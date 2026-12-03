@@ -206,9 +206,8 @@ final class RecordingAccuracyTests: XCTestCase {
         XCTAssertEqual(draft.speed, 0)
         XCTAssertEqual(draft.recordingQualityRaw, "provisional")
     }
-    func testAdaptiveSamplingIsBoundedAndExperimentalStationaryStopIsOptIn() {
+    func testAdaptiveSamplingIsBounded() {
         XCTAssertTrue(BackgroundTrackingPolicy.adaptiveDirective(for: .stationary, speed: nil).wantsStandardUpdates)
-        XCTAssertFalse(BackgroundTrackingPolicy.adaptiveDirective(for: .stationary, speed: nil, experimentalLowPower: true).wantsStandardUpdates)
         XCTAssertEqual(BackgroundTrackingPolicy.adaptiveDirective(for: .moving, speed: 200).distanceFilter, 25)
         XCTAssertEqual(BackgroundTrackingPolicy.adaptiveDirective(for: .moving, speed: 1).distanceFilter, 3)
     }
