@@ -22,9 +22,6 @@ import UIKit
             id.set(request.placeholderForCreatedAsset?.localIdentifier)
         }
         let localID = try XCTUnwrap(id.value)
-        // System-confirmed deletion is exercised by PhotoIndexUITests, not by this
-        // unit runner (which cannot confirm the system dialog). Keep this synthetic
-        // 24x24 tile hidden after the metadata test; no existing assets are changed.
         addTeardownBlock {
             if let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil).firstObject {
                 try await PHPhotoLibrary.shared().performChanges { PHAssetChangeRequest(for: asset).isHidden = true }

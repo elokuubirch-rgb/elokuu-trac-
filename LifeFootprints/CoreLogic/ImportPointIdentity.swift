@@ -1,7 +1,5 @@
 import Foundation
 
-/// Preserve revisits and nearby samples. Only the same source, measured instant,
-/// exact coordinate and recorded boundaries identify a repeated measurement.
 public struct ImportPointIdentity: Hashable, Sendable {
     public let latitude: Double
     public let longitude: Double

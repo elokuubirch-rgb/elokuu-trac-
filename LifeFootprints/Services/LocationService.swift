@@ -11,15 +11,12 @@ enum BackgroundLocationRuntimeState {
     case recovering
 }
 
-/// Core Location 生命周期适配器。显示、轨迹质量和采样策略均委托给独立领域对象。
 @Observable
 @MainActor
 final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate {
     static let shared = LocationService()
 
     private let manager: CLLocationManager
-    // Dedicated managers make callback provenance observable; didUpdateLocations
-    // itself does not identify standard versus significant-change delivery.
     private let wakeManager: CLLocationManager
     private let defaults: UserDefaults
     private let trackWriter: TrackPointBatchWriter
@@ -39,9 +36,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
 
     private(set) var authorization: CLAuthorizationStatus = .notDetermined
     private(set) var accuracyAuthorization: CLAccuracyAuthorization = .fullAccuracy
-    /// 兼容现有地图调用；该值现在只来自 DisplayLocationFilter，而非 raw GPS。
     private(set) var location: CLLocation?
-    /// Bounded real measurements, published before the correction/persistence batch completes.
     private(set) var liveTrackSnapshot = LiveTrackSnapshot.empty
     private(set) var smoothedAltitude: Double = 0
     private(set) var altitudeHistory: [Double] = []
@@ -91,7 +86,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         wakeManager.delegate = self
         manager.showsBackgroundLocationIndicator = false
         configureForegroundDisplay()
-        // 旧版曾持久化未经统一质量门处理的 raw last sample；升级后明确清除。
         for key in ["bgLastLat", "bgLastLon", "bgLastTime", "bgLastSpeed",
                     "bgLastAltitude", "bgLastAccuracy"] {
             defaults.removeObject(forKey: key)
@@ -151,8 +145,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         manager.desiredAccuracy = kCLLocationAccuracyBest
         manager.distanceFilter = 3
         manager.activityType = .otherNavigation
-        // Recording is one continuous activity across scene transitions. Core
-        // Location must see background eligibility before the first start.
         manager.pausesLocationUpdatesAutomatically = !isBackgroundLocationEnabled
         manager.allowsBackgroundLocationUpdates = isBackgroundLocationEnabled
     }
@@ -165,7 +157,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         }
     }
 
-    /// 产品只有“后台位置开启/关闭”两态。When In Use 与 Allow Once 都按关闭处理。
     func requestBackgroundLocationAuthorization(completion: ((Bool) -> Void)?) {
         updateAuthorizationDiagnostics()
         backgroundAuthorizationRequestInProgress = true
@@ -182,11 +173,8 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         case .authorizedWhenInUse:
             backgroundEnabled = false
             defaults.set(false, forKey: "bgFootprints")
-            // 每次明确点击“开启后台位置”都允许重新尝试系统升级。
             requestedAlwaysUpgrade = false
             requestAlwaysAuthorizationIfNeeded()
-            // “允许一次”会让 Always 请求被系统忽略；“保持仅使用期间”也不产生
-            // 新状态回调。因此发起升级后即结束本次交互，最终是否开启只看 Always。
             finishAuthorizationRequest(enabled: false)
         case .denied, .restricted:
             disableBackgroundLocation()
@@ -232,7 +220,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     }
 
     func prepareForLocalDataReset() async throws {
-        // 清空数据不是普通“关闭记录”：这里禁止 flush，避免删除后被在途批次写回。
         backgroundEnabled = false
         defaults.set(false, forKey: "bgFootprints")
         requestedAlwaysUpgrade = false
@@ -297,7 +284,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         let continuousRecording = isBackgroundLocationEnabled && directive.wantsStandardUpdates
         manager.pausesLocationUpdatesAutomatically = !continuousRecording
         manager.allowsBackgroundLocationUpdates = continuousRecording
-        // An adaptive background directive must not reduce foreground trace density.
         if appIsActive { configureForegroundDisplay() }
         if directive.wantsStandardUpdates { startStandardUpdates() }
         else if !appIsActive { stopStandardUpdates() }
@@ -359,7 +345,6 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             systemLocationPaused = false
             lastStandardReceivedAt = lastLocationCallbackAt
         }
-        // 同批回调可能包含缓存点；按时间顺序逐个进入质量门，不能只拿最后一个。
         for coreLocation in locations.sorted(by: { $0.timestamp < $1.timestamp }) {
             process(RawLocationSample(coreLocation, source: source),
                     wantsDisplay: appIsActive)

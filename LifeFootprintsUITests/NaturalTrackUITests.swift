@@ -10,7 +10,6 @@ final class NaturalTrackUITests: XCTestCase {
         app.launch()
         let zoom = app.buttons["natural-track-zoom"]
         XCTAssertTrue(zoom.waitForExistence(timeout: 15))
-        // Allow native MapKit tiles to finish; geometry itself is deterministic/offline.
         RunLoop.current.run(until: Date().addingTimeInterval(3))
         attach(app, name: "Zoomed out — line only")
         zoom.tap()

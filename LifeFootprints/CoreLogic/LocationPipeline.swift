@@ -7,7 +7,6 @@ public enum LocationSampleSource: String, Codable, Hashable, Sendable {
     case visit
 }
 
-/// A stable measurement identity, shared by evidence and finalized track points.
 public struct RawLocationSample: Codable, Equatable, Sendable {
     public let observationID: UUID
     public let latitude: Double
@@ -19,7 +18,6 @@ public struct RawLocationSample: Codable, Equatable, Sendable {
     public let course: Double
     public let horizontalAccuracy: Double
     public let source: LocationSampleSource
-    /// Callback reception time; nil where historical reception time is unknown.
     public let receivedAt: Date?
     public var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
@@ -86,7 +84,6 @@ public struct PostFilterConfiguration: Codable, Equatable, Sendable {
     public init() {}
 }
 
-/// 所有定位阈值的单一入口。产品调参不再散落在 delegate、地图和过滤器中。
 public struct LocationFilterConfiguration: Codable, Equatable, Sendable {
     public var displayMaxAccuracy: Double = 150
     public var trackMaxAccuracy: Double = 100
@@ -219,7 +216,6 @@ public struct MotionObservation: Equatable, Sendable {
     }
 }
 
-/// 用连续样本确认移动/静止；单个远点不会解锁静止中心。
 public struct MotionStateDetector: Sendable {
     private var state: MotionState = .unknown
     private var recentSamples: [RawLocationSample] = []
@@ -374,7 +370,6 @@ public enum DisplayLocationProcessingDecision: String, Sendable {
     case stationaryLock
 }
 
-/// 当前位置专用滤波器。它拥有独立状态，不会因为轨迹点被拒绝而冻结蓝点。
 public struct DisplayLocationFilter: Sendable {
     private var displayed: DisplayLocation?
     private var stationarySince: Date?
@@ -451,7 +446,6 @@ public struct BackgroundSamplingDirective: Equatable, Sendable {
     }
 }
 
-/// 只决定系统采样模式，不参与轨迹点质量判定。
 public struct BackgroundTrackingPolicy: Sendable {
     private(set) var state: BackgroundTrackingState = .lowPower
     private var precisionBurstUntil: Date?
@@ -472,8 +466,6 @@ public struct BackgroundTrackingPolicy: Sendable {
         } else if motion == .moving {
             state = .moving; precisionBurstUntil = nil
         } else if let speed, speed.isFinite, speed >= 1.2 {
-            // The motion window cannot bootstrap itself from very sparse callbacks.
-            // Only a quality-gated speed may enter this bounded precision burst.
             state = .confirmingMovement; precisionBurstUntil = now.addingTimeInterval(120)
         } else if precisionBurstUntil.map({ $0 > now }) == true {
             state = .confirmingMovement
@@ -481,8 +473,6 @@ public struct BackgroundTrackingPolicy: Sendable {
             state = .stationary
         } else { state = .lowPower }
         updateTravelMode(speed: speed, motion: motion)
-        // 开启后台记录后始终保留一条低功耗标准定位链路。visit 与
-        // significant-change 仍用于系统终止后的唤醒，但不再是后台唯一数据源。
         let wantsStandard = true
         switch state {
         case .moving, .confirmingMovement:
@@ -550,7 +540,6 @@ public struct LocationPipelineMetrics: Codable, Equatable, Sendable {
     public var qualityRejectionsByReason: [String: Int] = [:]
     public var realtimeRejectionsByReason: [String: Int] = [:]
 
-    // 保留旧诊断字段的只读语义，避免破坏现有 DEBUG 工具。
     public var rawCount: Int { rawSampleCount }
     public var displayAccepted: Int { displayAcceptedCount }
     public var displayRejected: Int { displayRejectedCount }
@@ -575,11 +564,9 @@ public struct LocationPipelineOutput: Equatable, Sendable {
     public let finalizedTrackPoints: [FinalizedTrackPoint]
     public let segmentBreakReason: TrackSegmentBreakReason?
 
-    /// 后台采样策略优先使用 track motion，未开启记录时使用 display motion。
     public var motion: MotionObservation? { trackMotion ?? displayMotion }
 }
 
-/// 显示与历史轨迹从同一个 raw sample 分叉，各自拥有质量门与 motion 状态。
 public struct CoreLocationPipeline: Sendable {
     private var displayGate = LocationQualityGate()
     private var trackGate = LocationQualityGate()
@@ -607,7 +594,6 @@ public struct CoreLocationPipeline: Sendable {
         liveTrack.reset()
     }
 
-    /// 结束一次记录会话：调用方必须先 `flushTrack()` 保留窗口尾部。
     public mutating func resetTrackState() {
         trackGate.reset()
         trackMotionDetector.reset()
@@ -617,7 +603,6 @@ public struct CoreLocationPipeline: Sendable {
         liveTrack.startNewSegment()
     }
 
-    /// 窗口尾部没有足够反证，全部升级为 Finalized KEEP。
     public mutating func flushTrack() -> [FinalizedTrackPoint] {
         let points = corrector.flush()
         metrics.finalizedCount += points.count
@@ -689,7 +674,6 @@ public struct CoreLocationPipeline: Sendable {
                 case .newSegmentCandidate(let candidate, let reason):
                     metrics.candidateCount += 1
                     metrics.newSegmentCount += 1
-                    // 先 KEEP 旧段尾部，再清窗口。新段 candidate 永远不与旧段比较。
                     let oldTail = corrector.flush()
                     corrector.resetForNewSegment()
                     let correction = corrector.push(
@@ -752,7 +736,6 @@ public struct CoreLocationPipeline: Sendable {
     }
 }
 
-/// 为 Finalized Clean Point 生成并携带显式 session/segment 边界。
 public struct AutomaticTrajectoryRecorder: Sendable {
     private var sessionID: String?
     private var segmentID: String?

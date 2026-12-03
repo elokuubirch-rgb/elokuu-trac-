@@ -16,7 +16,6 @@ final class InstalledSchemaCompatibilityTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         try seedInstalledStore(at: url)
 
-        // Exercise the same startup entry as the real app, not just the schema API.
         let container = try TraceStoreStartup.open(configuration: ModelConfiguration(url: url),
                                                   defaults: defaults)
         let context = ModelContext(container)
@@ -86,7 +85,6 @@ final class InstalledSchemaCompatibilityTests: XCTestCase {
     }
 }
 
-// Snapshot of the schema in the most recently installed worktree build.
 private enum InstalledSchemaV5: VersionedSchema {
     static var versionIdentifier: Schema.Version { .init(5, 0, 0) }
     static var models: [any PersistentModel.Type] {

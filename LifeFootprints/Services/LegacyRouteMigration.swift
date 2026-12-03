@@ -1,8 +1,6 @@
 import Foundation
 import SwiftData
 
-/// 旧 WorkoutRoutePoint 边界的一次性、可恢复迁移。
-/// 每个 workout 独立事务，cursor 仅在事务成功后推进；完成后写入 schema version。
 enum LegacyRouteMigration {
     static let schemaVersion = 1
     private static let versionKey = "legacyRouteMigration.schemaVersion"
@@ -101,7 +99,6 @@ enum LegacyRouteMigration {
                 }
             }
 
-            // 保存失败时 cursor 不会推进；本轮停止，等待下次启动恢复。
             if migrationComplete || !batchSucceeded { break }
         }
 

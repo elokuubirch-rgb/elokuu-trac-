@@ -27,7 +27,6 @@ public struct ImportedTrajectoryConfiguration: Equatable, Sendable {
     }
 }
 
-/// 只把连续移动序列解释为 imported 轨迹；稀疏旅行地点仍是普通 CSV 地点。
 public enum ImportedTrajectoryClassifier {
     public static func sessions(
         for samples: [TrajectorySample],

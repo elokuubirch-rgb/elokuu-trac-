@@ -30,7 +30,6 @@ struct MapPhotoHighlight: Equatable {
     let timestamp: Date
     let thumbnailPath: String?
     let clusterID: String?
-    /// 从回顾进入地图时使用的附近视野宽度；避免沿用全览地图的缩放级别。
     let focusDistance: Double
 
     var focusRegion: MKCoordinateRegion {
@@ -63,7 +62,6 @@ final class AppNavigationCoordinator {
     var mapEntrySource: MapEntrySource = .mapTab
     var mapPhotoHighlight: MapPhotoHighlight?
     var globalReviewSession: ExploreSession?
-    /// Review 概览分组跨 Tab 保持稳定；布局显示与数据生成相互独立。
     var reviewOverviewGroups: [ReviewOverviewGroup] = []
     var locationReviewSession: ExploreSession?
     var suspendedReviewContext: SuspendedReviewContext?
@@ -121,13 +119,11 @@ struct MainTabView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var navigation: AppNavigationCoordinator
-    /// 纯净模式：双击「地图」tab 切换（隐藏全部功能控件，图层保留）
     @State private var chromeHidden = false
     @State private var launchDataReady = !SnapshotCache.pointSnapshots.isEmpty
     @State private var minimumLogoElapsed = false
     @State private var reviewImmersive = false
     @State private var didScheduleLegacyRouteMigration = false
-    /// Global Review 会话由根协调层持有，临时切到地图/统计时不会销毁。
 
     init() {
         #if DEBUG
@@ -145,8 +141,6 @@ struct MainTabView: View {
         #endif
         GeometryReader { viewport in
         ZStack(alignment: .bottom) {
-            // P0 性能：三个主页面全部常驻（KEEP ALIVE）。切换 Tab 只改变绘制层级与
-            // 命中测试，绝不销毁页面 —— 地图实例、回顾会话、统计缓存跨 Tab 存活。
             ZStack {
                 MapScreen(chromeHidden: $chromeHidden, navigation: navigation)
                     .frame(width: viewport.size.width, height: viewport.size.height)
@@ -164,8 +158,6 @@ struct MainTabView: View {
                     onImmersiveChanged: { reviewImmersive = $0 }
                 )
                 .frame(width: viewport.size.width, height: viewport.size.height)
-                // 回顾照片的氛围背景需要延伸到状态栏和 Home Indicator 下方。
-                // 只裁切照片卡片自身，不能在 Tab 根层裁切整个回顾页的安全区外绘制。
                 .zIndex(navigation.selectedTab == .review ? 1 : 0)
                 .allowsHitTesting(navigation.selectedTab == .review)
                 .accessibilityHidden(navigation.selectedTab != .review)
@@ -187,9 +179,6 @@ struct MainTabView: View {
                 }
             }
             .task {
-                // 照片行政区逆地理：常驻逐批补齐（网格去重+限速退避），
-                // 完成后发通知让地图页重载快照 → 聚合标记渐进出现。
-                // 仅实际处理过照片才发通知：没有新区域数据时避免整轮无意义重载。
                 var batches = 0
                 while await RegionService.geocodeNextBatch(in: context) > 0 {
                     batches += 1
@@ -209,7 +198,6 @@ struct MainTabView: View {
             }
             .task {
                 #if DEBUG
-                // 自动切 Tab 回归：验证常驻后页面不再重建（配合 map_debug.txt 挂载计数）
                 if TestHooks.tabCycle {
                     for tab in [AppTab.review, .statistics, .map, .review, .statistics, .map] {
                         try? await Task.sleep(for: .seconds(2))
@@ -278,8 +266,6 @@ struct MainTabView: View {
                 #endif
             }
 
-            // Tab 栏始终保持挂载和同一坐标系。沉浸回顾只隐藏视觉与命中，
-            // 从地点跳回地图时不会重新创建内部选中态，避免底栏瞬时错位。
             let hidesTabBar = (navigation.selectedTab == .review && reviewImmersive)
                 || (navigation.selectedTab == .map && chromeHidden)
             customTabBar
@@ -310,8 +296,6 @@ struct MainTabView: View {
             if launchDataReady { MapStartupDiagnostics.shared.mark(.mapShellReady) }
         }
         .task {
-            // 地图快照通常会很快就绪；但数据库升级、直接进入其他 tab
-            // 或系统忙时都不应让品牌过渡无限等待。
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             if !launchDataReady {
                 appLog.warning("[Launch] 快照准备超时，先进入界面并在后台继续加载")
@@ -339,15 +323,11 @@ struct MainTabView: View {
         .onAppear {
             #if DEBUG
             PerformanceDiagnostics.event("MainTabView.onAppear")
-            // 真机长数据性能审计需要等待快照与空间索引完成。仅在显式测试钩子
-            // 开启时阻止设备自动息屏，避免远程运行中途把 scene 挂起；正式包及
-            // 普通 DEBUG 启动均不受影响。
             if TestHooks.performanceAutoCycle {
                 UIApplication.shared.isIdleTimerDisabled = true
             }
             #endif
             LocationService.shared.restoreBackgroundMonitoring()
-            // 系统可能因后台定位事件冷启动进程；不能把 View 出现等同于前台。
             LocationService.shared.setAppActive(scenePhase == .active)
         }
         .onChange(of: scenePhase) { _, phase in
@@ -374,8 +354,6 @@ struct MainTabView: View {
         }
     }
 
-    // MARK: - 自定义 tab 栏
-
     private var customTabBar: some View {
         MainLiquidTabBar(
             selectedTab: Binding(
@@ -395,12 +373,8 @@ struct MainTabView: View {
                 appLog.info("[Chrome] tab 双击 → 纯净模式=\(chromeHidden)")
             }
         )
-        // Cap the environment BEFORE MainLiquidTabBar's ScaledMetric wrappers read it.
-        // The existing inner cap cannot constrain metrics owned by the parent view.
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
-
-    // MARK: - 测试钩子
 
     private func applyTestHooks() {
         #if DEBUG
@@ -408,7 +382,6 @@ struct MainTabView: View {
                 || TestHooks.seedCustomMap || TestHooks.performanceVisualSeed else { return }
         let hasData = (try? context.fetchCount(FetchDescriptor<FootprintPoint>())) ?? 0
         let photoCount = (try? context.fetchCount(FetchDescriptor<PhotoRecord>())) ?? 0
-        // 种子数据只在空库时注入；CSV 导入自带去重，可重复调用
         if TestHooks.seedSample, hasData == 0 {
             TestHooks.seedSampleData(into: context)
         }

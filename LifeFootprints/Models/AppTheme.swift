@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 足迹主题系统：足迹色与地图底色联动
 enum AppTheme: String, CaseIterable, Identifiable {
     case crimson
     case arctic

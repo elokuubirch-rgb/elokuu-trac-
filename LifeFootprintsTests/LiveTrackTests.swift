@@ -120,7 +120,6 @@ final class LiveTrackTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(handedOff.points.first).isHistoryAnchor)
         XCTAssertEqual(handedOff.points.first?.presentationCoordinate, roadAnchor)
         XCTAssertFalse(try XCTUnwrap(handedOff.points.last).isHistoryAnchor)
-        // Until the map commits history, all measured anchors remain visible.
         XCTAssertEqual(snapshot.handingOff(to: [:]), snapshot)
     }
 

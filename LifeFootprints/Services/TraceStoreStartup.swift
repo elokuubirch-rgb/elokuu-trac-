@@ -1,8 +1,6 @@
 import Foundation
 import SwiftData
 
-/// The only production entry point for opening the fact store. Recovery runs before any
-/// container, location writer or HealthKit producer can acquire the database.
 enum TraceStoreStartup {
     static func transactionDirectory(for store: URL) -> URL {
         store.deletingLastPathComponent()

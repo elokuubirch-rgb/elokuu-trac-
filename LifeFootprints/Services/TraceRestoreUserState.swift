@@ -1,14 +1,9 @@
 import Foundation
 
-/// Portable decisions carried in the cold-restore journal. The history dictionary remains
-/// decodable for existing requests; current sealed databases also contain its authoritative
-/// records and completed migration marker. Permissions and device-specific cursors are excluded.
 struct TraceRestoreUserState: Codable {
     let preferences: TraceBackupPreferences
     let hiddenPhotoIDs: Set<String>
     let reviewHistory: [String: ReviewHistoryEntry]
-    /// Rollback preserves even an unreadable legacy blob byte for byte. Current database
-    /// history is independent, so stale preferences must not prevent a valid restore.
     let legacyReviewHistoryData: Data?
 
     init(defaults: UserDefaults) throws {
@@ -28,10 +23,6 @@ struct TraceRestoreUserState: Codable {
     }
 
     func apply(to defaults: UserDefaults) throws {
-        // Encode before changing any key. The transaction journal remains the source of truth
-        // until the complete set has been applied and synchronized.
-        // Keep this compatibility payload for old transaction journals. A current store's
-        // completed migration marker prevents it from replacing persisted history on launch.
         let history = try legacyReviewHistoryData ?? JSONEncoder().encode(reviewHistory)
         let values: [(String, Any?)] = [
             ("theme", preferences.theme), ("appLanguage", preferences.appLanguage),

@@ -2,8 +2,6 @@ import CryptoKit
 import Foundation
 import SwiftData
 
-/// A single-file, framed package. Sections are JSON Lines so large stores stay bounded in memory.
-/// Restore requests are prepared separately and applied only at cold startup.
 enum TraceBackupService {
     static let pageSize = 2_000
     static let header = Data("TRCBK001".utf8)
@@ -65,14 +63,10 @@ enum TraceBackupService {
         let startingRevision = DataRevisionStore.snapshot()
         let includesDayRecords = container.schema.entities.contains { $0.name == "DayUserRecord" }
         let includesEvidence = container.schema.entities.contains { $0.name == "LocationObservation" }
-        // History is a database fact in current stores. The persistence boundary also
-        // understands legacy schemas so the package keeps its existing wire format.
         let reviewHistory = try ReviewHistoryPersistence.snapshot(in: container, defaults: defaults)
         func sourceIsCurrent() throws -> Bool {
             guard LocalImportCoordinator.shared.isCurrent(importToken),
                   DataRevisionStore.snapshot() == startingRevision else { return false }
-            // Viewing a page does not invalidate the photo index. Check its independent
-            // history snapshot so a backup cannot silently publish older review counts.
             return try ReviewHistoryPersistence.snapshot(in: container, defaults: defaults) == reviewHistory
         }
         let basename = "Trace-\(UUID().uuidString)"
@@ -194,8 +188,6 @@ enum TraceBackupService {
     ) throws {
         let context = ModelContext(container)
         context.autosaveEnabled = false
-        // One bounded traversal avoids re-sorting the full table for every OFFSET page.
-        // The callback must not retain or mutate these models.
         try context.enumerate(FetchDescriptor<Model>(sortBy: sortBy), batchSize: batchSize) { model in
             try Task.checkCancellation()
             try autoreleasepool { try write(model) }

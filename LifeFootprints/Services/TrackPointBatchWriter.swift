@@ -1,8 +1,6 @@
 import Foundation
 import SwiftData
 
-/// Serial, bounded batches with an oldest-point deadline, autonomous retry and
-/// a local write-ahead spool for crash recovery.
 final class TrackPointBatchWriter: @unchecked Sendable {
     static let shared = TrackPointBatchWriter(spool: .shared)
     typealias Persistence = @Sendable ([FootprintDraft], ModelContainer) async -> Bool
@@ -18,7 +16,6 @@ final class TrackPointBatchWriter: @unchecked Sendable {
     private var resetWaiters: [CheckedContinuation<Bool, Never>] = []
     private var lastPersistenceFailure: String?
 
-    // Internal injection keeps tests off the shared writer and real user stores.
     init(spool: PersistentTrackSpool? = nil,
          persist: @escaping Persistence = { drafts, container in
         await FootprintStore.persistTrackBatch(drafts, container: container)
@@ -89,8 +86,6 @@ final class TrackPointBatchWriter: @unchecked Sendable {
         }
     }
 
-    /// Reject new points during the barrier; stale failures cannot resurrect points.
-    /// Reserving work and starting the reset share a lock, closing the old enter race.
     @discardableResult
     func discardPendingAndWait() async -> Bool {
         await withCheckedContinuation { continuation in
@@ -112,7 +107,6 @@ final class TrackPointBatchWriter: @unchecked Sendable {
         timerGeneration &+= 1
     }
 
-    /// Called only under lock. Reserve before launching any asynchronous work.
     private func prepareWorkLocked() -> Work? {
         cancelTimerLocked()
         guard let container else { return nil }
@@ -136,7 +130,6 @@ final class TrackPointBatchWriter: @unchecked Sendable {
 
     private func start(_ work: Work?, reason: String) {
         guard let work else { return }
-        // Strong ownership lasts until completion so reset waiters always resume.
         Task.detached(priority: .utility) { [self] in
             let saved = await persist(work.batch.drafts, work.container)
             let completion = lock.withLock { () -> (Work?, [CheckedContinuation<Bool, Never>], Int) in

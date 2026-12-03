@@ -1,7 +1,5 @@
 import Foundation
 
-/// A token is captured before scanning/parsing, not when the resulting data arrives.
-/// Reset invalidates queued/preparing work and waits only for active storage work.
 final class LocalImportCoordinator: @unchecked Sendable {
     static let shared = LocalImportCoordinator()
     struct Token: Equatable, Sendable { fileprivate let generation: UUID }
@@ -35,7 +33,6 @@ final class LocalImportCoordinator: @unchecked Sendable {
                     continuation.resume(throwing: Failure.invalidated)
                     return
                 }
-                // Storage and its revision publication finish before releasing the barrier.
                 let result = Result { try operation() }
                 let completed = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
                     active -= 1
@@ -50,7 +47,6 @@ final class LocalImportCoordinator: @unchecked Sendable {
         }
     }
 
-    /// Synchronous reservation prevents new operations during producer shutdown.
     func beginReset() throws -> Token {
         try lock.withLock {
             guard !resetting else { throw Failure.resetInProgress }

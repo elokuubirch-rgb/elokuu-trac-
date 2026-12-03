@@ -4,8 +4,6 @@ import SwiftData
 struct PhotoLibrarySnapshot: Sendable {
     var access: PhotoLibraryAccess
     var infos: [PhotoInfo]
-    /// nil means an incremental change; a complete fetch supplies all visible IDs,
-    /// including assets without creationDate. Missing dates are never fabricated.
     var visibleIDs: Set<String>?
     var removedIDs: Set<String> = []
     var revision: Int = 0
@@ -18,8 +16,6 @@ protocol PhotoLibrarySource: Sendable {
     func didPublish(_ snapshot: PhotoLibrarySnapshot)
 }
 
-/// Cancellation and commit have one linearization point. Cancelling after a
-/// successful commit does not falsely report that committed data was discarded.
 final class PhotoSyncTicket: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
@@ -37,8 +33,6 @@ final class PhotoSyncTicket: @unchecked Sendable {
 
 private enum PhotoIndexFailure: Error { case incompleteSnapshot }
 
-/// First grant, launch reconciliation and manual rescan share this interface.
-/// Only PhotoKit is replaceable in tests; SwiftData and the query paths are real.
 @MainActor final class PhotoIndexSyncService {
     private(set) static var shared: PhotoIndexSyncService?
     let container: ModelContainer

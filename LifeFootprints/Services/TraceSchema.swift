@@ -1,7 +1,6 @@
 import Foundation
 import SwiftData
 
-/// The original two-model release. Keep these persisted declarations frozen.
 enum TraceSchemaV0: VersionedSchema {
     static var versionIdentifier: Schema.Version { .init(0, 1, 0) }
     static var models: [any PersistentModel.Type] { [FootprintPoint.self, PhotoRecord.self] }
@@ -37,8 +36,6 @@ enum TraceSchemaV0: VersionedSchema {
     }
 }
 
-/// The five fact models shipped before observation evidence. Their persisted fields are
-/// frozen: future changes must introduce a new model declaration/schema, not edit V1.
 enum TraceSchemaV1: VersionedSchema {
     static var versionIdentifier: Schema.Version { .init(1, 0, 0) }
     static var models: [any PersistentModel.Type] {
@@ -55,8 +52,6 @@ enum TraceSchemaV2: VersionedSchema {
     }
 }
 
-/// V0–V2 declarations above remain unchanged. New models are rebuildable library
-/// indexes, not additional photo facts or user records.
 enum TraceSchemaV3: VersionedSchema {
     static var versionIdentifier: Schema.Version { .init(3, 0, 0) }
     static var models: [any PersistentModel.Type] {
@@ -64,8 +59,6 @@ enum TraceSchemaV3: VersionedSchema {
     }
 }
 
-// Already installed by the review/recording worktree. UI removal must never
-// downgrade the store or drop its historical records.
 enum TraceSchemaV4: VersionedSchema {
     static var versionIdentifier: Schema.Version { .init(4, 0, 0) }
     static var models: [any PersistentModel.Type] {

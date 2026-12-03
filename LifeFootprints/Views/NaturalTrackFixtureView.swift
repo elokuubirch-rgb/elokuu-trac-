@@ -2,7 +2,6 @@ import SwiftUI
 import MapKit
 
 #if DEBUG && targetEnvironment(simulator)
-/// Deterministic visual acceptance fixture. Never compiled into device builds.
 struct NaturalTrackFixtureView: View {
     @State private var close = false
     private let anchors: [CLLocationCoordinate2D] = {

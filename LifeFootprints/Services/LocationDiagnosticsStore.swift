@@ -9,15 +9,12 @@ struct LocationDiagnosticsSnapshot: Codable, Equatable, Sendable {
     let systemLocationPaused: Bool
     let trackingState: String
     let metrics: LocationPipelineMetrics
-    // Optional additions keep existing v1 snapshots readable.
     var authorizationRaw: Int? = nil
     var appIsActive: Bool? = nil
     var allowsBackgroundLocationUpdates: Bool? = nil
     var pausesLocationUpdatesAutomatically: Bool? = nil
 }
 
-/// Coordinate-free diagnostics used to distinguish missing callbacks from
-/// filtering and persistence problems after a real background recording run.
 final class LocationDiagnosticsStore: @unchecked Sendable {
     static let shared = LocationDiagnosticsStore(url: FileManager.default.urls(
         for: .applicationSupportDirectory, in: .userDomainMask)[0]

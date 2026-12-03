@@ -2,7 +2,6 @@ import Foundation
 import HealthKit
 import SwiftData
 
-/// 保持 HealthKit observer 存活，并把所有手动/后台同步串行化。
 @MainActor
 final class HealthKitSyncCoordinator {
     static let shared = HealthKitSyncCoordinator()
@@ -14,9 +13,6 @@ final class HealthKitSyncCoordinator {
     private var isSyncing = false
     private var needsAnotherSync = false
     private var didYieldToMapStartup = false
-    /// Retain the launch task for its entire lifetime. Creating two fire-and-forget
-    /// task futures here could let one future be torn down while its HealthKit/
-    /// SwiftData continuation was still completing on another executor.
     private var activationTask: Task<Void, Never>?
 
     private init() {}
@@ -35,10 +31,6 @@ final class HealthKitSyncCoordinator {
         activationTask?.cancel()
         activationTask = Task { [weak self] in
             guard let self else { return }
-            // HKObserverQuery may invoke its update handler immediately when it is
-            // executed. Registering observers before this initial sync therefore
-            // creates two competing startup sync tasks. Finish the owned startup
-            // sync first, then install the long-lived observers.
             await self.enableBackgroundDelivery()
             guard !Task.isCancelled else { return }
             _ = await self.synchronize(forceFull: false, forcePendingRetry: false)
@@ -81,7 +73,6 @@ final class HealthKitSyncCoordinator {
         HealthKitSyncStatusStore.setEnabled(false)
     }
 
-    /// 完整清理前等待正在进行的本地同步收尾，避免 Reset 后旧任务再次写回模型。
     func prepareForLocalDataReset() async {
         await disableAutomaticSync()
         while isSyncing {
@@ -100,9 +91,6 @@ final class HealthKitSyncCoordinator {
             return 0
         }
         isSyncing = true
-        // Observer registration remains immediate. Give the launch preview a
-        // bounded head start before automatic maintenance starts using the store.
-        // Background-only launches have no map and resume after three seconds.
         if !forceFull, !didYieldToMapStartup {
             didYieldToMapStartup = true
             for _ in 0..<30 {
@@ -133,9 +121,6 @@ final class HealthKitSyncCoordinator {
         #endif
         if needsAnotherSync {
             needsAnotherSync = false
-            // Observer 在启动时可能由 Workout 与 Route 两个类型连续回调。
-            // 后续合并同步必须遵守持久退避时间；否则同一批 pending Workout
-            // 会在一次启动内被强制重试多轮，放大 HealthKit 查询与 SwiftData 写入。
             Task { _ = await synchronize(forceFull: false, forcePendingRetry: false) }
         }
         return added
@@ -176,7 +161,6 @@ final class HealthKitSyncCoordinator {
             do {
                 try await store.enableBackgroundDelivery(for: type, frequency: .immediate)
             } catch {
-                // 模拟器和部分数据类型可能拒绝后台投递；前台增量同步仍然可用。
                 appLog.error("[Health] 后台投递启用失败: \(error.localizedDescription)")
             }
         }

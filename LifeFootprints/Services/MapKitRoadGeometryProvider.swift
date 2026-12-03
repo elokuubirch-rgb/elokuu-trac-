@@ -1,7 +1,5 @@
 import MapKit
 
-/// 经用户授权，把有限数量的轨迹锚点发送给 Apple 路线服务获取道路几何。
-/// 返回结果仍需经过 RoadMatchValidator；路线规划成功不等于匹配成功。
 struct MapKitRoadGeometryProvider: RoadGeometryCandidatesProvider {
     func roadGeometry(between start: RoadGeometryCoordinate,
                       and end: RoadGeometryCoordinate,
@@ -47,7 +45,6 @@ struct MapKitRoadGeometryProvider: RoadGeometryCandidatesProvider {
             || value.contains("vehicle") {
             return .automobile
         }
-        // MapKit 没有骑行类型；步行比机动车路线更适合步道与非机动车通行路段。
         return .walking
     }
 }

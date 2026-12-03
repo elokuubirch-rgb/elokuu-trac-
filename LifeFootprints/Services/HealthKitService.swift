@@ -3,21 +3,16 @@ import HealthKit
 import CoreLocation
 import SwiftData
 
-/// 苹果健康集成：Workout 摘要与 Workout Route 独立入库，不与后台 FootprintPoint 混合。
 @MainActor
 enum HealthKitService {
 
     static var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
 
-    /// 只清除 Trace 的同步游标与状态；不会删除 HealthKit 中的任何原始数据。
     static func resetLocalSyncState() {
         HealthKitAnchorStore.reset()
         HealthKitSyncStatusStore.reset()
     }
 
-    /// 首次启动只等待系统授权交互完成；数据同步交给常驻协调器在后台串行执行。
-    /// HealthKit 为保护隐私不会向 App 暴露读取权限的真实选择，因此这里的返回值
-    /// 表示授权请求是否正常完成，而不是推断用户对每一种读取类型的选择。
     static func enableAutomaticSync(container: ModelContainer) async -> Bool {
         guard isAvailable else {
             HealthKitSyncStatusStore.setEnabled(false)
@@ -42,7 +37,6 @@ enum HealthKitService {
         }
     }
 
-    /// 授权并同步全部锻炼。已有 Workout 不再直接跳过：pending/failed 可补取延迟 Route。
     static func requestAndImport(container: ModelContainer,
                                  enableAutomaticSync: Bool,
                                  progress: @escaping @Sendable (String) -> Void) async -> Int {
@@ -125,7 +119,6 @@ enum HealthKitService {
                 PerformanceDiagnostics.event("HealthKit.emptyChangeSet")
             }
             #endif
-            // Anchor/同步状态仍正常推进，但空增量绝不能触碰 SwiftData、迁移或地图缓存。
             if all.isEmpty, changes.deleted.isEmpty {
                 if let newAnchor = changes.newAnchor { HealthKitAnchorStore.save(newAnchor) }
                 HealthKitSyncStatusStore.markSucceeded()
@@ -149,7 +142,6 @@ enum HealthKitService {
         }
     }
 
-    /// 返回 nil 表示 SwiftData 保存失败，此时调用方不得推进 anchor。
     nonisolated private static func importChanges(
         workouts: [HKWorkout], deletedWorkoutIDs: Set<UUID>,
         store: HKHealthStore, container: ModelContainer,
@@ -170,7 +162,6 @@ enum HealthKitService {
             DataRevisionStore.commit(domains, reason: "HealthKit.importChanges")
         }
 
-        // 删除使用存储层批量操作，避免先把一整个 Workout 的所有路线点物化进内存。
         if !deletedStrings.isEmpty {
             let deletionContext = ModelContext(container)
             deletionContext.autosaveEnabled = false
@@ -231,8 +222,6 @@ enum HealthKitService {
         })
         var addedRoutes = 0
 
-        // HealthKit Route 查询是 I/O 等待型工作。固定小窗口并发读取，但窗口内
-        // 仍按 Workout 原始顺序持久化，使数据、revision 发布与用户可见结果不变。
         let routeFetchWindowSize = 4
         var windowStart = 0
         while windowStart < workouts.count {
@@ -253,7 +242,6 @@ enum HealthKitService {
 
             for (windowOffset, workout) in window.enumerated() {
             let i = windowStart + windowOffset
-            // 一个 Workout 一个持久化边界：保存后释放该 Workout 的全部 RoutePoint 对象。
             let context = ModelContext(container)
             context.autosaveEnabled = false
             let workoutID = workout.uuid.uuidString
@@ -291,7 +279,6 @@ enum HealthKitService {
                 record.caloriesKCal = workout.totalEnergyBurned?.doubleValue(for: .kilocalorie()) ?? 0
                 localWorkoutChanged = summaryChanged
                 localRouteChanged = presentationChanged
-                // 已有可用路线已被 Route 实体覆盖时无需重复下载全部点。
                 if existing.routeSyncState == .available {
                     if localWorkoutChanged || localRouteChanged {
                         do { try context.save() } catch {
@@ -336,7 +323,6 @@ enum HealthKitService {
                 routeInsertedOrUpdated = routeInsertedOrUpdated || localRouteChanged
                 continue
             case nil:
-                // available 已在上方 continue；其他状态理论上都应有预取结果。
                 appLog.error("[Health] 缺少路线查询结果: \(workoutID)")
                 record.routeSyncState = .failed
                 record.routeAvailable = workoutsWithRoutes.contains(workoutID)
@@ -401,7 +387,6 @@ enum HealthKitService {
                 record.routeLastError = nil
                 record.elevationGain = max(record.elevationGain, elevationGain)
             } else {
-                // Route 可能延迟到达；空结果不是终态，下次同步继续查询。
                 record.routeSyncState = .pending
                 record.routeAvailable = false
                 let retryCount = (record.routeRetryCount ?? 0) + 1
@@ -428,8 +413,6 @@ enum HealthKitService {
         return addedRoutes
     }
 
-    // MARK: - HealthKit 查询
-
     private struct WorkoutChanges {
         let workouts: [HKWorkout]
         let deleted: [HKDeletedObject]
@@ -438,10 +421,6 @@ enum HealthKitService {
 
     private static func fetchWorkoutChanges(store: HKHealthStore,
                                             anchor: HKQueryAnchor?) async throws -> WorkoutChanges {
-        // Use HealthKit's native async descriptor instead of bridging the
-        // Objective-C callback through a task continuation. On a real device the
-        // bridged continuation could finish concurrently with the following
-        // SwiftData read and abort in AsyncTask::completeFuture.
         let descriptor = HKAnchoredObjectQueryDescriptor<HKWorkout>(
             predicates: [.workout()], anchor: anchor, limit: nil)
         let result = try await descriptor.result(for: store)
@@ -494,7 +473,6 @@ enum HealthKitService {
         case failure(String)
     }
 
-    /// 有界窗口由调用方控制；这里只并发 HealthKit 查询，不触碰 SwiftData。
     nonisolated private static func fetchRouteOutcomes(
         workouts: [HKWorkout], store: HKHealthStore
     ) async -> [String: RouteFetchOutcome] {
@@ -519,7 +497,6 @@ enum HealthKitService {
         }
     }
 
-    /// 读取一个 Workout 关联的全部 Route；每个 Route 单独累积所有流式 chunk。
     nonisolated private static func fetchRoutes(
         workout: HKWorkout, store: HKHealthStore
     ) async throws -> [RoutePayload] {
@@ -602,7 +579,6 @@ enum HealthKitService {
     }
 }
 
-/// HKQueryAnchor 只有在业务数据成功落库后才覆盖，避免“anchor 已前进、数据未保存”的永久丢失。
 private enum HealthKitAnchorStore {
     private static let key = "healthKitWorkoutQueryAnchor.v1"
 

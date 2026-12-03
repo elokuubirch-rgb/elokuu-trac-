@@ -4,8 +4,6 @@ import QuartzCore
 import os
 import Darwin
 
-/// 只在 FP_PERF_DIAGNOSTICS=1 时启用。记录 signpost 与内存聚合，
-/// 不参与任何产品状态、数据筛选或渲染决策。
 enum PerformanceDiagnostics {
     static let reportFilename = "performance_audit.json"
 
@@ -51,7 +49,6 @@ enum PerformanceDiagnostics {
                                 _ operation: () async throws -> T) async rethrows -> T {
         guard isEnabled else { return try await operation() }
         let started = CACurrentMediaTime()
-        // async 区间可能跨 executor / 线程，不能归入连续主线程阻塞。
         let beganOnMain = false
         let signpostID = OSSignpostID(log: log)
         os_signpost(.begin, log: log, name: "PERF_INTERVAL", signpostID: signpostID,
@@ -79,7 +76,6 @@ enum PerformanceDiagnostics {
         storage.beginTabTransition(from: from, to: to)
     }
 
-    /// 下一次主队列提交点；与 Core Animation Hitches trace 配合判断真正首帧。
     static func tabFirstFrameCommitted(tab: Int) {
         guard isEnabled else { return }
         storage.endTabTransition(to: tab)

@@ -1,7 +1,6 @@
 import Foundation
 import MapKit
 
-/// A bounded launch preview. Never used as the raw source or for statistics.
 struct MapDisplaySnapshot: Codable {
     struct Point: Codable {
         let lat: Double
@@ -78,11 +77,8 @@ final class MapDisplaySnapshotStore: @unchecked Sendable {
     static let shared = MapDisplaySnapshotStore(url: FileManager.default.urls(
         for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("map-display-preview-v1.plist"))
-    /// The preview only needs enough geometry to preserve the shape of a world or
-    /// regional view. Exact source points remain in SwiftData and trajectory chunks.
     static let targetPointCount = 12_000
     static let maximumPoints = 24_000
-    /// Read the previous release's larger preview once, then bound it in memory.
     static let maximumReadablePoints = 60_000
     static let maximumBytes = 32 * 1_024 * 1_024
     private let url: URL
@@ -116,10 +112,6 @@ final class MapDisplaySnapshotStore: @unchecked Sendable {
         }
     }
 
-    /// Retain both ends of every explicit route/segment plus legacy inferred boundaries.
-    /// Health workouts can overlap in time, so adjacency in the globally sorted array is
-    /// not a route boundary: track each explicit identity independently instead.
-    /// Uniform samples only consume the budget left after mandatory boundary points.
     static func previewPoints(_ points: [FootprintSnapshot]) -> [MapDisplaySnapshot.Point]? {
         guard !points.isEmpty else { return [] }
         var retained = Set<Int>()

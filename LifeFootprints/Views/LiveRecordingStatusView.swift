@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Freshness ticks are isolated from the map and do not drive its camera or geometry.
 struct LiveRecordingStatusView: View {
     var color: Color
 

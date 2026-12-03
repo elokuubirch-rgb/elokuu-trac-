@@ -1,13 +1,10 @@
 import Foundation
 import Photos
 
-/// 扫描结果：照片地理元数据。
-/// 照片位置只属于 PhotoRecord，不能再生成轨迹/足迹采样点。
 struct PhotoScanResult {
     var photoInfos: [PhotoInfo]
 }
 
-/// 相册扫描：索引全部照片，并保留其可选 GPS 状态。
 enum PhotoScanner {
 
     static func info(for asset: PHAsset, selfieIDs: Set<String>?) -> PhotoInfo? {
@@ -22,8 +19,6 @@ enum PhotoScanner {
             modificationDate: asset.modificationDate)
     }
 
-    /// 请求相册权限（支持「选中的照片」受限模式）。
-    /// 先同步查询当前状态：已授权时直接返回，避免系统异步回调挂起。
     static func requestAccess() async -> PHAuthorizationStatus {
         appLog.info("[Perm] 进入 requestAccess")
         let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -40,8 +35,6 @@ enum PhotoScanner {
         }
     }
 
-    /// 扫描相册照片（仅读取元数据，不解码图片），
-    /// 只产出照片地理元数据；不再把照片坐标写入 FootprintPoint。
     static func scanWithPhotos(shouldContinue: @escaping () -> Bool = { true },
                                progress: @escaping (Int, Int) -> Void) -> PhotoScanResult {
         let options = PHFetchOptions()

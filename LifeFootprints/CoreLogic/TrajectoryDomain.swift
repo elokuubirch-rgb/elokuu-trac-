@@ -105,7 +105,6 @@ public struct Trajectory: Equatable, Sendable {
     }
 }
 
-/// Repository 与领域 Builder 之间的值类型边界；不暴露 SwiftData Model。
 public struct TrajectorySample: Equatable, Sendable {
     public let id: String
     public let source: TrajectorySource
@@ -244,7 +243,6 @@ public enum TrajectoryBuilder {
         return result
     }
 
-    /// 保留持久化边界；GPS 历史段另外按连续性上限细分，不改变原始点。
     private static func explicitSegments(
         _ samples: [TrajectorySample], sessionID: String,
         configuration: TrajectoryBuilderConfiguration
@@ -270,8 +268,6 @@ public enum TrajectoryBuilder {
         if let currentID, !current.isEmpty { result.append((currentID, current)) }
         return result.flatMap { id, points in
             guard points.first?.source == .coreLocation else { return [(id, points)] }
-            // v2 boundaries were produced by the evidence-aware realtime policy.
-            // Trust them instead of applying the legacy fixed 30-second split again.
             if id.contains(":segment-v2:") { return [(id, points)] }
             let parts = partition(points, configuration: configuration)
             if parts.count <= 1 { return [(id, points)] }

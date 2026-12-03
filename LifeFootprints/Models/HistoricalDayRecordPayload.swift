@@ -1,11 +1,8 @@
 import Foundation
 
-// Frozen archive payload definitions for records already stored by V5.
-// No day-review UI or editing service is exposed by these compatibility types.
 struct TrackUserEdit: Codable, Equatable, Sendable {
     enum Action: String, Codable, Sendable { case hide, restore }
     let action: Action
-    /// A segment operation snapshots exact measurement IDs, never a mutable segment label.
     let targetIDs: [String]
     var undone: Bool = false
     var operationID: String? = nil
@@ -57,8 +54,6 @@ struct DayRecordValue: Codable, Equatable, Sendable, Identifiable {
     let end: Date
     let createdAt: Date
     var content: Content
-    // Compare at the archive's UTC-double precision. Reference-date arithmetic can
-    // differ by one binary ULP after JSON/SQLite conversion without changing UTC time.
     static func == (a: Self, b: Self) -> Bool {
         a.id == b.id && a.start.timeIntervalSince1970 == b.start.timeIntervalSince1970
             && a.end.timeIntervalSince1970 == b.end.timeIntervalSince1970
@@ -100,6 +95,5 @@ struct DayRecordValue: Codable, Equatable, Sendable, Identifiable {
         }
     }
 }
-
 
 enum HistoricalRecordFailure: Error { case invalidRecord }

@@ -1,11 +1,6 @@
 import SwiftUI
 import UIKit
 
-/// 液态玻璃 Tab Bar：
-/// - 点击：高亮块动画滑到目标 Tab（原有行为）。
-/// - 按住拖动：高亮块 1:1 跟手（dragProgress 连续 0...2），
-///   三个 Tab 的图标/文字按 weight = max(0, 1 - |progress - index|) 连续渐变；
-///   松手按速度预测吸附到最近 Tab 后，才真正提交 selectedTab（页面常驻结构不受影响）。
 struct MainLiquidTabBar: View {
     @Binding var selectedTab: AppTab
     let accent: Color
@@ -13,17 +8,12 @@ struct MainLiquidTabBar: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    /// nil=非拖动；否则为 0.0...2.0 连续进度（允许 0.42 这类中间值）
     @State private var dragProgress: Double? = nil
     @State private var isDragging = false
     @State private var dragStartProgress: Double = 0
-    /// 快速拖动时的轻微水平形变（1.0...1.05），松手回弹
     @State private var stretchX: CGFloat = 1
-    /// 点击切换时的短暂拉伸（沿用原交互）
     @State private var stretching = false
     @State private var morphTask: Task<Void, Never>?
-    /// 最近一次提交选中 Tab 的时间；用于忽略“从其他 Tab 双击地图 Tab”时
-    /// 第二击误触发的纯净模式切换。
     @State private var lastSelectionChangeAt = Date.distantPast
 
     private let items: [(AppTab, String, LocalizedStringKey)] = [
@@ -32,7 +22,6 @@ struct MainLiquidTabBar: View {
         (.statistics, "chart.line.uptrend.xyaxis", "统计")
     ]
 
-    // 字号跟随 Dynamic Type；Tab 栏高度固定 62pt，放大到 xLarge 为止。
     @ScaledMetric(relativeTo: .body) private var iconSize: CGFloat = 20
     @ScaledMetric(relativeTo: .caption2) private var labelSize: CGFloat = 11
 
@@ -58,7 +47,6 @@ struct MainLiquidTabBar: View {
                                  y: reduceMotion ? 1 : (isDragging ? 0.98 : 1))
                     .offset(x: itemWidth * displayProgress
                             + (itemWidth - indicatorWidth) / 2)
-                    // 只在“点击切换”时动画；拖动期间由 dragProgress 无动画驱动（1:1 跟手）。
                     .animation(reduceMotion ? .easeOut(duration: 0.14) : .easeInOut(duration: 0.27),
                                value: selectedTab)
                     .accessibilityHidden(true)
@@ -74,8 +62,6 @@ struct MainLiquidTabBar: View {
                         }
                         .frame(width: itemWidth, height: proxy.size.height)
                         .onTapGesture(count: 2) {
-                            // 只有已停留在地图 Tab 上的双击才切换纯净模式；
-                            // 从其他 Tab 双击时第一击刚完成切换，此处不重复触发。
                             if tab == .map, selectedTab == .map,
                                Date().timeIntervalSince(lastSelectionChangeAt) > 0.4 {
                                 onMapDoubleTap()
@@ -94,8 +80,6 @@ struct MainLiquidTabBar: View {
         .onDisappear { morphTask?.cancel() }
     }
 
-    // MARK: - 拖动（高亮块跟手，松手吸附后才提交 selectedTab）
-
     private func dragGesture(itemWidth: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 10)
             .onChanged { value in
@@ -105,7 +89,6 @@ struct MainLiquidTabBar: View {
                 }
                 let raw = dragStartProgress + Double(value.translation.width) / Double(itemWidth)
                 dragProgress = min(max(raw, 0), Double(items.count - 1))
-                // 轻微液态形变：速度越快水平越拉伸（上限 1.05）
                 let speed = abs(value.velocity.width)
                 stretchX = min(1 + speed * 0.00002, 1.05)
             }
@@ -114,7 +97,6 @@ struct MainLiquidTabBar: View {
                     isDragging = false
                     return
                 }
-                // 速度预测：预测结束位置 + 快甩时向甩动方向偏 0.3 格
                 let extraMovement = value.predictedEndTranslation.width - value.translation.width
                 var projected = progress + Double(extraMovement) / Double(itemWidth)
                 if abs(extraMovement) > 30 {
@@ -135,8 +117,6 @@ struct MainLiquidTabBar: View {
                 }
             }
     }
-
-    // MARK: - 点击切换（原有行为）
 
     private func select(_ tab: AppTab) {
         guard selectedTab != tab else { return }
@@ -161,10 +141,8 @@ private struct MainTabItem: View {
     let tab: AppTab
     let icon: String
     let label: LocalizedStringKey
-    /// 0...1 连续选中权重：拖动时按 |progress - index| 连续插值
     let weight: Double
     let accent: Color
-    /// Dynamic Type 缩放后的图标/文字尺寸
     let iconSize: CGFloat
     let labelSize: CGFloat
     let action: () -> Void
@@ -203,7 +181,6 @@ private struct MainTabItem: View {
     }
 }
 
-/// 按压反馈：纯视觉，不与容器拖动手势抢触控。
 private struct TabItemPressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 

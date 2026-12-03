@@ -146,7 +146,6 @@ enum TraceBackupValidation {
                 try inspectRecord(id, line: line, decoder: decoder,
                                   workouts: &workouts, photos: &photos, captures: &captures, routes: &routes,
                                   hiddenPhotos: &hiddenPhotos, reviewHistory: &reviewHistory)
-                // Evidence relationships are validated before handing records to restore.
                 try inspectEvidence(id, line: line, decoder: decoder,
                                     observations: &observations, decisions: &decisions)
                 if id == .dayRecords {
@@ -249,7 +248,7 @@ enum TraceBackupValidation {
             case .preferences:
                 _ = try decoder.decode(TraceBackupPreferences.self, from: line)
             case .observations, .processingDecisions, .dayRecords:
-                break // Validated by inspectEvidence, with its own stable-identity namespace.
+                break
             }
         } catch let failure as Failure {
             throw failure

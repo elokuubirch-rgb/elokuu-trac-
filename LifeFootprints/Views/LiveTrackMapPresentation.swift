@@ -1,7 +1,6 @@
 import MapKit
 import UIKit
 
-/// Runs only during a short transition. Frames never enter SwiftUI observation.
 @MainActor
 final class MapFrameAnimator: NSObject {
     @MainActor private final class Target: NSObject {
@@ -72,7 +71,6 @@ final class MapFrameAnimator: NSObject {
 
 final class LiveTrackOverlay: NSObject, MKOverlay {
     let coordinate = CLLocationCoordinate2D(latitude: 0, longitude: 0)
-    // Fixed bounds let one overlay accept future positions without removal/re-addition.
     let boundingMapRect = MKMapRect.world
 }
 
@@ -96,7 +94,6 @@ struct LiveTrackCurve {
     }
 }
 
-/// Immutable CGPaths are prepared once per measurement; only the last edge grows per frame.
 final class LiveTrackRenderer: MKOverlayRenderer {
     private struct Dot {
         let point: CGPoint
@@ -245,7 +242,6 @@ final class LiveTrackRenderer: MKOverlayRenderer {
     }
 }
 
-/// One native overlay for the whole bounded live projection, independent of history.
 @MainActor
 final class LiveTrackMapPresentation {
     let overlay = LiveTrackOverlay()

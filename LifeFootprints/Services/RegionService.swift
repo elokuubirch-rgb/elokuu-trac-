@@ -2,18 +2,15 @@ import Foundation
 import CoreLocation
 import SwiftData
 
-/// 逆地理结果分类（批量流程据此决定重试还是永久标记）
 enum GeocodeOutcome: Equatable {
     case success(RegionInfo)
-    case noResult      // 编码成功但无行政区（海域等）→ 永久标记 regionState=2
-    case failure       // 网络/限速失败 → 保持 regionState=0，稍后重试
+    case noResult
+    case failure
 }
 
-/// 行政区逆地理编码：CLGeocoder + 网格缓存 + 批量限速（文档 §9/§12）
 @MainActor
 enum RegionService {
 
-    /// 坐标（按 0.01°≈1km 网格）→ 四级行政区，带内存缓存（供交互即时查询）
     static func reverseGeocode(_ coordinate: CLLocationCoordinate2D) async -> RegionInfo {
         if case .success(let region) = await geocodeOutcome(coordinate) {
             return region
@@ -21,8 +18,6 @@ enum RegionService {
         return RegionInfo()
     }
 
-    /// 带结果分类的逆地理（缓存只存成功结果——失败的网格下轮可重试；
-    /// 复用单个 CLGeocoder 实例，避免并发实例触发系统限速）
     static func geocodeOutcome(_ coordinate: CLLocationCoordinate2D) async -> GeocodeOutcome {
         let key = gridKey(coordinate)
         if let cached = cache[key] {
@@ -44,10 +39,6 @@ enum RegionService {
         }
     }
 
-    /// 批量：处理下一批待逆地理照片（按 0.05° 网格去重，一次请求服务同网格全部照片；
-    /// 网格按照片数降序——人口最密集的网格先出，主要城市标记最快出现）。
-    /// 返回本次处理的照片条数；0 = 全部完成或连续失败（限速/断网，未处理项保持 0，下次续跑）。
-    /// 成功 400ms 限速；失败退避 3s，连续 5 次失败即停本轮。
     static func geocodeNextBatch(in context: ModelContext) async -> Int {
         guard let token = LocalImportCoordinator.shared.capture() else { return 0 }
         let working = ModelContext(context.container)
@@ -100,7 +91,6 @@ enum RegionService {
     }
 
     private static func gridKey(_ c: CLLocationCoordinate2D) -> String {
-        // 0.05°≈5km 网格：批量去重粒度（城市级命名足够，请求数降一个量级）
         String(format: "%.2f_%.2f", (c.latitude * 20).rounded() / 20, (c.longitude * 20).rounded() / 20)
     }
 
@@ -109,15 +99,11 @@ enum RegionService {
 }
 
 extension Notification.Name {
-    /// 照片行政区逆地理有进展 → 地图页重载快照刷新照片标记
     static let photoRegionsUpdated = Notification.Name("photoRegionsUpdated")
-    /// 足迹/照片数据入库完成 → 地图页重载快照（替代主线程 @Query 监听）
     static let dataImported = Notification.Name("dataImported")
 }
 
 extension RegionInfo {
-    /// 从 CLPlacemark 构建四级行政区（直辖市规范化：北京/上海/天津/重庆
-    /// 的 locality 常为区名 → city 用直辖市名，区名归入 district）
     init(from placemark: CLPlacemark?) {
         let admin = placemark?.administrativeArea
         let sub = placemark?.subAdministrativeArea

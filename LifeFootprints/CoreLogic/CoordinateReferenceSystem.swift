@@ -1,9 +1,5 @@
 import Foundation
 
-/// Coordinates accepted at an external data boundary.
-///
-/// `.unknown` is intentionally a first-class value: an unverified source must never be
-/// converted merely because its numbers happen to fall inside a geographic rectangle.
 public enum CoordinateReferenceSystem: String, Codable, CaseIterable, Sendable {
     case unknown
     case wgs84
@@ -29,20 +25,12 @@ public struct CoordinateNormalization: Equatable, Sendable {
     public var wasTransformed: Bool { transformVersion != nil }
 }
 
-/// Auditable WGS-84 / GCJ-02 transformations used only at declared data boundaries.
-///
-/// The formula family follows the BSD-licensed `googollee/eviltransform` project. The
-/// implementation is kept locally because the app only needs two pure operations and must
-/// preserve a stable, testable algorithm version. This is a public approximation, not an
-/// authoritative survey transformation; real-world accuracy is established by control points.
 public enum CoordinateTransform {
     public static let algorithmVersion = 1
 
     private static let semiMajorAxis = 6_378_245.0
     private static let eccentricitySquared = 0.006_693_421_622_965_943_23
 
-    /// Coarse applicability bounds used by the referenced public implementation.
-    /// The name deliberately avoids implying that this rectangle is an official border.
     public static func isWithinApproximationBounds(latitude: Double,
                                                    longitude: Double) -> Bool {
         longitude >= 72.004 && longitude <= 137.8347
@@ -59,10 +47,6 @@ public enum CoordinateTransform {
                                longitude: longitude + delta.longitude)
     }
 
-    /// Numerically inverts the same public forward approximation.
-    ///
-    /// The tolerance describes formula residual only; it is not a claim about physical GPS or
-    /// survey accuracy. A bounded loop keeps malformed inputs from causing unbounded work.
     public static func gcj02ToWgs84(latitude: Double,
                                     longitude: Double,
                                     maximumIterations: Int = 8) -> CoordinateValue {
@@ -135,11 +119,6 @@ public enum CoordinateTransform {
     }
 }
 
-/// Converts canonical WGS-84 application data at the map rendering boundary only.
-///
-/// Apple/AutoNavi map content in mainland China is presented in GCJ-02, while HealthKit,
-/// Core Location and the persistent store remain canonical WGS-84. Keeping this policy here
-/// prevents display alignment workarounds from leaking into distance, statistics or exports.
 public enum MapCoordinatePresentation {
     public static func targetSystem(
         mapType: String,
@@ -197,10 +176,6 @@ public struct CoordinateSystemDiagnosis: Equatable, Sendable {
     public var isConclusive: Bool { recommendation != nil }
 }
 
-/// Conservative, time-aware diagnosis for an imported route against photo coordinates.
-///
-/// It never mutates data. A recommendation is returned only when both hypotheses have enough
-/// paired evidence and one has a materially lower median distance.
 public enum CoordinateSystemDiagnoser {
     public static func diagnose(
         candidates: [TimedCoordinateObservation],

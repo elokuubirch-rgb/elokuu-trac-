@@ -1,7 +1,6 @@
 import Foundation
 import SQLite3
 
-/// SQLite's backup API includes committed WAL content without copying a live WAL/SHM pair.
 enum TraceSQLiteSnapshot {
     struct Failure: Error { let code: Int32 }
 

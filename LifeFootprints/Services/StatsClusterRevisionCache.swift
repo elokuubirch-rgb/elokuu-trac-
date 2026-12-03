@@ -3,7 +3,6 @@ import Foundation
 struct StatsClusterCacheKey: Hashable, Sendable {
     let placeRevision: Int
     let trajectoryRevision: Int
-    /// 区分同一持久 revision 在启动阶段尚未物化与已经物化的 snapshot。
     let snapshotGeneration: Int
 }
 
@@ -13,7 +12,6 @@ struct StatsDenseArea: Equatable, Sendable {
     let count: Int
 }
 
-/// 同 revision 结果复用 + single-flight。页面激活次数不会再决定计算次数。
 actor StatsClusterRevisionCache {
     static let shared = StatsClusterRevisionCache()
 
@@ -57,7 +55,6 @@ actor StatsClusterRevisionCache {
         inFlight[key] = task
         let value = await task.value
         inFlight[key] = nil
-        // 较旧 revision 即使稍后才完成，也不能挤掉更新 revision 的已完成缓存。
         if latestRequestedKey == key {
             completed = (key, value)
             let revision = DataRevisionStore.snapshot()

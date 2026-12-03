@@ -2,7 +2,6 @@ import CryptoKit
 import Foundation
 import SwiftData
 
-/// A validated restore candidate in its own database. Never mutates the live container or defaults.
 struct PreparedTraceRestore {
     let directory: URL
     let container: ModelContainer
@@ -86,7 +85,6 @@ enum TraceRestorePreparation {
                         processingVersion: record.processingVersion,
                         processingConfidence: record.processingConfidence)
                     let point = FootprintPoint(draft: draft)
-                    // Preserve legacy optional provenance exactly, including nil.
                     point.rawLatitude = record.rawLatitude
                     point.rawLongitude = record.rawLongitude
                     point.sourceCoordinateSystemRaw = record.sourceCoordinateSystemRaw
@@ -160,8 +158,6 @@ enum TraceRestorePreparation {
                     pendingBytes = 0
                 }
             }
-            // The sealed candidate owns history and its migration marker together.
-            // Applying the compatibility defaults journal later must not reimport it.
             try ReviewHistoryPersistence.replace(reviewHistory, in: context)
             context.insert(ObservationCapacityLedger(recordCount: observationCount,
                                                       payloadBytes: observationPayloadBytes))

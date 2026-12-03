@@ -49,7 +49,6 @@ final class TraceAppStartup {
             container = try openStore()
             diagnostic = ""
         } catch {
-            // Share only error identity, never a localized error containing a personal path.
             let failure = error as NSError
             diagnostic = "Trace startup\nDomain: \(failure.domain)\nCode: \(failure.code)"
         }

@@ -291,7 +291,6 @@ final class TrajectoryAndHealthTests: XCTestCase {
         XCTAssertTrue(cache.save(resolution, dataRevision: 1))
         XCTAssertEqual(cache.load(dataRevision: 1), resolution)
 
-        // 无法无损表达的输入应拒绝保存，旧版本仍然可用。
         let incomplete = TrajectoryResolution(
             trajectories: baseline.trajectories, conflicts: [], points: [], comparedPairCount: 0)
         XCTAssertFalse(cache.save(incomplete, dataRevision: 2))
@@ -777,7 +776,7 @@ final class TrajectoryAndHealthTests: XCTestCase {
         for point in try context.fetch(FetchDescriptor<WorkoutRoutePoint>()) {
             context.delete(point)
         }
-        try context.save() // test-only：不 bump revision，用来证明 restart hit 不读取 raw。
+        try context.save()
 
         let restarted = TrajectoryRepository(container: container, persistentCache: cache)
         XCTAssertEqual(try restarted.loadResolved(), first)

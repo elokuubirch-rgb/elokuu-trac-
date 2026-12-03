@@ -1,8 +1,6 @@
 import Foundation
 import SwiftData
 
-// These declarations match the V4/V5 versions previously installed on Birch.
-// Keep their persisted fields frozen even while the corresponding UI is deferred.
 @Model final class ReviewHistoryRecord {
     @Attribute(.unique) var localIdentifier: String
     var lastReviewedAt: Double?
@@ -25,7 +23,6 @@ import SwiftData
     }
 }
 
-/// Retain the original payload verbatim; no postponed day-review actions are exposed.
 @Model final class DayUserRecord {
     @Attribute(.unique) var recordID: String
     var start: Date

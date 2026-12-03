@@ -6,7 +6,6 @@ enum ReviewSource: Equatable {
     case mapCluster(clusterID: String)
 }
 
-/// 用户的 Live Photo 偏好跨所有回顾组和地图照片会话共享；播放中的资源仍由页面单独管理。
 @MainActor
 @Observable
 final class ReviewLivePlaybackPreferences {
@@ -32,23 +31,18 @@ final class ReviewLivePlaybackPreferences {
     }
 }
 
-/// 区域照片探索会话：状态机驱动「当前区域浏览 → 同级随机跳转 → 无限探索」
-/// （文档 §17/§18/§19/§21/§23/§24）
 @MainActor
 @Observable
 final class ExploreSession: Identifiable {
     let id = UUID()
     let source: ReviewSource
 
-    /// 当前浏览的行政层级（同级跳转的核心约束）
     let level: String
     private(set) var regionName: String
     private(set) var photos: [PhotoRecord] = []
     private(set) var index = 0
-    /// 每次原子替换照片批次时更新。UI 用它切断旧卡片、旧背景和手势状态的视图身份。
     private(set) var batchID = UUID()
     private(set) var pendingRemovalIDs: Set<String> = []
-    /// 新组和地图会话均使用同一份用户偏好，而非重置为会话默认值。
     let livePreferences: ReviewLivePlaybackPreferences
     var liveAutoPlayEnabled: Bool {
         get { livePreferences.autoPlayEnabled }
@@ -58,16 +52,12 @@ final class ExploreSession: Identifiable {
         get { livePreferences.muted }
         set { livePreferences.muted = newValue }
     }
-    /// Location Review 的完整候选数及本会话已展示集合。
     private(set) var sourcePhotoCount = 0
     private(set) var displayedPhotoIDs: Set<String> = []
     private(set) var allCandidatePhotoIDs: [String] = []
-    /// 最近浏览过的区域（防重复随机，上限 4）
     private(set) var recent: [String] = []
-    /// 照片 id 集合会话（点分组进入）：翻完循环回第一张，不跳去其他区域
     private(set) var isPlaceCollection = false
     private var preparedNextPhotos: [PhotoRecord]?
-    /// 地点纵向导航历史：下滑可回到上一个地点。
     private struct PlaceHistoryEntry {
         let name: String
         let photoIDs: [String]?
@@ -84,10 +74,10 @@ final class ExploreSession: Identifiable {
 
     enum Phase: Equatable {
         case browsing
-        case transitioning(String)   // 正在前往下一个区域
-        case transitioningToNextBatch // 确认删除后冻结旧组，等待原子切换
-        case review                  // 当前组浏览完成，复核待移除照片或进入下一组
-        case done                    // 当前级别暂无更多照片
+        case transitioning(String)
+        case transitioningToNextBatch
+        case review
+        case done
     }
     private(set) var phase: Phase = .browsing
 
@@ -103,13 +93,11 @@ final class ExploreSession: Identifiable {
         self.livePreferences = livePreferences ?? .shared
     }
 
-    /// 当前照片
     var currentPhoto: PhotoRecord? {
         guard !isTransitioningToNextBatch else { return nil }
         return photos.indices.contains(index) ? photos[index] : nil
     }
 
-    /// 浏览进度 "12 / 48"
     var progressText: String {
         "\(progressIndex) / \(progressCount)"
     }
@@ -128,7 +116,6 @@ final class ExploreSession: Identifiable {
         photos.filter { pendingRemovalIDs.contains($0.localIdentifier) }
     }
 
-    /// 完成页始终使用同一组确定性代表照片，避免视图重算时“预览乱跳”。
     var completionPreviewPhotos: [PhotoRecord] {
         guard photos.count > 3 else { return photos }
         return [photos[0], photos[photos.count / 2], photos[photos.count - 1]]
@@ -145,14 +132,11 @@ final class ExploreSession: Identifiable {
         isLocationReview ? .location(hasUnseenPhotos: hasUnseenPhotos) : .global
     }
 
-    /// 随机起点定位：限制在开头到「倒数第 4 张」之间——
-    /// 保证首屏至少 3 张背卡可见（堆叠效果），同时每次进入从不同位置开始看
     private func clampedStart(_ startAt: Int, count: Int) -> Int {
         guard count > 0 else { return 0 }
         return min(max(startAt, 0), max(0, count - 4))
     }
 
-    /// 加载某区域照片（进入新区域时调用；startAt 指定起始照片索引）
     func loadPhotos(for name: String, startAt: Int = 0) {
         let sourcePhotos = PhotoStore.photos(level: level, regionName: name, in: context)
         photos = timeStratifiedSample(sourcePhotos)
@@ -174,8 +158,6 @@ final class ExploreSession: Identifiable {
         appLog.info("[Explore] 开始浏览「\(name)」\(count) 张照片（\(currentLevel)级，从第\(startIndex + 1)张）")
     }
 
-    /// 按照片 id 集合加载（地点级网格聚合：网格内全部照片，随机洗牌——
-    /// 用户要求：点进一组照片后随机刷取，每次进入顺序不同）
     func loadPhotos(ids: [String], startAt: Int = 0, preservingOrder: Bool = false) {
         let sourcePhotos = PhotoStore.records(ids: ids, in: context)
         if preservingOrder {
@@ -201,8 +183,6 @@ final class ExploreSession: Identifiable {
         appLog.info("[Explore] 开始浏览地点聚合 \(count) 张照片（随机顺序，从第\(startIndex + 1)张）")
     }
 
-    /// 地图内删除可能发生在常驻回顾页之外。返回前只剔除已不存在的照片，
-    /// 保留原顺序与当前张；若当前张被删，优先接着看下一张，末尾则回到上一张。
     func reconcileAvailablePhotos() {
         let oldPhotos = photos
         guard !oldPhotos.isEmpty else { return }
@@ -231,7 +211,6 @@ final class ExploreSession: Identifiable {
         return ids.filter { available.contains($0) }
     }
 
-    /// 手动重新洗牌（探索页右上角按钮）：本组照片顺序打乱，回到第一张
     func reshuffle() {
         guard photos.count > 1 else { return }
         photos.shuffle()
@@ -243,7 +222,6 @@ final class ExploreSession: Identifiable {
         appLog.info("[Explore] 重新洗牌：\(count) 张照片")
     }
 
-    /// 下一张（左滑/右滑均进入下一张；照片组会话循环回第一张，区域会话滑完自动跳转）
     func advance() {
         guard !photos.isEmpty else { return }
         if index + 1 < photos.count {
@@ -254,7 +232,6 @@ final class ExploreSession: Identifiable {
         }
     }
 
-    /// 右滑返回上一张；地点照片组在第一张时循环到最后一张。
     func retreat() {
         guard !photos.isEmpty else { return }
         if index > 0 {
@@ -273,7 +250,6 @@ final class ExploreSession: Identifiable {
         else { pendingRemovalIDs.insert(id) }
     }
 
-    /// 只有照片真正成为 Viewer 当前展示才更新回顾历史（LOAD / PRELOAD / COVER ≠ REVIEWED）。
     func noteCurrentPhotoPresented() {
         guard let photo = currentPhoto else { return }
         ReviewHistoryStore.recordReviewed(photoIDs: [photo.localIdentifier], at: Date())
@@ -290,7 +266,6 @@ final class ExploreSession: Identifiable {
         noteCurrentPhotoPresented()
     }
 
-    /// 结束页“再来一组”：留在当前地点，从完整来源重新随机抽取最多 20 张。
     func startNextRound() {
         guard phase == .review else { return }
         pendingRemovalIDs.removeAll()
@@ -303,7 +278,6 @@ final class ExploreSession: Identifiable {
         replaceWithNextRound()
     }
 
-    /// 确认删除按钮提交后立即冻结旧 batch。此时 currentPhoto/progress 都不再读取旧数组。
     @discardableResult
     func beginConfirmedDeletionTransition() -> Set<String> {
         guard phase == .review, !pendingRemovalIDs.isEmpty else { return [] }
@@ -311,7 +285,6 @@ final class ExploreSession: Identifiable {
         return pendingRemovalIDs
     }
 
-    /// PhotoKit 删除失败时恢复原确认页；旧 batch 从未被局部修改。
     func restoreDeletionReviewAfterFailure() {
         guard isTransitioningToNextBatch else { return }
         phase = .review
@@ -323,8 +296,6 @@ final class ExploreSession: Identifiable {
         case globalReviewNeedsNextGroup
     }
 
-    /// 删除成功后的唯一提交点。Map Review 在锁定的 Cluster 候选中原子换组；
-    /// Global Review 先清空旧组，再交给 ReviewTabView 沿用现有全局选组算法。
     @discardableResult
     func completeConfirmedDeletionTransition() -> ConfirmedDeletionAdvance {
         guard isTransitioningToNextBatch else {
@@ -348,7 +319,6 @@ final class ExploreSession: Identifiable {
         batchID = UUID()
         index = 0
         guard !next.isEmpty else {
-            // 维持冻结态直到 Viewer 退出；删除成功路径不能重新落回完成页。
             return .mapClusterExhausted
         }
         displayedPhotoIDs.formUnion(next.map(\.localIdentifier))
@@ -358,8 +328,6 @@ final class ExploreSession: Identifiable {
         return .mapBatchReady
     }
 
-    /// 下一组优先消费浏览期间准备好的数据；没有预备组时在同一事务中直接生成并替换。
-    /// 这里没有视觉 loading phase，也没有人为延时。
     private func replaceWithNextRound() {
         if let prepared = preparedNextPhotos, !prepared.isEmpty {
             preparedNextPhotos = nil
@@ -379,8 +347,6 @@ final class ExploreSession: Identifiable {
             !displayedPhotoIDs.contains($0.localIdentifier)
         }
         if candidates.isEmpty {
-            // “继续看看”允许在当前 Cluster 全部看完后重置本 Session 随机池。
-            // 删除成功路径不经过这里，仍会在无剩余时直接结束地图回顾。
             displayedPhotoIDs.removeAll()
             candidates = completeSource
         }
@@ -412,7 +378,6 @@ final class ExploreSession: Identifiable {
     }
 
 #if DEBUG
-    /// 仅供模拟器截图回归；正式构建不会暴露此入口。
     func showReviewForTesting() {
         pendingRemovalIDs.removeAll()
         phase = .review
@@ -420,13 +385,11 @@ final class ExploreSession: Identifiable {
 
     func showDeletionReviewForTesting(count: Int) {
         pendingRemovalIDs = Set(photos.prefix(max(1, count)).map(\.localIdentifier))
-        // 必须模拟真实路径：用户已完整浏览到旧 batch 最后一张后才看到删除确认页。
         index = max(0, photos.count - 1)
         phase = .review
     }
 #endif
 
-    /// 上滑：前往下一个地点。若用户曾下滑回退，优先沿历史向前。
     func requestNextPlace() {
         guard phase == .browsing else { return }
         if placeHistory.indices.contains(placeHistoryIndex + 1) {
@@ -447,7 +410,6 @@ final class ExploreSession: Identifiable {
         phase = .transitioning(next)
     }
 
-    /// 下滑：回到上一个浏览过的地点。
     func requestPreviousPlace() {
         guard phase == .browsing, placeHistory.indices.contains(placeHistoryIndex - 1) else { return }
         pendingHistoryIndex = placeHistoryIndex - 1
@@ -455,7 +417,6 @@ final class ExploreSession: Identifiable {
         phase = .transitioning(placeHistory[placeHistoryIndex - 1].name)
     }
 
-    /// 地图相机飞行完成后由 MapScreen 调用，保留正确的前进/后退指针。
     func completePlaceTransition(to name: String) {
         if let target = pendingHistoryIndex, placeHistory.indices.contains(target) {
             placeHistoryIndex = target
@@ -501,7 +462,6 @@ final class ExploreSession: Identifiable {
         noteCurrentPhotoPresented()
     }
 
-    /// 先覆盖尽可能多的月份，再洗牌；避免简单随机仍连续命中同一天/同一趟行程。
     private func timeStratifiedSample(_ source: [PhotoRecord], limit: Int = 20) -> [PhotoRecord] {
         #if DEBUG
         if let mode = TestHooks.photoLayoutMode {
@@ -547,12 +507,10 @@ final class ExploreSession: Identifiable {
         return result
     }
 
-    /// Map Cluster 使用进入时锁定的完整 ID 集合；普通区域探索才按行政区重新查询。
     private func completeSourcePhotos() -> [PhotoRecord] {
         PhotoStore.records(ids: allCandidatePhotoIDs, in: context)
     }
 
-    /// 当前区域照片全部浏览完成 → 查询同级其他有照片区域并随机选择
     private func finishCurrentRegion() {
         recent.append(regionName)
         if recent.count > 4 {

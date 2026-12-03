@@ -20,7 +20,6 @@ public struct WorkoutRoutePointOrder: Equatable, Sendable {
     public let pointIndex: Int
 }
 
-/// HKWorkoutRouteQuery 的回调 chunk 先整体按时间排序；只有真实时间/距离断层才产生 Segment。
 public enum WorkoutRouteMetadata {
     public static func assign(_ points: [WorkoutRouteRawPoint],
                               maximumTimeGap: TimeInterval = 45 * 60,

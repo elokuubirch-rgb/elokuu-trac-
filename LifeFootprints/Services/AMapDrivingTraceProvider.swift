@@ -27,8 +27,6 @@ private struct URLSessionAMapTraceHTTPClient: AMapTraceHTTPClient {
     }
 }
 
-/// High-trust boundary for AMap's driving-only trace correction API.
-/// Input and output of this app-facing interface are always canonical WGS-84.
 struct AMapDrivingTraceProvider: MeasuredTraceGeometryProvider {
     private struct RequestPoint: Encodable {
         let x: Double

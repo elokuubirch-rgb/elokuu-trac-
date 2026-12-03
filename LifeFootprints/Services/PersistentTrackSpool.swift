@@ -1,6 +1,5 @@
 import Foundation
 
-/// Bounded per-observation journal. Durable generations invalidate old records before cleanup.
 final class PersistentTrackSpool: @unchecked Sendable {
     struct Status: Sendable {
         let pendingCount: Int

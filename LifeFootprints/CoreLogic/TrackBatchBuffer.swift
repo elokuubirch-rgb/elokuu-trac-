@@ -1,7 +1,5 @@
 import Foundation
 
-/// Pure queue state. Times are monotonic uptime, not wall-clock dates.
-/// The caller serializes access and executes at most the one reserved batch.
 public struct TrackBatchBuffer: Sendable {
     public struct Configuration: Sendable {
         public let batchSize: Int
@@ -46,7 +44,6 @@ public struct TrackBatchBuffer: Sendable {
         self.configuration = configuration
     }
 
-    /// Waiting points only; the reserved batch is tracked separately.
     public var pendingCount: Int { entries.count + (retryBatch?.drafts.count ?? 0) }
 
     @discardableResult
@@ -89,7 +86,6 @@ public struct TrackBatchBuffer: Sendable {
     public mutating func complete(batchID: UUID, succeeded: Bool, at time: TimeInterval) {
         guard let batch = inFlight, batch.id == batchID else { return }
         inFlight = nil
-        // A reset/discard invalidates the old write's right to re-enter the queue.
         guard batch.generation == generation, !isResetting else { return }
         if succeeded {
             retryDelay = nil

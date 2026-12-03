@@ -2,7 +2,6 @@
 import Foundation
 import SwiftData
 
-/// Only synthetic, in-memory simulator evidence. Never compiled into a device build.
 enum LocationEvidenceFixture {
     @MainActor static func seed(container: ModelContainer) throws {
         let context = ModelContext(container)

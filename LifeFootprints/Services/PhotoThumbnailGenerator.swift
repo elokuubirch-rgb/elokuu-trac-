@@ -15,7 +15,6 @@ struct PhotoAssetMetadata: Sendable {
     }
 }
 
-/// 照片缩略图：文件缓存优先，缺失时 PHImageManager 即时取图（后台线程安全）
 @MainActor
 enum PhotoThumbnailGenerator {
     nonisolated private static let cacheEpochs = PhotoCacheEpochs()
@@ -35,7 +34,6 @@ enum PhotoThumbnailGenerator {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    /// 用 Photos 系统分类缩小候选池，不做尺寸猜测或人脸识别。
     nonisolated static func matchingIDs(_ localIDs: [String], filter: ReviewMediaFilter) -> [String] {
         guard filter != .all, !localIDs.isEmpty else { return localIDs }
         let requested = Set(localIDs)
@@ -62,13 +60,9 @@ enum PhotoThumbnailGenerator {
         return result
     }
 
-    /// 不解码图片即可获取横竖比例和 Live Photo 标记，供卡堆预布局。
     nonisolated static func metadata(localIDs: [String]) -> [String: PhotoAssetMetadata] {
         guard !localIDs.isEmpty else { return [:] }
         #if DEBUG
-        // Simulator seed assets live in the app cache rather than Photos. Avoid asking
-        // Photos for these synthetic identifiers so orientation regression tests remain
-        // deterministic and do not trigger the system library permission sheet.
         var result = Dictionary(uniqueKeysWithValues: localIDs.compactMap { id -> (String, PhotoAssetMetadata)? in
             guard id.hasPrefix("seed-"), let index = Int(id.dropFirst(5)) else { return nil }
             let size: (Int, Int) = switch index % 3 {
@@ -95,7 +89,6 @@ enum PhotoThumbnailGenerator {
         return result
     }
 
-    /// 循环生成全部待生成缩略图（每 200 张一批，可中断续跑；App 生命周期内常驻）
     static func generateAllPending(in context: ModelContext) async {
         guard let token = LocalImportCoordinator.shared.capture() else { return }
         while true {
@@ -106,7 +99,6 @@ enum PhotoThumbnailGenerator {
         }
     }
 
-    /// 单批生成（旧入口保留：扫描后立即跑一批）
     static func generateForPending(in context: ModelContext, progress: (Int, Int) -> Void) async {
         let pending = PhotoStore.pendingThumbnails(in: context)
         guard !pending.isEmpty else {
@@ -125,7 +117,6 @@ enum PhotoThumbnailGenerator {
         var done = 0
         for record in pending {
             let revision = DataRevisionStore.snapshot().photo
-            // 批量生成：仅本地（iCloud 原图不触发下载，避免后台海量流量）
             if let image = await fetchThumbnail(localID: record.localIdentifier, allowNetwork: false) {
                 guard LocalImportCoordinator.shared.isCurrent(token), revision == DataRevisionStore.snapshot().photo else { return }
                 let url = dir.appendingPathComponent("\(record.localIdentifier).jpg")
@@ -134,7 +125,6 @@ enum PhotoThumbnailGenerator {
                     record.thumbnailPath = url.path
                 }
             }
-            // 无论本地是否有原图，都更新状态，避免死循环重试打爆内存与 CPU
             guard LocalImportCoordinator.shared.isCurrent(token), revision == DataRevisionStore.snapshot().photo else { return }
             record.thumbState = 1
             do { try record.modelContext?.save() } catch {
@@ -145,8 +135,6 @@ enum PhotoThumbnailGenerator {
         appLog.info("[Thumb] 缩略图生成批次：\(done) / \(pending.count)")
     }
 
-    /// 取一张照片的缩略图：文件缓存优先；缺失时 PHImageManager 即时请求
-    /// （nonisolated：供照片架等后台线程调用，避免主线程解码；允许网络取 iCloud 缩略图）
     nonisolated static func thumbnailImage(for record: PhotoRecord) async -> UIImage? {
         let localID = record.localIdentifier
         let epoch = cacheEpochs.epoch(id: localID)
@@ -163,15 +151,11 @@ enum PhotoThumbnailGenerator {
         return fetched
     }
 
-    /// 按 id 直接取图（聚合标记/探索卡牌缩略图后备）。
-    /// 先查缓存文件（localIdentifier 命名，不依赖记录路径）；成功后顺手写缓存——
-    /// 随用户浏览节奏写入，避免全量生成导致磁盘写入超限被杀。
     nonisolated static func image(localID: String) async -> UIImage? {
         let epoch = cacheEpochs.epoch(id: localID)
         if let cached = memoryCache.image(id: localID, epoch: epoch) { return cached }
         let url = cacheURL(localID: localID)
         if let img = UIImage(contentsOfFile: url.path), cacheEpochs.isCurrent(id: localID, epoch: epoch) {
-            // 在后台线程先解码，避免首次绘制时在主线程解 JPEG 造成掉帧。
             let decoded = img.preparingForDisplay() ?? img
             memoryCache.store(decoded, id: localID, epoch: epoch)
             return decoded
@@ -185,7 +169,6 @@ enum PhotoThumbnailGenerator {
         return img
     }
 
-    /// 探索页高清预览：保留横竖图完整比例，原子化单次回调保护，避免内存暴涨与 Continuation 崩溃
     nonisolated static func previewImage(localID: String) async -> UIImage? {
         #if DEBUG
         if localID.hasPrefix("seed-"), let image = UIImage(contentsOfFile: cacheURL(localID: localID).path) {
@@ -233,7 +216,6 @@ enum PhotoThumbnailGenerator {
         }
     }
 
-    /// Live Photo 按需请求；普通照片直接返回 nil，原子化回调保护
     nonisolated static func livePhoto(localID: String, targetSize: CGSize) async -> PHLivePhoto? {
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil)
         guard let asset = assets.firstObject,
@@ -337,8 +319,6 @@ private final class PhotoCacheEpochs: @unchecked Sendable {
     func invalidate(id: String, url: URL) {
         lock.withLock {
             epochs[id, default: 0] += 1
-            // Only our generated cache under Caches/Thumbs; never a PhotoRecord's
-            // arbitrary historical thumbnailPath or a system-library original.
             let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("Thumbs", isDirectory: true).standardizedFileURL.path + "/"
             guard url.standardizedFileURL.path.hasPrefix(root) else { return }
@@ -347,8 +327,6 @@ private final class PhotoCacheEpochs: @unchecked Sendable {
     }
 }
 
-/// 已解码缩略图的内存缓存。NSCache 线程安全，系统内存紧张时会自动清理。
-/// 键带上失效纪元，照片被替换后旧图不会再命中。
 private final class ThumbnailMemoryCache: @unchecked Sendable {
     private let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()

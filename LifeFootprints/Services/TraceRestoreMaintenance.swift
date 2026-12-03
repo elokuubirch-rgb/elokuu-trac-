@@ -3,7 +3,6 @@ import Foundation
 @MainActor
 enum TraceRestoreMaintenance {
     static func finish() throws {
-        // Old pending samples belong to the replaced library, never to its replacement.
         guard PersistentTrackSpool.shared.removeAll() else { throw CocoaError(.fileWriteUnknown) }
         HealthKitService.resetLocalSyncState()
         PhotoThumbnailGenerator.clearLocalCache()

@@ -1,9 +1,6 @@
 import Foundation
 import CryptoKit
 
-/// Offline SQLite store replacement. Call only before a ModelContainer opens the live store,
-/// or after every owner of that container has stopped and released it. A staged replacement is
-/// rolled back on the next launch unless the caller explicitly confirms the reopened store.
 enum TraceRestoreStoreSwap {
     enum Step {
         case oldStoreMoved
@@ -82,7 +79,6 @@ enum TraceRestoreStoreSwap {
         }
     }
 
-    /// Leaves the rollback copy and journal intact. Reopen and audit the new store before confirm.
     static func install(liveStore: URL, in directory: URL,
                         afterStep: ((Step) throws -> Void)? = nil) throws {
         try checkSibling(liveStore, directory)
@@ -116,8 +112,6 @@ enum TraceRestoreStoreSwap {
         try afterStep?(.newStoreInstalled)
     }
 
-    /// Confirmation is intentionally separate: a successful rename is not proof that the app
-    /// can reopen the replacement database and its records.
     static func confirm(in directory: URL, cleanup: Bool = true,
                         afterStep: ((Step) throws -> Void)? = nil) throws {
         var journal = try load(in: directory)
@@ -132,7 +126,6 @@ enum TraceRestoreStoreSwap {
         try load(in: directory).phase == .confirmed
     }
 
-    /// Call before opening the live ModelContainer. An unconfirmed swap always rolls back.
     static func recoverIfNeeded(liveStore: URL, in directory: URL, cleanup: Bool = true) throws {
         try checkSibling(liveStore, directory)
         let files = FileManager.default
@@ -148,8 +141,6 @@ enum TraceRestoreStoreSwap {
             return
         }
         let oldDirectory = directory.appendingPathComponent("old", isDirectory: true)
-        // Validate every rollback source before modifying any live file. Keep rollback copies
-        // until the whole recovery succeeds so another interruption remains recoverable.
         for suffix in journal.oldFiles {
             let old = stagedFile(in: oldDirectory, suffix: suffix)
             if files.fileExists(atPath: old.path) {

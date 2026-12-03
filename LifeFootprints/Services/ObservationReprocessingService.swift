@@ -2,7 +2,6 @@ import CryptoKit
 import Foundation
 import SwiftData
 
-/// Reprocessing publishes derived decisions only, never new measured coordinates.
 @MainActor
 final class ObservationReprocessingService {
     enum Failure: Error, Equatable {
@@ -23,8 +22,6 @@ final class ObservationReprocessingService {
         self.container = container; self.now = now
     }
 
-    /// Replays a bounded immutable snapshot and publishes only the selected closed day.
-    /// Existing measurements/map geometry remain authoritative and are not rewritten.
     func submit(date: Date, configuration: LocationFilterConfiguration = .init(),
                 calendar: Calendar = .current,
                 onStage: @escaping @MainActor @Sendable (Stage) -> Void = { _ in }) async throws -> Result {
@@ -47,8 +44,6 @@ final class ObservationReprocessingService {
         onStage(.preparing)
         guard requestID == token else { throw CancellationError() }
         let upper = end.addingTimeInterval(configuration.postFilter.windowMaxDuration)
-        // The backup contract uses secondsSince1970. Canonicalize this derived
-        // completion time once so epoch conversion cannot alter it on restoration.
         let processedAt = Date(timeIntervalSince1970: now().timeIntervalSince1970)
         let source = container
         let job = Task.detached(priority: .userInitiated) {
@@ -71,8 +66,6 @@ final class ObservationReprocessingService {
         } onCancel: { job.cancel() }
         try Task.checkCancellation()
         guard token == requestID else { throw CancellationError() }
-        // Hash validation runs off-main. All production evidence writes/reset commit
-        // this revision synchronously on the main actor; no suspension before save.
         guard DataRevisionStore.snapshot().evidence == prepared.evidenceRevision else { throw Failure.inputChanged }
         let decisions = prepared.decisions
         let context = ModelContext(container)
@@ -122,8 +115,6 @@ final class ObservationReprocessingService {
         let evidenceRevision: Int
     }
 
-    /// Warm up from the beginning of retained evidence, not an arbitrary midnight.
-    /// Read up to the post-filter lookahead; only target-day decisions are published.
     private nonisolated static func snapshot(from container: ModelContainer,
                                             start: Date, end: Date, upper: Date) throws -> Snapshot {
         let context = ModelContext(container)
@@ -193,7 +184,6 @@ final class ObservationReprocessingService {
         for input in ordered {
             try Task.checkCancellation()
             let sample = input.sample
-            // Preserve the explicit restart boundary if retained; do not invent pauses.
             if input.original.segmentBreakReasonRaw == "locationRestart" {
                 finalize(pipeline.flushTrack()); pipeline.resetTrackState()
             }

@@ -36,7 +36,6 @@ public struct TrajectoryConflict: Codable, Equatable, Sendable {
     public let medianDistanceMeters: Double
 }
 
-/// 冲突解析后的点仍保留原始身份；suppressedByTrajectoryID 非空时只从显示/匹配层隐藏。
 public struct ResolvedTrajectoryPoint: Equatable, Sendable {
     public let trajectoryID: String
     public let sessionID: String
@@ -52,7 +51,6 @@ public struct TrajectoryResolution: Equatable, Sendable {
     public let trajectories: [Trajectory]
     public let conflicts: [TrajectoryConflict]
     public let points: [ResolvedTrajectoryPoint]
-    /// 通过时间窗口剪枝后真正进入空间相似度判断的轨迹对数量。
     public let comparedPairCount: Int
 
     public var visiblePoints: [ResolvedTrajectoryPoint] {
@@ -61,10 +59,6 @@ public struct TrajectoryResolution: Equatable, Sendable {
 }
 
 public enum TrajectoryConflictResolver {
-    /// 冲突候选会用同一条轨迹执行最多 64 次插值探针。旧实现每个探针都重新
-    /// 排序该轨迹的全部 segment points；真实 HealthKit 路线达到百万点后，
-    /// 这会把一次冷重建放大到数分钟。准备阶段只做一次完全相同的排序，随后
-    /// 的时间窗口和插值均只读复用，不改变候选、阈值或最终点顺序。
     private struct PreparedTrajectory {
         let trajectory: Trajectory
         let pointsBySegment: [[TrajectoryPoint]]
@@ -72,8 +66,6 @@ public enum TrajectoryConflictResolver {
         init(_ trajectory: Trajectory) {
             self.trajectory = trajectory
             pointsBySegment = trajectory.segments.map { segment in
-                // Builder 和持久缓存本来就保证段内时间有序。命中这个常规路径时
-                // Array 只共享原存储，不再复制百万级点集；异常输入仍按旧语义排序。
                 Self.isChronological(segment.points)
                     ? segment.points
                     : segment.points.sorted { $0.timestamp < $1.timestamp }
@@ -140,10 +132,6 @@ public enum TrajectoryConflictResolver {
             ordered, conflicts: conflicts, comparedPairCount: comparedPairCount)
     }
 
-    /// 从持久化的稀疏冲突区间恢复完整运行时解析结果。
-    ///
-    /// 磁盘只需要保存默认规则之外的冲突区间；每点 suppression metadata 仍可在
-    /// 内存中按完全相同的规则重建，避免派生缓存成为第二份逐点数据库。
     public static func materialize(
         _ trajectories: [Trajectory],
         conflicts: [TrajectoryConflict],
@@ -304,8 +292,6 @@ public enum TrajectoryConflictResolver {
             }
             result.append(contentsOf: points[startIndex..<lower])
         }
-        // Segments are normally chronological and disjoint. Keep exact legacy behavior
-        // for overlapping or out-of-order segment fixtures.
         if !PreparedTrajectory.isChronological(result) {
             result.sort { $0.timestamp < $1.timestamp }
         }

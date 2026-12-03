@@ -13,7 +13,6 @@ public enum TrackSegmentBreakReason: String, CaseIterable, Sendable {
     case insufficientConnectionEvidence
 }
 
-/// Realtime filter 认为“值得继续观察”的点。它只存在短窗口内，不能直接入库。
 public struct TrackCandidate: Equatable, Sendable {
     public let id: UUID
     public let coordinate: CLLocationCoordinate2D
@@ -78,8 +77,6 @@ public enum RealtimeTrackDecision: Equatable, Sendable {
     case newSegmentCandidate(TrackCandidate, TrackSegmentBreakReason)
 }
 
-/// 实时层只回答“这个点是否值得继续观察”。
-/// 高速本身永远不是拒绝理由；非极端 spike 留给 TrackWindowCorrector。
 public struct TrackPointFilter: Sendable {
     private var lastCandidate: TrackCandidate?
     public init() {}

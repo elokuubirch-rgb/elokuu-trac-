@@ -1,8 +1,6 @@
 import SwiftUI
 import SwiftData
 
-/// Bounded measurement inspection with explicit derived-decision replay. User edits
-/// and measured/map geometry remain unavailable until their persistent layer exists.
 struct ObservationEvidenceView: View {
     @Environment(\.modelContext) private var context
     @State private var date: Date = Date()
@@ -24,7 +22,6 @@ struct ObservationEvidenceView: View {
     var body: some View {
         List {
             Section {
-                // Native iOS calendar ownership, inherited app locale, device timezone.
                 VStack(alignment: .leading, spacing: 8) {
                     Text("日期")
                     DatePicker("日期", selection: $date, displayedComponents: .date)
@@ -90,7 +87,7 @@ struct ObservationEvidenceView: View {
                 .buttonStyle(.borderless)
             }
         }
-        .safeAreaPadding(.bottom, 80) // Keep final controls above the root's floating tab bar.
+        .safeAreaPadding(.bottom, 80)
         .navigationTitle("定位证据")
         .navigationBarTitleDisplayMode(.inline)
         .overlay { if loading { ProgressView() } }

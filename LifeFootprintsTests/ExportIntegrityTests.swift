@@ -65,7 +65,6 @@ final class ExportIntegrityTests: XCTestCase {
             _ = try await cancelled.value
             XCTFail("A cancelled export must not publish a file")
         } catch is CancellationError {
-            // Expected.
         }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 1)
     }

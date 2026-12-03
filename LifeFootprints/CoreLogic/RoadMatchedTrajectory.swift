@@ -41,7 +41,6 @@ public struct RoadPointAttachment: Codable, Equatable, Sendable {
     }
 }
 
-/// 可删除、可重建的显示派生数据。测量坐标、时间与统计数据仍以 TrajectoryPoint 为准。
 public struct RoadMatchedSegment: Codable, Equatable, Sendable {
     public let sourceSegmentID: String
     public let status: RoadMatchStatus
@@ -67,8 +66,6 @@ public struct RoadMatchedSegment: Codable, Equatable, Sendable {
         status == .matched && geometry.count >= 2
     }
 
-    /// Insert projected dots as line anchors before interpolation. Their stored
-    /// measurements remain unchanged; dots and curves choose the same geometry.
     public var displayLine: [RoadGeometryCoordinate] {
         guard usesRoadGeometry,
               attachments.allSatisfy({ $0.geometryProgressMeters != nil }) else { return geometry }
@@ -104,7 +101,6 @@ public struct RoadMatchedDisplayGeometry: Equatable, Sendable {
         self.usesRoadGeometry = usesRoadGeometry
     }
 
-    /// 点和线在同一次解析中选择 matched 或 raw，防止点在线外。
     public static func resolve(segment: TrajectorySegment,
                                matched: RoadMatchedSegment?)
         -> RoadMatchedDisplayGeometry {

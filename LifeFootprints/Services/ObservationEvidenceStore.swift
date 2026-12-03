@@ -2,9 +2,6 @@ import CryptoKit
 import Foundation
 import SwiftData
 
-/// The evidence path is opt-in and bounded, and cannot stop the accepted-track writer.
-/// Raw persistence commits before business filtering; a failed commit is never reported
-/// as retained evidence. No expiry or automatic deletion of measurements is performed.
 @MainActor
 final class ObservationEvidenceStore {
     static let shared = ObservationEvidenceStore()
@@ -141,7 +138,6 @@ final class ObservationEvidenceStore {
         refreshContext()
     }
 
-    /// Do not let a cached pending decision overwrite a newly published replay.
     func refreshDecisions(in publishedContainer: ModelContainer) {
         guard container === publishedContainer else { return }
         refreshContext()

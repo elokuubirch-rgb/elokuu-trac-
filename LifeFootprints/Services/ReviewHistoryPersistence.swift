@@ -1,7 +1,6 @@
 import Foundation
 import SwiftData
 
-/// Owns migration, validation and atomic history writes. Contexts never cross executors.
 enum ReviewHistoryPersistence {
     static let legacyKey = "reviewPhotoHistoryV1"
     private static let lock = NSRecursiveLock()
@@ -44,7 +43,6 @@ enum ReviewHistoryPersistence {
         }
     }
 
-    /// Restore staging owns the save/rollback boundary; an empty backup also completes migration.
     static func replace(_ history: [String: ReviewHistoryEntry], in context: ModelContext,
                         at date: Date = Date()) throws {
         try validate(history)
@@ -57,8 +55,6 @@ enum ReviewHistoryPersistence {
         context.insert(ReviewHistoryMigrationCheckpoint(completedAt: date))
     }
 
-    /// A backup read may migrate legacy rows. Serialize the complete reset save with it,
-    /// not just the delete calls; the empty checkpoint blocks any later legacy replay.
     static func reset(in context: ModelContext, deletingFacts: () throws -> Void) throws {
         try lock.withLock {
             do {
@@ -89,8 +85,6 @@ enum ReviewHistoryPersistence {
         var checkpoint = FetchDescriptor<ReviewHistoryMigrationCheckpoint>(predicate: #Predicate { $0.key == "legacy-v1" })
         checkpoint.fetchLimit = 1
         guard try context.fetch(checkpoint).isEmpty else { return }
-        // Decode before changing any row. Preserve the legacy blob on failure and after success;
-        // the committed checkpoint is authoritative, including after a cold restore rollback.
         let legacy = try legacyHistory(defaults)
         let existing = try context.fetch(FetchDescriptor<ReviewHistoryRecord>())
         var rows = Dictionary(uniqueKeysWithValues: existing.map { ($0.localIdentifier, $0) })

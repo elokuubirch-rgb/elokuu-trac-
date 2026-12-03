@@ -1,6 +1,5 @@
 import Foundation
 
-/// Versioned interchange schema, intentionally independent of SwiftData's generated schema.
 struct TraceBackupManifest: Codable, Equatable {
     static let currentFormatVersion = 1
     static let currentSchemaVersion = 4
@@ -120,7 +119,6 @@ struct BackupFootprint: Codable {
     }
 }
 
-/// PhotoKit's local identifier is a reference, not a portable copy of the image.
 struct BackupPhoto: Codable {
     let localIdentifier: String
     let latitude: Double

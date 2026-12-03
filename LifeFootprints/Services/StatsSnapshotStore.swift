@@ -1,7 +1,5 @@
 import Foundation
 
-/// A small, rebuildable statistics projection. Statistics must never depend on the
-/// million-point map presentation being resident in memory.
 struct PersistentStatsSnapshot: Codable, Equatable, Sendable {
     struct YearCount: Codable, Equatable, Sendable {
         let year: Int
@@ -50,8 +48,6 @@ struct PersistentStatsLoadResult: Sendable {
     let clustersAreFresh: Bool
 }
 
-/// Stores only a few scalar values and at most five dense areas. The file is an
-/// optimization, not a source of truth, and can always be rebuilt from SwiftData.
 final class StatsSnapshotStore: @unchecked Sendable {
     static let shared = StatsSnapshotStore(url: FileManager.default.urls(
         for: .applicationSupportDirectory, in: .userDomainMask)[0]

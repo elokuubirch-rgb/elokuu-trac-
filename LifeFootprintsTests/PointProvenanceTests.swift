@@ -90,7 +90,6 @@ final class PointProvenanceTests: XCTestCase {
             .appendingPathComponent("point-schema-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        // A legacy fixture really has the pre-evidence five models/eight sections.
         let source = try ModelContainer(for: FootprintPoint.self, PhotoRecord.self, WorkoutRecord.self,
             WorkoutRouteRecord.self, WorkoutRoutePoint.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true))

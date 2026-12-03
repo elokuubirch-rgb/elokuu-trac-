@@ -31,8 +31,6 @@ enum LiveTrackFixtureMetrics {
     }
 }
 
-/// Drives the production GPS pipeline and map with deterministic measurements.
-/// Isolated memory only; no fixture points enter the user's recording stores.
 struct LiveTrackFixtureView: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @State private var pipeline = CoreLocationPipeline()
@@ -130,7 +128,6 @@ struct LiveTrackFixtureView: View {
 
     private func step() {
         let index = received
-        // A measured corner, a straight return leg and later a deliberate revisit.
         let north = index < 22 ? Double(index) * 3 : 63
         let east = index < 22 ? 0 : Double(min(index - 21, 22)) * 3
         let returnNorth = index < 44 ? north : max(0, 63 - Double(index - 43) * 3)

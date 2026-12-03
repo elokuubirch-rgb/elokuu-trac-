@@ -1,6 +1,5 @@
 import Foundation
 
-/// SwiftData batch 与轨迹领域之间的轻量值，确保 @Model 生命周期止于单个 fetch page。
 struct WorkoutRoutePointValue {
     let workoutID: String
     let routeID: String?
@@ -13,8 +12,6 @@ struct WorkoutRoutePointValue {
     let course: Double?
 }
 
-/// 每个 Route 的输入必须按 timestamp 升序。它直接构造最终 TrajectoryPoint，避免
-/// 同时常驻 SwiftData models + TrajectorySample + TrajectoryPoint 三份对象。
 final class WorkoutTrajectoryAccumulator {
     private let configuration: TrajectoryBuilderConfiguration
     private let activityByWorkout: [String: String]
@@ -41,8 +38,6 @@ final class WorkoutTrajectoryAccumulator {
         acceptedSampleCount += 1
         guard collectsPoints else { return }
         let point = TrajectoryPoint(
-            // globalIndex 在既有实现中已是读取顺序衍生值，不是持久业务 ID。
-            // 短 ASCII ID 进入 Swift small-string 内联存储，避免 170 万次堆分配。
             id: "w:\(globalIndex)",
             latitude: value.latitude, longitude: value.longitude,
             timestamp: value.timestamp, altitude: value.altitude,
@@ -95,9 +90,6 @@ final class WorkoutTrajectoryAccumulator {
         }.sorted { $0.startTime < $1.startTime }
     }
 
-    /// Route 分批读取后用 k-way merge 恢复 Session 的全局时间顺序；质量、起止
-    /// 时间和 maximumGap 与一次全库 timestamp 排序完全一致，额外内存只与
-    /// Segment 数量相关。
     private func mergedStats(for session: SessionState) -> PointStats {
         let sequences = session.routes.keys.sorted().flatMap { routeID in
             session.routes[routeID]?.segments.map(\.points) ?? []
@@ -215,10 +207,6 @@ final class WorkoutTrajectoryAccumulator {
 
 }
 
-// MARK: - Route point chunk storage prototype
-
-/// 只用于验证未来 SwiftData row -> compact chunk 的空间与读取收益；尚未接入生产模型。
-/// 经纬度使用 1e-7 度、时间使用毫秒，其余测量值使用厘米级定点数后 delta/varint。
 struct RoutePointChunkPrototypeSample: Equatable, Sendable {
     let latitude: Double
     let longitude: Double

@@ -1,14 +1,11 @@
 import SwiftUI
 
-/// 统计页：总览卡片 + 每年足迹 + 足迹最密集的区域
 struct StatsScreen: View {
-    /// 常驻架构：统计页始终挂载；isActive 决定是否允许后台重算密集区域聚类。
     let isActive: Bool
 
     @AppStorage("theme") private var themeRaw = AppTheme.crimson.rawValue
     @State private var snapshots: [FootprintSnapshot] = []
     @State private var cachedStats = FootprintStats()
-    /// 密集区域聚类：后台重算后缓存，body 零重活（P0）。
     @State private var cachedClusters: [StatsDenseArea] = []
     @State private var hasSummary = false
     @State private var statsRefreshing = true
@@ -198,8 +195,6 @@ struct StatsScreen: View {
         scheduleClustersRebuild()
     }
 
-    /// Read a tiny projection from disk. A stale projection remains visible while the
-    /// map pipeline refreshes it, so switching tabs never flashes back to zero.
     private func loadPersistentSnapshot() {
         persistentLoadGeneration += 1
         let generation = persistentLoadGeneration
@@ -244,7 +239,6 @@ struct StatsScreen: View {
         }
     }
 
-    /// 聚类结果按持久数据 revision 复用；并发 consumer 共用同一个后台 task。
     private func scheduleClustersRebuild() {
         guard isActive else { return }
         let revision = DataRevisionStore.snapshot()

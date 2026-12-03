@@ -1,6 +1,5 @@
 import Foundation
 
-/// CSV 解析结果
 public struct CSVParseResult: Sendable {
     public var header: [String] = []
     public var rows: [[String]] = []
@@ -9,7 +8,6 @@ public struct CSVParseResult: Sendable {
     public init() {}
 }
 
-/// 列映射（索引从 0 开始；nil = 不导入该列）
 public struct ColumnMapping: Equatable, Sendable {
     public var latIndex: Int?
     public var lonIndex: Int?
@@ -28,7 +26,6 @@ public struct ColumnMapping: Equatable, Sendable {
     }
 }
 
-/// 极简 CSV 解析器：支持引号、"" 转义、CRLF、UTF-8 BOM
 public enum CSVParser {
 
     public static func parse(_ text: String) -> CSVParseResult {
@@ -36,10 +33,6 @@ public enum CSVParser {
         var field = ""
         var row: [String] = []
         var inQuotes = false
-        // 注意：必须按 UnicodeScalar 迭代，不能用 String 的 Character——
-        // Unicode 把 CRLF 视为单个字素簇（grapheme cluster），Character 会把
-        // \r\n 打包成一个字符，导致 \r 与 \n 的 case 都无法命中。
-        // 直接使用迭代器，避免 12MB CSV 被复制成一个百 MB 级 UnicodeScalar 数组。
         var iterator = text.unicodeScalars.makeIterator()
         var current = iterator.next()
         if current?.value == 0xFEFF { current = iterator.next() }
@@ -62,19 +55,19 @@ public enum CSVParser {
                 continue
             }
             switch s.value {
-            case 34: // "
+            case 34:
                 inQuotes = true
                 current = iterator.next()
-            case 44: // ,
+            case 44:
                 row.append(field)
                 field = ""
                 current = iterator.next()
-            case 10: // \n
+            case 10:
                 row.append(field)
                 field = ""
                 finishRow(&result, &row)
                 current = iterator.next()
-            case 13: // \r
+            case 13:
                 row.append(field)
                 field = ""
                 finishRow(&result, &row)
@@ -111,7 +104,6 @@ public enum CSVParser {
         row = []
     }
 
-    /// 首行是否为表头（列名「包含」关键词即认定，兼容 latitude/longitude/dataTime 等变体）
     private static func looksLikeHeader(_ row: [String]) -> Bool {
         let keywords = ["lat", "lon", "lng", "time", "date", "经度", "纬度", "时间", "日期"]
         return row.contains { cell in
@@ -120,11 +112,8 @@ public enum CSVParser {
         }
     }
 
-    /// 时间解析：ISO8601 + 常见格式 + Unix 时间戳（秒/毫秒）。
-    /// DateFormatter 走缓存（创建成本高，14 万行逐条新建会慢到不可用），NSLock 保护跨线程。
     public static func parseDate(_ s: String) -> Date? {
         let t = s.trimmingCharacters(in: .whitespaces)
-        // Unix 时间戳：秒（1e9~4.2e9）或毫秒（1e12~4.2e15）
         if let n = Double(t) {
             if (1_000_000_000...4_200_000_000).contains(n) {
                 return Date(timeIntervalSince1970: n)
@@ -140,9 +129,6 @@ public enum CSVParser {
         return nil
     }
 
-    // MARK: - 智能列映射（表头关键词 + 数据嗅探）
-
-    /// 表头关键词映射（中英文常见列名）
     public static func headerMapping(_ header: [String]) -> ColumnMapping {
         func find(_ keys: [String]) -> Int? {
             header.firstIndex { cell in
@@ -156,7 +142,6 @@ public enum CSVParser {
             nameIndex: find(["name", "title", "city", "地点", "名称", "城市", "地址", "位置"]))
     }
 
-    /// 数据嗅探：无表头/表头不认识时，按列数据特征识别（范围/类型统计）
     public static func sniffMapping(_ result: CSVParseResult) -> ColumnMapping {
         let sample = Array(result.rows.prefix(200))
         guard !sample.isEmpty, let width = sample.map({ $0.count }).max(), width > 0 else {
@@ -192,19 +177,16 @@ public enum CSVParser {
             }
         }
 
-        // 数值占比 ≥80% 视为数值列（容忍个别脏行）
         func mostlyNumeric(_ i: Int) -> Bool {
             nonEmptyCount[i] > 0 && Double(numericCount[i]) >= Double(nonEmptyCount[i]) * 0.8
         }
         func validLat(_ i: Int) -> Bool { mostlyNumeric(i) && minV[i] >= -90 && maxV[i] <= 90 && minV[i] != maxV[i] }
         func validLon(_ i: Int) -> Bool { mostlyNumeric(i) && minV[i] >= -180 && maxV[i] <= 180 && minV[i] != maxV[i] }
-        // 中国范围优先（一生足迹等国内 App 的数据几乎都落在国内）
         let chinaLat = (0..<width).filter { validLat($0) && minV[$0] >= 3 && maxV[$0] <= 54 }
         let chinaLon = (0..<width).filter { validLon($0) && minV[$0] >= 73 && maxV[$0] <= 136 }
 
         var lat = chinaLat.first ?? (0..<width).filter(validLat).first
         var lon = chinaLon.first ?? (0..<width).filter(validLon).first
-        // 冲突处理：同一列不能既当纬度又当经度
         if let a = lat, let b = lon, a == b {
             let others = (0..<width).filter { $0 != a && (validLat($0) || validLon($0)) }
             if others.isEmpty {
@@ -236,7 +218,6 @@ public enum CSVParser {
         return ColumnMapping(latIndex: lat, lonIndex: lon, timeIndex: time, nameIndex: name)
     }
 
-    /// 智能映射：表头优先，缺失部分用数据嗅探补齐
     public static func smartMapping(_ result: CSVParseResult) -> ColumnMapping {
         var m = headerMapping(result.header)
         if m.latIndex == nil || m.lonIndex == nil || m.timeIndex == nil {
@@ -256,7 +237,6 @@ public enum CSVParser {
     ]
 }
 
-/// 线程安全的日期格式缓存
 final class DateFormatCache {
     static let shared = DateFormatCache()
     private let lock = NSLock()
@@ -286,18 +266,16 @@ final class DateFormatCache {
 }
 
 extension CSVParseResult {
-    /// 按映射把行转换为足迹草稿；非法坐标行跳过并计数
     public func mapPoints(_ mapping: ColumnMapping) -> (points: [FootprintDraft], skipped: Int) {
         let result = validatedPoints(mapping)
         return (result.points, result.issues.count)
     }
 
-    /// Missing/invalid measurement times are never replaced with the import time.
     public func validatedPoints(_ mapping: ColumnMapping) -> CSVMappingResult {
         var result = CSVMappingResult()
         guard error == nil else { return result }
         for (index, row) in rows.enumerated() {
-            let rowNumber = index + 1 // Data row, excluding the optional header.
+            let rowNumber = index + 1
             guard let latIdx = mapping.latIndex, row.indices.contains(latIdx),
                   let lonIdx = mapping.lonIndex, row.indices.contains(lonIdx),
                   let lat = Double(row[latIdx].trimmingCharacters(in: .whitespaces)),
@@ -336,7 +314,6 @@ extension CSVParseResult {
 }
 
 extension CSVParseResult {
-    /// Raw, timed observations for diagnosis. No coordinate conversion is performed here.
     public func coordinateObservations(_ mapping: ColumnMapping,
                                        limit: Int = 2_000) -> [TimedCoordinateObservation] {
         guard error == nil, let latIndex = mapping.latIndex,

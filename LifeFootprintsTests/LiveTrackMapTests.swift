@@ -40,7 +40,6 @@ final class LiveTrackMapTests: XCTestCase {
         coordinator.parent.liveTrack = .init(revision: 2, points: points)
         coordinator.updateLiveTrack(on: map)
         XCTAssertTrue(presentation.animator.isRunning)
-        // Simulates a five-point correction replacing one provisional anchor.
         points[1] = snapshot(3).points[2]
         coordinator.parent.liveTrack = .init(revision: 3, points: points)
         coordinator.updateLiveTrack(on: map)
@@ -143,7 +142,6 @@ final class LiveTrackMapTests: XCTestCase {
         let activity = MapRenderActivity()
         let presentation = LiveTrackMapPresentation(mapView: map, activity: activity)
         let points = snapshot(512).points
-        // Actual renderer preparation, coordinate conversion and invalidation at maximum capacity.
         for revision in 1...200 {
             presentation.update(.init(revision: UInt64(revision), points: points), system: .gcj02,
                 color: .systemOrange, showDots: true, showLines: true, reduceMotion: true,

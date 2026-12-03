@@ -112,7 +112,6 @@ final class TraceBackupTests: XCTestCase {
             _ = try await cancelled.value
             XCTFail("Cancelled backup must not publish a file")
         } catch is CancellationError {
-            // Expected.
         }
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }

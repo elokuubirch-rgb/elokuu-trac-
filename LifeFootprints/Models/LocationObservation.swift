@@ -1,7 +1,6 @@
 import Foundation
 import SwiftData
 
-/// Immutable measurement payload. Processing updates only the separate decision model.
 @Model
 final class LocationObservation {
     @Attribute(.unique) var observationID: String
@@ -21,7 +20,6 @@ enum ObservationDisposition: String, Codable, CaseIterable {
     case pending, accepted, excluded
 }
 
-/// One latest algorithm decision per measurement, not an unbounded reprocessing history.
 @Model
 final class LocationProcessingDecision {
     @Attribute(.unique) var observationID: String
@@ -45,8 +43,6 @@ final class LocationProcessingDecision {
     }
 }
 
-/// Derived capacity ledger, committed in the same transaction as each raw observation.
-/// Restore rebuilds it from records; it is not an independent measurement or backup fact.
 @Model
 final class ObservationCapacityLedger {
     @Attribute(.unique) var ledgerID: String

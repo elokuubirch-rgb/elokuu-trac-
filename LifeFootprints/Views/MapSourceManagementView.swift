@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// 类似文件夹的自定义地图源管理页：导入、多选、批量删除。
 struct MapSourceManagementView: View {
     @AppStorage("mapType") private var mapTypeRaw = "standard"
     @State private var sources: [CustomMapSource] = []

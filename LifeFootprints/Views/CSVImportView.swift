@@ -1,7 +1,6 @@
 import SwiftUI
 import SwiftData
 
-/// CSV 导入页：列映射（常见表头自动识别）+ 预览 + 后台导入（支持十万级数据）
 struct CSVImportView: View {
     let result: CSVParseResult
     let importToken: LocalImportCoordinator.Token
@@ -181,7 +180,6 @@ struct CSVImportView: View {
         }
     }
 
-    /// 后台导入：mapPoints（纯计算）+ 入库（后台 ModelContext）全部离开主线程
     private func importNow() {
         guard !importing, let lat = mapping.latIndex, let lon = mapping.lonIndex,
               mapping.timeIndex != nil else { return }

@@ -1,8 +1,6 @@
 import Foundation
 import SwiftData
 
-/// 照片地理绑定：一张带 GPS 的照片 = 一个可探索的记忆点（文档 §9/§11）
-/// regionState: 0=未逆地理 1=已完成 2=失败；thumbState: 0=未生成缩略图 1=已完成
 @Model
 final class PhotoRecord {
     var localIdentifier: String
@@ -10,7 +8,6 @@ final class PhotoRecord {
     var longitude: Double
     var timestamp: Date
     var altitude: Double
-    /// 截屏等资源通常没有 GPS；它们仍参与全局回顾，但不能进入地图定位流程。
     var hasLocation: Bool = true
 
     var countryName: String?
@@ -35,7 +32,6 @@ final class PhotoRecord {
         self.thumbState = thumbnailPath == nil ? 0 : 1
     }
 
-    /// 该照片在某层级下的区域名（nil = 尚未逆地理或无该级）
     func regionName(at level: String) -> String? {
         switch level {
         case RegionLevel.country: return countryName

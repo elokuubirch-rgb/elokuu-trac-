@@ -23,7 +23,6 @@ final class BackgroundLocationLifecycleTests: XCTestCase {
 
     func testRecordingAllowsBackgroundDeliveryBeforeFirstStartAndAcrossSceneChanges() throws {
         try withService { service, standard, wake in
-            // This is also the launch path before any SwiftUI scene has appeared.
             service.restoreBackgroundMonitoring()
             XCTAssertEqual(standard.backgroundDeliveryAtStart, [true])
             XCTAssertFalse(standard.pausesLocationUpdatesAutomatically)
@@ -75,7 +74,6 @@ final class BackgroundLocationLifecycleTests: XCTestCase {
     func testForegroundPolicyAndRealCallbackPublishImmediatelyWithoutPersistenceBatch() throws {
         try withService { service, standard, _ in
             service.restoreBackgroundMonitoring()
-            // Low-power resume directives must not undo the foreground density.
             XCTAssertEqual(standard.desiredAccuracy, kCLLocationAccuracyBest)
             XCTAssertEqual(standard.distanceFilter, 3)
             let now = Date()

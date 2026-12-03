@@ -1,7 +1,5 @@
 import Foundation
 
-/// An outing may contain several recorded segments. Grouping them does not imply that
-/// the unobserved path between two segments is known.
 public struct RecordedActivity: Equatable, Sendable {
     public let id: String
     public let source: TrajectorySource
@@ -11,8 +9,6 @@ public struct RecordedActivity: Equatable, Sendable {
     public let endTime: Date
 }
 
-/// A short, plausible interruption that may be filled only after road geometry is
-/// validated. The original measurements are never changed.
 public struct ActivityRoadBridge: Equatable, Sendable {
     public let id: String
     public let activityID: String
@@ -72,7 +68,6 @@ public enum RecordedActivityPlanner {
         var bridges: [ActivityRoadBridge] = []
         var decisions: [ActivityBoundaryDecision] = []
 
-        // Explicit workout and imported sessions already carry their own boundary.
         for trajectory in trajectories where trajectory.source != .coreLocation {
             if let since, trajectory.endTime < since { continue }
             activities.append(RecordedActivity(
@@ -226,8 +221,6 @@ public enum RecordedActivityPlanner {
         return 16
     }
 
-    /// Conservative movement hypothesis, not a sensor-confirmed activity label.
-    /// A single fast fix, poor accuracy, or mixed modes must remain unknown.
     public static func inferredActivityType(points: [TrajectoryPoint]) -> String? {
         let observations = points.suffix(20).filter {
             guard let speed = $0.speed, let accuracy = $0.horizontalAccuracy else { return false }
@@ -248,7 +241,6 @@ public enum RecordedActivityPlanner {
             mode = "walking"
             supporting = speeds.filter { $0 < 3 }.count
         } else {
-            // Running and cycling overlap; speed alone cannot identify either.
             return nil
         }
         guard Double(supporting) / Double(speeds.count) >= 0.8 else { return nil }

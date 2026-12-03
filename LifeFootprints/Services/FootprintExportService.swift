@@ -1,8 +1,6 @@
 import Foundation
 import SwiftData
 
-/// CSV exports accepted measurements only. Raw/filtered evidence belongs to the full
-/// native backup, and must not silently become mileage or measured trajectory points.
 enum FootprintExportService {
     static let pageSize = 2_000
 

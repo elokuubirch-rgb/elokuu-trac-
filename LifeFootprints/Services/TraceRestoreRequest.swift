@@ -21,8 +21,6 @@ enum TraceRestoreRequest {
         store.deletingLastPathComponent().appendingPathComponent("Trace-restore-request", isDirectory: true)
     }
 
-    /// Build and audit a separate database, then seal it using SQLite's snapshot API.
-    /// No live container or preferences are touched, and cancellation never schedules a restore.
     static func prepare(_ backup: URL, in parent: URL = FileManager.default.temporaryDirectory)
         throws -> TraceRestoreCandidate {
         let folder = parent.appendingPathComponent("Trace-restore-candidate-\(UUID().uuidString)", isDirectory: true)

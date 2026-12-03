@@ -1,8 +1,5 @@
 import Foundation
 
-/// Pilot-only provider composition. AMap receives a whole driving trace only
-/// when the launch environment explicitly enables it; MapKit remains the
-/// fallback for unsupported activities and all correction failures.
 struct AMapRoadMatchingProvider: MeasuredTraceGeometryProvider,
     RoadGeometryCandidatesProvider {
     private let traceProvider: any MeasuredTraceGeometryProvider

@@ -3,7 +3,6 @@ import SwiftData
 import UniformTypeIdentifiers
 import UIKit
 
-/// 设置只负责配置与维护入口；数据规模和来源统计留给 Statistics。
 struct SettingsScreen: View {
     @Environment(\.modelContext) private var context
     @AppStorage("theme") private var themeRaw = AppTheme.crimson.rawValue
@@ -127,8 +126,6 @@ struct SettingsScreen: View {
             #endif
         }
     }
-
-    // MARK: - Sections
 
     @ViewBuilder
     private var automaticRecordingSection: some View {
@@ -376,8 +373,6 @@ struct SettingsScreen: View {
         }
     }
 
-    // MARK: - Operation UI
-
     @ViewBuilder
     private var operationOverlay: some View {
         if let busyText {
@@ -407,8 +402,6 @@ struct SettingsScreen: View {
             }
         }
     }
-
-    // MARK: - Actions
 
     private func rescan() {
         guard busyText == nil, let token = LocalImportCoordinator.shared.capture() else { return }
@@ -455,7 +448,6 @@ struct SettingsScreen: View {
         }
     }
 
-    /// 开启自动同步时沿用既有授权与首次同步流程；关闭时停掉 HealthKit observer。
     private func updateHealthAutomaticSync(_ enabled: Bool) {
         healthAutomaticSync = enabled
         if enabled {
@@ -599,7 +591,6 @@ struct SettingsScreen: View {
                         message: ImportFeedback.text("No valid CSV rows. Check the file and quoted fields."))
                     return
                 }
-                // Always preview the time mapping before any persistent mutation.
                 csvImport = CSVImportPresentation(result: parsed, token: token)
             }
         }

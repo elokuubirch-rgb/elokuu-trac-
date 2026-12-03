@@ -1,6 +1,5 @@
 import Foundation
 
-/// 接受测量点不等于有连续路径证据。只决定断线，不删除点或生成坐标。
 public enum TrackConnectionPolicy {
     public static let maximumContinuousInterval: TimeInterval = 30
     public static let maximumContinuousDistance: Double = 5_000
@@ -32,9 +31,6 @@ public enum TrackConnectionPolicy {
             && distance.isFinite && distance >= 0 && distance <= maximumContinuousDistance
     }
 
-    /// A longer gap is continuous only when it comes from standard updates and
-    /// both endpoints provide good moving evidence. Ambiguous and recovery-only
-    /// sources retain the conservative 30-second behavior.
     public static func permitsConnection(source: LocationSampleSource,
                                          elapsed: TimeInterval, distance: Double,
                                          evidence: Evidence) -> Bool {
@@ -48,9 +44,6 @@ public enum TrackConnectionPolicy {
               max(evidence.previousAccuracy, evidence.currentAccuracy) <= 35 else {
             return false
         }
-        // Unknown motion is not itself a break when two independent system speed
-        // measurements agree with the endpoint displacement. A confirmed stationary
-        // state, missing speed, recovery source, or contradictory evidence still breaks.
         let consistentSpeed: Bool
         if evidence.motionState == .unknown, let previous = evidence.previousSystemSpeed,
            previous.isFinite, (0.8...70).contains(previous),

@@ -13,7 +13,6 @@ public struct CustomMapSource: Codable, Hashable, Identifiable, Sendable {
     public var minimumZoom: Int
     public var maximumZoom: Int
     public var attribution: String
-    /// nil means the source did not declare a geographic coordinate reference system.
     public var coordinateReferenceSystem: CoordinateReferenceSystem?
 
     public init(id: UUID = UUID(), name: String, urlTemplate: String,
@@ -32,7 +31,6 @@ public struct CustomMapSource: Codable, Hashable, Identifiable, Sendable {
 }
 
 public enum CustomMapSourceValidator {
-    /// 返回 nil 表示可安全作为通用 XYZ/TMS 源使用。
     public static func validationError(for source: CustomMapSource) -> String? {
         guard !source.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return "请填写地图源名称"

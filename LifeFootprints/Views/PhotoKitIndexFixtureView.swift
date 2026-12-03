@@ -4,8 +4,6 @@ import SwiftData
 import Photos
 import UIKit
 
-/// An explicitly selected, in-memory UI-test surface. Never compiled into a
-/// physical-device build. Only its own newly created tile can be edited/deleted.
 struct PhotoKitIndexFixtureView: View {
     let container: ModelContainer
     @State private var source = SystemPhotoLibrarySource()

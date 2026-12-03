@@ -97,7 +97,6 @@ struct RestoreBackupView: View {
                 if Task.isCancelled { try? FileManager.default.removeItem(at: prepared.directory) }
                 else { candidate = prepared }
             } catch is CancellationError {
-                // Cancellation keeps the current store untouched.
             } catch { self.error = error.localizedDescription }
             isPreparing = false
             preparation = nil

@@ -16,7 +16,6 @@ public enum LiveRecordingState: Equatable, Sendable {
     }
 }
 
-/// A display projection of real measurements. Pending points are never saved by this buffer.
 public struct LiveTrackPoint: Equatable, Sendable {
     public let measurement: TrackCandidate
     public let segment: UInt64
@@ -30,7 +29,6 @@ public struct LiveTrackPoint: Equatable, Sendable {
     }
 }
 
-/// Exact measurement matching without adding per-point metadata to the large history cache.
 public struct LiveTrackMeasurementKey: Hashable, Sendable {
     private let latitude: Double
     private let longitude: Double
@@ -56,8 +54,6 @@ public struct LiveTrackSnapshot: Equatable, Sendable {
         .init(revision: revision, points: points.filter { includes($0.measurement.timestamp) })
     }
 
-    /// Called only after history's replacement geometry has become visible.
-    /// Keep one shared anchor per seam, using the same road attachment as history.
     public func handingOff(to history: [LiveTrackMeasurementKey: CoordinateValue]) -> Self {
         var remaining: [LiveTrackPoint] = []
         for index in points.indices {

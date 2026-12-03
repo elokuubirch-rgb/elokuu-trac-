@@ -1,6 +1,5 @@
 import Foundation
 
-/// 未入库的足迹点（纯值类型，可被解析器 / 扫描器生成，与 UI 无关）
 public struct FootprintDraft: Codable, Equatable, Sendable {
     public var latitude: Double
     public var longitude: Double
@@ -14,7 +13,6 @@ public struct FootprintDraft: Codable, Equatable, Sendable {
     public var horizontalAccuracy: Double?
     public var speed: Double?
     public var course: Double?
-    /// Coordinate values exactly as supplied by the source before normalization.
     public var rawLatitude: Double
     public var rawLongitude: Double
     public var sourceCoordinateSystem: CoordinateReferenceSystem
@@ -22,12 +20,10 @@ public struct FootprintDraft: Codable, Equatable, Sendable {
     public var captureID: String?
     public var receivedAt: Date?
     public var captureChannelRaw: String?
-    /// System measurement, distinct from the processed/derived `speed`.
     public var observedSpeed: Double?
     public var verticalAccuracy: Double?
     public var processingVersion: String?
     public var processingConfidence: Double?
-    /// Compatibility hint for a v1 spool whose already-committed rows had no stable identity.
     public var legacyJournalReplay: Bool?
 
     public init(latitude: Double, longitude: Double, timestamp: Date, source: String,
@@ -70,7 +66,6 @@ public struct FootprintDraft: Codable, Equatable, Sendable {
     public var wasCoordinateTransformed: Bool { coordinateTransformVersion != nil }
 }
 
-/// 数据来源标识（rawValue 作为持久化字符串）
 public enum FootprintSource: String {
     case photo
     case csv

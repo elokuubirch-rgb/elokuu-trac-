@@ -1,8 +1,5 @@
 import Foundation
 
-/// 路线边界和来源在同一 segment 的大量点之间完全相同。把这部分不可变语义
-/// 独立出来共享，避免每个点都内联保存五个 16-byte String / Optional<String>。
-/// 所有公开读取属性仍返回原值，值相等语义不变。
 final class FootprintSnapshotMetadata: Sendable {
     let source: String
     let trajectoryID: String?
@@ -59,8 +56,6 @@ struct FootprintSnapshotMetadataKey: Hashable, Sendable {
     let suppressedBySource: String?
 }
 
-/// 单次 snapshot materialization 使用的局部驻留池；生命周期不超过构建任务，
-/// 但已生成的快照会继续强持有实际使用到的少量 metadata。
 struct FootprintSnapshotMetadataPool {
     private var values: [FootprintSnapshotMetadataKey: FootprintSnapshotMetadata] = [:]
 
@@ -90,20 +85,16 @@ struct FootprintSnapshotMetadataPool {
     }
 }
 
-/// 足迹点轻量快照：后台线程一次性物化，UI 只消费值类型（避免 SwiftData 主线程逐行 fault）。
-/// 坐标和时间仍内联；重复的来源/路线边界通过不可变 metadata 共享。
 public struct FootprintSnapshot: Equatable, Sendable {
     public let lat: Double
     public let lon: Double
     public let t: Date
     private let metadata: FootprintSnapshotMetadata
 
-    /// 数据来源（health/gps 为路线点，线层全量保留——线路优先级）
     public var source: String { metadata.source }
     public var trajectoryID: String? { metadata.trajectoryID }
     public var sessionID: String? { metadata.sessionID }
     public var segmentID: String? { metadata.segmentID }
-    /// 原始点仍保留在统计中；重复来源只从点/线显示层排除。
     public var isSuppressedDuplicate: Bool { metadata.isSuppressedDuplicate }
     public var suppressedBySource: String? { metadata.suppressedBySource }
 
@@ -142,7 +133,6 @@ public struct FootprintSnapshot: Equatable, Sendable {
     }
 }
 
-/// 快照版统计（纯整数运算，可在后台线程安全执行）
 public func snapshotStats(_ snaps: [FootprintSnapshot]) -> (count: Int, distanceKM: Double, activeDays: Int, first: Date?, last: Date?) {
     let sorted = snaps.sorted { $0.t < $1.t }
     var days = Set<Int>()

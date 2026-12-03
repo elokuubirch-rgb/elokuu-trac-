@@ -2,7 +2,6 @@ import SwiftUI
 import Photos
 import SwiftData
 
-/// 首次启动权限按固定顺序完成，避免多个系统授权弹窗相互覆盖。
 struct OnboardingView: View {
     private enum PermissionStep: Int {
         case location

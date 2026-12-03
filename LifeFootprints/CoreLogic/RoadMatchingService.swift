@@ -23,7 +23,6 @@ public enum RoadGeometryProviderError: Error {
     case noRoute
 }
 
-/// 默认不联网。产品选择并授权道路数据提供方后，通过初始化注入实现。
 public struct UnavailableRoadGeometryProvider: RoadGeometryProvider {
     public init() {}
 
@@ -93,9 +92,6 @@ public actor RoadMatchingService {
         return result
     }
 
-    /// A gap is only drawn when its road geometry passes the same point and
-    /// detour validation as a recorded segment. Activity membership alone is
-    /// never enough to create a line.
     public func matchRoadBridges(_ bridges: [ActivityRoadBridge], since: Date)
         async -> [String: RoadMatchedSegment] {
         let candidates = bridges.filter { $0.endTime >= since }
@@ -165,9 +161,6 @@ public actor RoadMatchingService {
                     return corrected
                 }
             } catch {
-                // The measured-trace service is an optional enhancement. Continue
-                // through the existing pair-routing path so its local/provider
-                // fallback remains available when correction cannot be used.
             }
         }
         let anchors = anchorPoints(segment.points)
@@ -239,9 +232,6 @@ public actor RoadMatchingService {
     }
 }
 
-/// Selects among provider routes using every measured point in the anchor span.
-/// This remains a display-only derived decision; final validation still decides
-/// whether any road geometry is safe to show.
 public enum RoadGeometryCandidateSelector {
     public static func select(candidates: [[RoadGeometryCoordinate]],
                               observations: [TrajectoryPoint])
@@ -256,7 +246,6 @@ public enum RoadGeometryCandidateSelector {
     private static func score(_ geometry: [RoadGeometryCoordinate],
                               observations: [TrajectoryPoint]) -> Double {
         guard let first = observations.first, let last = observations.last else { return length(geometry) }
-        // 线段只算一次；原来每个观测点都重建一遍整条线段数组。
         let segments = geometrySegments(geometry)
         let displacement = observations.reduce(0.0) { total, point in
             var nearest = Double.infinity

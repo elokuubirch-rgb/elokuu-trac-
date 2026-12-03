@@ -19,7 +19,6 @@ public struct RemovedCandidate: Equatable, Sendable {
     }
 }
 
-/// 只有此值类型允许进入自动轨迹持久化。
 public struct FinalizedTrackPoint: Equatable, Sendable {
     public let candidateID: UUID
     public let coordinate: CLLocationCoordinate2D
@@ -99,7 +98,6 @@ public enum TrackCorrectionOutput: Equatable, Sendable {
     }
 }
 
-/// 小滑动窗口二次纠错。只删除有前后文证据的点，不插值、不制造坐标。
 public final class TrackWindowCorrector: @unchecked Sendable {
     private var candidates: [TrackCandidate] = []
 
@@ -154,14 +152,12 @@ public final class TrackWindowCorrector: @unchecked Sendable {
         return finalizeOldest()
     }
 
-    /// 窗口尾部没有足够未来证据，flush 必须全部 KEEP。
     public func flush() -> [FinalizedTrackPoint] {
         let result = candidates.map(finalize)
         candidates.removeAll(keepingCapacity: true)
         return result
     }
 
-    /// 调用方必须先 flush。此方法只负责确保不跨 Segment 共用窗口。
     public func resetForNewSegment() {
         candidates.removeAll(keepingCapacity: true)
     }

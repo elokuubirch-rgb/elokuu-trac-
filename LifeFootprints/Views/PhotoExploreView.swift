@@ -5,17 +5,11 @@ import PhotosUI
 import CoreLocation
 import SwiftData
 
-/// 页面级照片显示模式：Map 预览 / 回顾 / 全屏照片页共用同一组件，
-/// 通过参数区分页面行为，避免「为某一页修复而意外改变另一页」。
 enum PhotoDisplayMode {
-    /// 完整显示照片（保持比例，不裁切）——所有“查看照片”入口的默认行为。
     case fit
-    /// 铺满裁切——保留给未来需要沉浸铺满的入口。
     case fill
 }
 
-/// 照片浏览页只允许根 GeometryReader 计算一次布局。照片比例只参与 mediaRect 内的
-/// Aspect Fit，不能反向改变顶部、底部或相邻卡片的位置。
 private struct PhotoReviewLayoutMetrics {
     let screenSize: CGSize
     let safeTop: CGFloat
@@ -49,12 +43,6 @@ private struct PhotoReviewLayoutMetrics {
     private var isLandscape: Bool { screenSize.width > screenSize.height }
 }
 
-/// 堆叠式照片卡牌探索视图（设计稿还原）
-/// 背景 #101114 · 卡片 #1C1D20 · 强调 #FF7A45
-/// 页面严格分为三个物理解耦层：
-/// 1. Background Layer：全屏模糊氛围，永远铺满物理窗口，零 swipe 位移；
-/// 2. Media Layer：固定全屏 media viewport，照片自身在 viewport 内 fit，换图 viewport 零跳动，上下绝对对称居中；
-/// 3. Fixed Chrome Layer：返回按钮、进度条、底部地点胶囊绝对锚定在安全区导轨，常驻显示，与照片尺寸零耦合。
 struct PhotoExploreView: View {
     private static var activeKeyWindow: UIWindow? {
         UIApplication.shared.connectedScenes
@@ -65,30 +53,22 @@ struct PhotoExploreView: View {
 
     @Bindable var session: ExploreSession
     let theme: AppTheme
-    /// 常驻架构：探索页被其他 Tab 覆盖时保持挂载；置为 false 时立即停掉 Live 播放。
     var isActive = true
     var showsDismissButton = true
-    /// 页面级显示模式（默认完整显示）
     var displayMode: PhotoDisplayMode = .fit
     var onShowLocation: ((PhotoRecord) -> Void)?
     var onFinishLocationReview: (() -> Void)?
     var onExitReview: (() -> Void)?
     var onDismissRequested: (() -> Void)?
-    /// 全局三组回顾：「再来一组」直接切到 Session 下一组（由 ReviewTabView 提供）。
     var onNextGroup: (() -> Void)?
-    /// 确认删除成功：Global Review 原子换到下一组；Map Review 由 session 自己换批。
     var onConfirmedDeletion: (() -> Void)?
 
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
-    /// 异步加载的卡片图（文件缺失时 PH 即时取图，key=localIdentifier）
     @State private var asyncImages: [String: UIImage] = [:]
-    /// 背景只保存降采样版本，避免对屏幕级照片持续实时模糊。
     @State private var backgroundImages: [String: UIImage] = [:]
-    /// 上一张已就绪的背景图：新照片背景未加载完时兜底，保证背景连续不闪黑。
     @State private var lastAmbientImage: UIImage?
     #if DEBUG
-    /// 帧诊断节流：stage/photo/badge 帧信息变化时才写一次日志（供真机拉取 map_debug.txt 核对）。
     private static var lastPhotoFrameLog = ""
     #endif
     @State private var highResolutionIDs: Set<String> = []
@@ -98,7 +78,6 @@ struct PhotoExploreView: View {
     @State private var deletionInProgress = false
     @State private var deletionErrorMessage: String?
 
-    // 设计稿色板
     private let screenBG = Color(red: 0x10 / 255, green: 0x11 / 255, blue: 0x14 / 255)
     private let cardBG = Color(red: 0x1C / 255, green: 0x1D / 255, blue: 0x20 / 255)
     private let textSecondary = Color(red: 0x9C / 255, green: 0xA3 / 255, blue: 0xAF / 255)
@@ -107,7 +86,6 @@ struct PhotoExploreView: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-            // Layer 1: Background Layer（全屏铺满背景，不参与任何位移）
             ambientPhotoBackground()
                 .id(session.batchID)
                 .frame(width: geo.size.width, height: geo.size.height)
@@ -124,12 +102,7 @@ struct PhotoExploreView: View {
                     .zIndex(1)
             }
 
-            // Layer 2 & 3 只共享同一个屏幕几何数据，彼此不参与布局分配。
-            // GeometryReader 扩展到物理屏幕：media viewport 永远等于 screen bounds，
-            // safeAreaInsets 只用来锚定 fixed chrome。
             Group {
-                // X 轴只使用当前页面的 local width。不与 UIScreen 宽度混用，
-                // 避免 fullScreenCover/旋转过渡期两个坐标系宽度不同而整层横移。
                 let physicalBounds = UIScreen.main.bounds.size
                 let screenSize = CGSize(
                     width: geo.size.width,
@@ -137,7 +110,6 @@ struct PhotoExploreView: View {
                 )
                 let isLandscape = screenSize.width > screenSize.height
 
-                // 安全区健壮兜底算法：若 GeometryReader 未能获取到正确的 safeAreaInsets，直接从 keyWindow 获取硬件真实安全区
                 let resolvedSafeTop: CGFloat = {
                     if geo.safeAreaInsets.top > 0 { return geo.safeAreaInsets.top }
                     let top = Self.activeKeyWindow?.safeAreaInsets.top ?? 0
@@ -170,8 +142,6 @@ struct PhotoExploreView: View {
                 let viewportSize = metrics.mediaRect.size
 
                 ZStack {
-                    // Layer 2: 唯一参与 swipe 的层。Previous / Current / Next 始终共用
-                    // 同一 mediaSafeRect，照片和 Live Photo 只在其内做 Aspect Fit。
                     if !session.isTransitioningToNextBatch {
                         PhotoSwipeCardStack(
                             session: session,
@@ -197,14 +167,12 @@ struct PhotoExploreView: View {
                         .id(session.batchID)
                         .frame(width: viewportSize.width, height: viewportSize.height)
                         .reviewFrameProbe("MEDIA")
-                        // mediaSafeRect 水平始终居中，只做不参与布局的垂直渲染位移。
                         .offset(y: metrics.mediaRect.midY - screenSize.height / 2)
                         .zIndex(0)
                     }
                 }
                 .frame(width: screenSize.width, height: screenSize.height)
                 .reviewFrameProbe("FOREGROUND")
-                // Layer 3: alignment overlay 由根屏幕直接锚定，子视图无法改变坐标原点。
                 .overlay(alignment: .top) {
                     if !session.isTransitioningToNextBatch {
                         header(in: metrics.chromeWidth, screenWidth: screenSize.width)
@@ -249,7 +217,6 @@ struct PhotoExploreView: View {
 #endif
             }
 
-            // Overlays
             if case .done = session.phase {
                 doneOverlay
                     .zIndex(10)
@@ -303,7 +270,6 @@ struct PhotoExploreView: View {
             loadPrecisePlaceForCurrentPhoto()
         }
         .onChange(of: session.id) { _, _ in
-            // Global Review 会替换整个 session；先清空旧组瞬时状态，再加载新组首图。
             resetTransientStateForBatchTransition()
             prefetch(from: session.index)
             trimImageCaches(around: session.index)
@@ -339,15 +305,12 @@ struct PhotoExploreView: View {
         }
     }
 
-    /// 是否处于「回顾完毕」完成态（驱动背景退后 + 全屏暗色蒙层 + 完成卡出现）。
     private var isCompletion: Bool {
         if case .review = session.phase { return true }
         return false
     }
 
 #if DEBUG
-    /// 真机诊断只在屏幕几何、当前 asset 或图片实际比例变化时触发。
-    /// 日志同时给出 viewport/card/image/fixed chrome，可直接对比横图、竖图和 Live Photo。
     private func frameDiagnosticID(viewportSize: CGSize,
                                    safeTop: CGFloat,
                                    safeBottom: CGFloat,
@@ -419,11 +382,9 @@ struct PhotoExploreView: View {
     }
 #endif
 
-    /// 当前照片的静态缩略图做低成本色彩延展；不解码/播放 Live Photo，减少切换卡顿。
     @ViewBuilder
     private func ambientPhotoBackground() -> some View {
         ZStack {
-            // 底色：图片未就绪时的连续背景（与模糊层同属唯一主层，无接缝）
             screenBG.ignoresSafeArea()
             if let image = currentAmbientImage {
                 ambientLayer(image)
@@ -436,7 +397,6 @@ struct PhotoExploreView: View {
         .allowsHitTesting(false)
     }
 
-    /// 当前照片的背景图；未就绪时退回上一张（保持背景连续，不闪黑）。
     private var currentAmbientImage: UIImage? {
         guard !session.isTransitioningToNextBatch else { return nil }
         let image = session.currentPhoto.flatMap { backgroundImage(for: $0) }
@@ -464,7 +424,6 @@ struct PhotoExploreView: View {
             ?? photo.thumbnailPath.flatMap(UIImage.init(contentsOfFile:))
     }
 
-    /// 静态 Preview 始终预取 previous/current/next；它独立于 Live 资源，确保滑动不等待播放资源。
     private func prefetch(from index: Int) {
         guard !session.photos.isEmpty else { return }
         let lower = max(0, index - 1)
@@ -476,7 +435,6 @@ struct PhotoExploreView: View {
         Task.detached(priority: .userInitiated) {
             let metadata = PhotoThumbnailGenerator.metadata(localIDs: neighbors.map(\.id))
             await MainActor.run { assetMetadata.merge(metadata) { _, new in new } }
-            // 磁盘缩略图先快速上屏。
             for item in missingImages {
                 if let path = item.path, let image = UIImage(contentsOfFile: path) {
                     let ambient = image.preparingThumbnail(
@@ -491,7 +449,6 @@ struct PhotoExploreView: View {
                     }
                 }
             }
-            // Preview 可从 iCloud 获取，但不会等待 Live Photo 资源。
             await withTaskGroup(of: (String, UIImage?).self) { group in
                 for item in missingImages {
                     group.addTask {
@@ -507,7 +464,6 @@ struct PhotoExploreView: View {
                             asyncImages[id] = image
                             highResolutionIDs.insert(id)
                             backgroundImages[id] = ambient
-                            // 当前照片的背景就绪 → 更新兜底（切组时背景连续）
                             if id == session.currentPhoto?.localIdentifier,
                                let bg = backgroundImages[id] {
                                 lastAmbientImage = bg
@@ -563,7 +519,6 @@ struct PhotoExploreView: View {
         }
     }
 
-    /// 图片缓存只保留 current ± 2 窗口：长会话（大聚类「继续看看」/长时间浏览）不无限累积解码位图。
     private func trimImageCaches(around index: Int) {
         guard !session.photos.isEmpty else { return }
         let clamped = min(max(index, 0), session.photos.count - 1)
@@ -596,7 +551,6 @@ struct PhotoExploreView: View {
         preparedLivePhotos = preparedLivePhotos.filter { keep.contains($0.key) }
     }
 
-    /// Live 资源只为 current ± 1 准备；即使资源在 iCloud，静态 Preview 也已可独立浏览。
     private func prepareAdjacentLivePhotos(around index: Int, targetSize: CGSize) async {
         guard session.photos.indices.contains(index) else { return }
         let priority = [index, index + 1, index - 1]
@@ -608,13 +562,9 @@ struct PhotoExploreView: View {
         }
     }
 
-    // MARK: - 顶栏（绝对几何解耦：左右按钮物理固定两端，中间进度条独立居中，零容器动画）
-
     private func header(in width: CGFloat, screenWidth: CGFloat) -> some View {
         let progressWidth = min(max(screenWidth * 0.40, 96), max(width - 120, 20))
         return ZStack {
-            // 中间进度条：数据源唯一严格绑定 (session.index, session.photos.count)，
-            // 屏蔽外部动画污染，纯 GPU scaleEffect 驱动
             PhotoProgressBar(index: max(0, session.progressIndex - 1), totalCount: session.progressCount)
                 .frame(width: progressWidth)
                 .reviewFrameProbe("PROGRESS")
@@ -623,7 +573,6 @@ struct PhotoExploreView: View {
                 .accessibilityValue(session.progressText)
                 .accessibilityIdentifier("review-progress")
 
-            // 左右按钮：固定在 headerWidth 左右两端，绝对不受中间进度条/文字/照片切换影响
             HStack {
                 if showsDismissButton {
                     Button {
@@ -665,7 +614,6 @@ struct PhotoExploreView: View {
         return assetMetadata[id]?.isLivePhoto == true
     }
 
-    /// Live 状态属于 Fixed Chrome：拖动期间不位移，只在 index commit 后更新。
     private var liveBadge: some View {
         Menu {
             Toggle("自动播放", isOn: Binding(
@@ -694,8 +642,6 @@ struct PhotoExploreView: View {
             .contentShape(Rectangle())
         }
     }
-
-    // MARK: - 底部信息区（卡外独立：地点白 + 时间灰，设计稿，底边绝对恒定）
 
     private var infoBlock: some View {
         Button {
@@ -967,10 +913,6 @@ struct PhotoExploreView: View {
                 Color.white.opacity(0.08).overlay(ProgressView().tint(.white.opacity(0.7)))
             }
         }
-        // The fixed preview window must be established before clipping. If the
-        // frame is applied by the caller after this view's clipShape, a landscape
-        // image's scaled-to-fill width becomes the clipping boundary and can
-        // visibly escape the portrait completion card.
         .frame(width: 164, height: 210)
         .clipped()
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -1074,15 +1016,11 @@ struct PhotoExploreView: View {
 }
 
 #if DEBUG
-/// 回顾页坐标诊断：同时记录节点自身、reviewRoot 和窗口坐标，重点用于识别
-/// “局部 x 正确、共同祖先 global x 错误”的整层位移。
 private struct ReviewFrameProbe: ViewModifier {
     let name: String
 
     func body(content: Content) -> some View {
         content.overlay {
-            // TimelineView 强制在动画 transaction 的每个显示帧重新读取坐标；
-            // 仅 frame 真正变化时 task id 才变化并写日志，避免稳定态刷屏。
             TimelineView(.animation) { _ in
                 GeometryReader { proxy in
                     let local = proxy.frame(in: .local)
@@ -1115,8 +1053,6 @@ private extension View {
     func reviewFrameProbe(_ name: String) -> some View { self }
 }
 #endif
-
-// MARK: - 独立卡片滑动容器（状态与手势隔离，让横向拖动达到纯 GPU Transform）
 
 private struct PhotoSwipeCardStack: View {
     @Bindable var session: ExploreSession
@@ -1277,8 +1213,6 @@ private struct PhotoSwipeCardStack: View {
         let fitted = displayMode == .fill ? stage : Self.fittedSize(aspect: photoAspect, within: stage)
 
         return ZStack {
-            // 实体照片只在固定 viewport 内做 fit/fill。这里不再叠加卡片圆角和阴影，
-            // 避免把照片人为描成一块与氛围背景割裂的矩形。
             ZStack {
                 if let image = asyncImages[photo.localIdentifier] {
                     Image(uiImage: image)
@@ -1307,7 +1241,6 @@ private struct PhotoSwipeCardStack: View {
             }
             .frame(width: fitted.width, height: fitted.height)
             .overlay {
-                // Live Photo 原生播放层与静态图片严格共用完全相同的 frame
                 if front, livePhotoMounted, let livePhoto = preparedLivePhotos[photo.localIdentifier] {
                     LivePhotoPlaybackView(livePhoto: livePhoto, playing: livePhotoPlaying,
                                           muted: activeLiveMuted, onFinished: { livePhotoPlaying = false })
@@ -1523,7 +1456,6 @@ private struct PhotoSwipeCardStack: View {
     }
 }
 
-/// UIKit Live Photo 播放器包装：长按时全幅播放，松手即停止。
 private struct LivePhotoPlaybackView: UIViewRepresentable {
     let livePhoto: PHLivePhoto
     let playing: Bool
@@ -1573,7 +1505,6 @@ private struct LivePhotoPlaybackView: UIViewRepresentable {
     }
 }
 
-/// 快速加载时完全不出现；只有等待超过 180ms 才给出低存在感反馈。
 private struct DelayedPhotoLoadingIndicator: View {
     @State private var visible = false
 
@@ -1590,7 +1521,6 @@ private struct DelayedPhotoLoadingIndicator: View {
     }
 }
 
-/// Label 横排小样式
 struct HStackLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 3) {
@@ -1601,7 +1531,6 @@ struct HStackLabelStyle: LabelStyle {
 }
 
 #if DEBUG
-// MARK: - 诊断层（仅 DEBUG）：全局 frame 日志
 extension View {
     func debugLayer(_ label: String, logFrame: Bool = true) -> some View {
         self
@@ -1618,7 +1547,6 @@ extension View {
     }
 }
 
-/// 帧日志节流器：同一层最多 4Hz，且只在 frame 真正变化时写日志。
 enum DebugFrameTracker {
     private static var lastFrame: [String: CGRect] = [:]
     private static var lastLoggedAt: [String: TimeInterval] = [:]
@@ -1633,9 +1561,6 @@ enum DebugFrameTracker {
     }
 }
 #endif
-
-
-// MARK: - 独立顶部进度条（纯 GPU scale 驱动，绝对屏蔽外层动画事务污染）
 
 private struct PhotoProgressBar: View {
     let index: Int
@@ -1656,8 +1581,6 @@ private struct PhotoProgressBar: View {
                 .animation(.easeOut(duration: 0.20), value: progress)
         }
         .frame(height: 3)
-        // 关键防护：屏蔽任何外层传入的隐式动画事务（如异步图片加载、背景切换等），
-        // 确保进度条动画纯粹且唯一地只随 progress 数值变更而单向平滑过渡！
         .transaction { transaction in
             if transaction.animation != nil {
                 transaction.animation = .easeOut(duration: 0.20)
@@ -1665,8 +1588,6 @@ private struct PhotoProgressBar: View {
         }
     }
 }
-
-// MARK: - 精准进度条诊断日志
 
 enum ProgressTraceLogger {
     private static var lastLoggedDragOffset: CGFloat = -9999

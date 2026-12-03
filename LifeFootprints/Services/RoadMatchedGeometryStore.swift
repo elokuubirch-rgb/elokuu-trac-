@@ -1,9 +1,7 @@
 import Foundation
 
-/// 可删除、可重建的贴路显示缓存。数据修订或算法版本不一致时整份失效。
 final class RoadMatchedGeometryStore: @unchecked Sendable {
     static let shared = RoadMatchedGeometryStore(fileURL: defaultURL())
-    // v3 changes automatic movement inference used to select routing transport.
     static let schemaVersion = 3
 
     private struct Envelope: Codable {

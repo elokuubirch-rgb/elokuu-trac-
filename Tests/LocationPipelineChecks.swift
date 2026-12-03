@@ -1,8 +1,6 @@
 import Foundation
 import CoreLogic
 
-/// Replaces tests of removed traffic-mode/TrackSample APIs without weakening
-/// quality guards. High speed is not itself evidence of an invalid coordinate.
 func runLocationPipelineChecks() {
     let base = Date(timeIntervalSince1970: 1_700_000_000)
     func sample(_ seconds: Double = 0, north: Double = 0, east: Double = 0,
@@ -94,7 +92,6 @@ func runLocationPipelineChecks() {
     check(evaluateQuality(sample(11, north: 100_000_000)) == .reject(.invalidCoordinate),
           "质量门-非法坐标拒绝")
 
-    // Isolated excursions require two-sided evidence rather than a speed cutoff.
     let corrector = TrackWindowCorrector()
     var finalized: [FinalizedTrackPoint] = []
     var removed: [RemovedCandidate] = []

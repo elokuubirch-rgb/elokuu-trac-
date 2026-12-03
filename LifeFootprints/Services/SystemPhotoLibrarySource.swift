@@ -1,8 +1,6 @@
 import Foundation
 import Photos
 
-/// PhotoKit objects never cross the scan seam. One lock serializes change callbacks
-/// and metadata scans; notifications only schedule work after releasing that lock.
 final class SystemPhotoLibrarySource: NSObject, PhotoLibrarySource,
                                       PHPhotoLibraryChangeObserver, @unchecked Sendable {
     private let lock = NSLock()

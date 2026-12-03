@@ -1,8 +1,6 @@
 import Foundation
 import SwiftData
 
-/// Device/library-derived metadata, deliberately excluded from backups. PhotoRecord
-/// remains the historical fact/reference; losing access never deletes that fact.
 @Model final class PhotoLibraryIndexEntry {
     var localIdentifier: String
     var visibilityRaw: String

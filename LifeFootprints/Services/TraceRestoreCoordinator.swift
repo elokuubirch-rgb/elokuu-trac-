@@ -1,7 +1,6 @@
 import Foundation
 import SwiftData
 
-/// Runs only at cold startup, before the app exposes a container to any producer.
 enum TraceRestoreCoordinator {
     enum Step { case installed, userStateApplied, confirmed }
     private struct State: Codable {
@@ -27,7 +26,6 @@ enum TraceRestoreCoordinator {
                     try state.after.apply(to: defaults)
                     try finalize()
                 } else {
-                    // Do not change preferences if the database rollback cannot be completed.
                     try TraceRestoreStoreSwap.recoverIfNeeded(liveStore: live, in: transaction, cleanup: false)
                     try state.before.apply(to: defaults)
                     defaults.set("rolledBack", forKey: "traceRestoreLastOutcome")
@@ -53,7 +51,6 @@ enum TraceRestoreCoordinator {
         try TraceRestoreStoreSwap.stage(preparedStore: request.appendingPathComponent("sealed.store"),
                                         liveStore: live, in: transaction,
                                         userState: JSONEncoder().encode(state))
-        // A consumed request is not retried automatically after an interrupted restore.
         try TraceRestoreRequest.cancel(for: live)
         try TraceRestoreStoreSwap.install(liveStore: live, in: transaction)
         try afterStep?(.installed)
@@ -64,7 +61,6 @@ enum TraceRestoreCoordinator {
         try afterStep?(.userStateApplied)
         try TraceRestoreStoreSwap.confirm(in: transaction, cleanup: false)
         try afterStep?(.confirmed)
-        // Finalization is idempotent, and occurs before any new samples can be accepted.
         try finalize()
         try TraceRestoreStoreSwap.recoverIfNeeded(liveStore: live, in: transaction)
         defaults.set("completed", forKey: "traceRestoreLastOutcome")
@@ -80,8 +76,6 @@ enum TraceRestoreCoordinator {
         let context = ModelContext(container)
         context.autosaveEnabled = false
         guard try context.fetchCount(FetchDescriptor<ReviewHistoryMigrationCheckpoint>()) == 0 else { return }
-        // Requests sealed by V3 have their history in the journal only. Populate the
-        // installed candidate from that payload before confirmation, never live defaults.
         do {
             try ReviewHistoryPersistence.replace(history, in: context)
             try context.save()
