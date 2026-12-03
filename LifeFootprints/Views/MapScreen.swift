@@ -110,8 +110,11 @@ enum SnapshotCache {
     static var monthStarts: [Date] = []
     static var stats: FootprintStats = FootprintStats()
     static var dataRegion: MKCoordinateRegion?
+    /// pointSnapshots 对应的数据版本；切标签页重建后据此判断能否跳过重读足迹。
+    static var pointRevision: MapPointLayerRevision?
 
     static func reset() {
+        pointRevision = nil
         pointSnapshots.removeAll(keepingCapacity: false)
         sourceCounts = FootprintSourceCounts()
         pointSnapshotGeneration += 1
@@ -119,6 +122,23 @@ enum SnapshotCache {
         monthStarts.removeAll(keepingCapacity: false)
         stats = FootprintStats()
         dataRegion = nil
+    }
+}
+
+/// 地图足迹点层由这三个版本号决定；三者都没变时足迹点不需要重读。
+struct MapPointLayerRevision: Equatable, Sendable {
+    let trajectory: Int
+    let place: Int
+    let safety: Int
+}
+
+/// 把轨迹结果交给照片阶段后，调用方不再持有它，便于照片阶段用完即释放内存。
+final class TrajectoryResolutionHandoff: @unchecked Sendable {
+    private var value: TrajectoryResolution?
+    init(_ value: TrajectoryResolution?) { self.value = value }
+    func take() -> TrajectoryResolution? {
+        defer { value = nil }
+        return value
     }
 }
 
@@ -195,6 +215,7 @@ struct MapScreen: View {
     @State private var usesLaunchPreview = false
     @State private var displayedSafetyRevision: Int?
     @State private var displayedTrajectoryRevision: Int?
+    @State private var displayedPlaceRevision: Int?
     @State private var reloadTask: Task<Void, Never>?
     @State private var roadMatchTask: Task<Void, Never>?
     @State private var roadMatchedSegments: [String: RoadMatchedSegment] = [:]
@@ -1103,6 +1124,11 @@ struct MapScreen: View {
                 // 重建（切标签页）时先用全局缓存秒显，再后台刷新
                 if !SnapshotCache.pointSnapshots.isEmpty {
                     pointSnapshots = SnapshotCache.pointSnapshots
+                    if let revision = SnapshotCache.pointRevision {
+                        displayedTrajectoryRevision = revision.trajectory
+                        displayedPlaceRevision = revision.place
+                        displayedSafetyRevision = revision.safety
+                    }
                     clusterIndex = SnapshotCache.clusterIndex
                     monthStarts = SnapshotCache.monthStarts
                     statsCache = SnapshotCache.stats
@@ -1137,7 +1163,9 @@ struct MapScreen: View {
                 derivedGeneration += 1
                 derivedVersion += 1
                 self.displayedSafetyRevision = nil
+                displayedPlaceRevision = nil
                 SnapshotCache.pointSnapshots = []
+                SnapshotCache.pointRevision = nil
             }
             if change.domains.contains(.photo) {
                 if let selected = navigation.mapPhotoHighlight,
@@ -1480,6 +1508,7 @@ struct MapScreen: View {
                 usesLaunchPreview = true
                 displayedSafetyRevision = safetyRevision
                 displayedTrajectoryRevision = cached.trajectoryRevision
+                displayedPlaceRevision = nil
                 pointSnapshots = cached.points.map(\.snapshot)
                 monthStarts = cached.months
                 statsCache = cached.stats
@@ -1516,6 +1545,29 @@ struct MapScreen: View {
         let selectedScope = timeScope
         let loadRevision = DataRevisionStore.snapshot()
         let loadSafetyRevision = DataRevisionStore.displaySafetyRevision()
+        // 只有照片变了（新增、隐藏、逆地理进度、切换时间范围）时，足迹和轨迹没变：
+        // 沿用已显示的足迹点，不再重读全部足迹，只重建照片聚合。
+        if !usesLaunchPreview,
+           displayedSafetyRevision == loadSafetyRevision,
+           displayedTrajectoryRevision == loadRevision.trajectory,
+           displayedPlaceRevision == loadRevision.place {
+            let displaySnaps = pointSnapshots
+            let months = monthStarts
+            let region = dataRegion
+            #if DEBUG
+            PerformanceDiagnostics.count("MapScreen.rebuild.photoOnly")
+            #endif
+            Task.detached(priority: .userInitiated) {
+                await buildPhotoClusterLayer(
+                    container: container, selectedScope: selectedScope,
+                    loadRevision: loadRevision, loadSafetyRevision: loadSafetyRevision,
+                    trajectoryRevision: loadRevision.trajectory,
+                    resolution: TrajectoryResolutionHandoff(nil),
+                    loadsResolutionOnDemand: true, displaySnaps: displaySnaps,
+                    months: months, region: region, snapCount: displaySnaps.count)
+            }
+            return
+        }
         Task.detached(priority: .userInitiated) {
             // 阶段 1：只读取足迹，先让地图可交互；照片聚合随后渐进出现。
             // fetch 出来的 @Model 图只在这个作用域内存活。返回值类型快照后
@@ -1703,6 +1755,10 @@ struct MapScreen: View {
                 usesLaunchPreview = false
                 displayedSafetyRevision = loadSafetyRevision
                 displayedTrajectoryRevision = loadRevision.trajectory
+                displayedPlaceRevision = loadRevision.place
+                SnapshotCache.pointRevision = MapPointLayerRevision(
+                    trajectory: loadRevision.trajectory, place: loadRevision.place,
+                    safety: loadSafetyRevision)
                 // 同一份已排序数组同时交给缓存与页面状态；Array 的 CoW 共享底层
                 // buffer，避免主线程重复排序两次，元素及顺序完全不变。
                 SnapshotCache.pointSnapshots = completedDisplaySnaps
@@ -1763,177 +1819,206 @@ struct MapScreen: View {
             footprintOriginalIDSet.removeAll(keepingCapacity: false)
             footprintOriginalIDs.removeAll(keepingCapacity: false)
 
-            // 阶段 2：照片索引不再阻塞 Logo 消失和地图首屏。
-            let photoContext = ModelContext(container)
-            photoContext.autosaveEnabled = false
+            let resolutionHandoff = TrajectoryResolutionHandoff(trajectoryResolution)
+            trajectoryResolution = nil
+            await buildPhotoClusterLayer(
+                container: container, selectedScope: selectedScope,
+                loadRevision: loadRevision, loadSafetyRevision: loadSafetyRevision,
+                trajectoryRevision: trajectoryRevision, resolution: resolutionHandoff,
+                loadsResolutionOnDemand: false, displaySnaps: displaySnaps,
+                months: months, region: region, snapCount: snapCount)
+        }
+    }
+
+    /// 阶段 2：照片聚合。足迹没变、只有照片变化时也会单独调用。
+    nonisolated private func buildPhotoClusterLayer(
+        container: ModelContainer,
+        selectedScope: MapTimeScope,
+        loadRevision: DataRevisionSnapshot,
+        loadSafetyRevision: Int,
+        trajectoryRevision: Int,
+        resolution: TrajectoryResolutionHandoff,
+        loadsResolutionOnDemand: Bool,
+        displaySnaps: [FootprintSnapshot],
+        months: [Date],
+        region: MKCoordinateRegion?,
+        snapCount: Int
+    ) async {
+        var trajectoryResolution = resolution.take()
+        // 阶段 2：照片索引不再阻塞 Logo 消失和地图首屏。
+        let photoContext = ModelContext(container)
+        photoContext.autosaveEnabled = false
+        #if DEBUG
+        let allPhotoRows = PerformanceDiagnostics.measure("SwiftData.photo.fetch") {
+            PhotoStore.mapPhotosInBackground(in: photoContext)
+        }
+        #else
+        let allPhotoRows = PhotoStore.mapPhotosInBackground(in: photoContext)
+        #endif
+        let phRows = allPhotoRows.filter { selectedScope.contains($0.timestamp) }
+        #if DEBUG
+        PerformanceDiagnostics.count("Dataset.photoRows", by: allPhotoRows.count)
+        PerformanceDiagnostics.count("Dataset.filteredPhotoRows", by: phRows.count)
+        let photoRowTotal = phRows.count
+        let photoRegionTotal = phRows.filter { $0.regionState == 1 }.count
+        #else
+        let photoRowTotal = 0
+        let photoRegionTotal = 0
+        #endif
+        let matchablePhotos = phRows.filter { $0.regionState == 1 }
+        let photoByID = Dictionary(uniqueKeysWithValues: matchablePhotos.map {
+            ($0.localIdentifier, $0)
+        })
+        let associationLookup = PhotoTrajectoryAssociationStore.shared.lookup(
+            photos: matchablePhotos, safetyRevision: loadSafetyRevision)
+        var associationRecords = associationLookup.reusableRecords
+        let trailIndex: TrailIndex?
+        if associationLookup.missingPhotoIDs.isEmpty {
+            // An unchanged launch does not materialize a global TrailPoint array or index.
+            trailIndex = nil
+            trajectoryResolution = nil
+            TrajectoryResolutionCache.shared.discardTransientValue(for: trajectoryRevision)
             #if DEBUG
-            let allPhotoRows = PerformanceDiagnostics.measure("SwiftData.photo.fetch") {
-                PhotoStore.mapPhotosInBackground(in: photoContext)
+            PerformanceDiagnostics.count("PhotoAssociation.cacheHit",
+                                         by: associationLookup.matches.count)
+            #endif
+        } else {
+            // Until TrailIndexTile lands, missing associations still use the exact global
+            // matcher. Existing photos are supplied from the persisted association map.
+            // 只刷新照片时没有预先读取轨迹；仅在需要重新匹配照片时才读取（按版本号缓存）。
+            if trajectoryResolution == nil, loadsResolutionOnDemand {
+                trajectoryResolution = try? TrajectoryRepository(container: container).loadResolved()
             }
-            #else
-            let allPhotoRows = PhotoStore.mapPhotosInBackground(in: photoContext)
-            #endif
-            let phRows = allPhotoRows.filter { selectedScope.contains($0.timestamp) }
-            #if DEBUG
-            PerformanceDiagnostics.count("Dataset.photoRows", by: allPhotoRows.count)
-            PerformanceDiagnostics.count("Dataset.filteredPhotoRows", by: phRows.count)
-            let photoRowTotal = phRows.count
-            let photoRegionTotal = phRows.filter { $0.regionState == 1 }.count
-            #else
-            let photoRowTotal = 0
-            let photoRegionTotal = 0
-            #endif
-            let matchablePhotos = phRows.filter { $0.regionState == 1 }
-            let photoByID = Dictionary(uniqueKeysWithValues: matchablePhotos.map {
-                ($0.localIdentifier, $0)
-            })
-            let associationLookup = PhotoTrajectoryAssociationStore.shared.lookup(
-                photos: matchablePhotos, safetyRevision: loadSafetyRevision)
-            var associationRecords = associationLookup.reusableRecords
-            let trailIndex: TrailIndex?
-            if associationLookup.missingPhotoIDs.isEmpty {
-                // An unchanged launch does not materialize a global TrailPoint array or index.
-                trailIndex = nil
-                trajectoryResolution = nil
-                TrajectoryResolutionCache.shared.discardTransientValue(for: trajectoryRevision)
-                #if DEBUG
-                PerformanceDiagnostics.count("PhotoAssociation.cacheHit",
-                                             by: associationLookup.matches.count)
-                #endif
+            var trailPoints: [TrailPoint]
+            if let trajectoryResolution {
+                trailPoints = trajectoryResolution.points.compactMap { resolved in
+                    guard resolved.suppressedByTrajectoryID == nil else { return nil }
+                    return TrailPoint(
+                        lat: resolved.point.latitude, lon: resolved.point.longitude,
+                        t: resolved.point.timestamp.timeIntervalSince1970,
+                        source: resolved.source, trajectoryID: resolved.trajectoryID,
+                        sessionID: resolved.sessionID, segmentID: resolved.segmentID,
+                        horizontalAccuracy: resolved.point.horizontalAccuracy,
+                        confidence: resolved.confidence,
+                        originalPointID: resolved.point.id)
+                }
             } else {
-                // Until TrailIndexTile lands, missing associations still use the exact global
-                // matcher. Existing photos are supplied from the persisted association map.
-                var trailPoints: [TrailPoint]
-                if let trajectoryResolution {
-                    trailPoints = trajectoryResolution.points.compactMap { resolved in
-                        guard resolved.suppressedByTrajectoryID == nil else { return nil }
-                        return TrailPoint(
-                            lat: resolved.point.latitude, lon: resolved.point.longitude,
-                            t: resolved.point.timestamp.timeIntervalSince1970,
-                            source: resolved.source, trajectoryID: resolved.trajectoryID,
-                            sessionID: resolved.sessionID, segmentID: resolved.segmentID,
-                            horizontalAccuracy: resolved.point.horizontalAccuracy,
-                            confidence: resolved.confidence,
-                            originalPointID: resolved.point.id)
-                    }
-                } else {
-                    trailPoints = displaySnaps.compactMap {
-                        let source: TrajectorySource
-                        if $0.source == FootprintSource.health.rawValue { source = .healthWorkout }
-                        else if $0.source == FootprintSource.csv.rawValue,
-                                $0.trajectoryID != nil { source = .imported }
-                        else if $0.source == FootprintSource.gps.rawValue { source = .coreLocation }
-                        else { return nil }
-                        return TrailPoint(lat: $0.lat, lon: $0.lon,
-                            t: $0.t.timeIntervalSince1970, source: source,
-                            trajectoryID: $0.trajectoryID, sessionID: $0.sessionID,
-                            segmentID: $0.segmentID)
-                    }
-                }
-                trajectoryResolution = nil
-                TrajectoryResolutionCache.shared.discardTransientValue(for: trajectoryRevision)
-                #if DEBUG
-                trailIndex = PerformanceDiagnostics.measure(
-                    "TrailIndex.build", metadata: "points=\(trailPoints.count)") {
-                        TrailIndex(points: trailPoints)
-                    }
-                PerformanceDiagnostics.count("PhotoAssociation.cacheMiss",
-                                             by: associationLookup.missingPhotoIDs.count)
-                #else
-                trailIndex = TrailIndex(points: trailPoints)
-                #endif
-                trailPoints.removeAll(keepingCapacity: false)
-            }
-            var snapExact = 0, snapSnap = 0, snapInterp = 0, snapKept = 0
-            func countSnap(_ result: TrailSnapResult) {
-                switch result.kind {
-                case .exact: snapExact += 1
-                case .snapped: snapSnap += 1
-                case .interpolated: snapInterp += 1
-                case .kept: snapKept += 1
+                trailPoints = displaySnaps.compactMap {
+                    let source: TrajectorySource
+                    if $0.source == FootprintSource.health.rawValue { source = .healthWorkout }
+                    else if $0.source == FootprintSource.csv.rawValue,
+                            $0.trajectoryID != nil { source = .imported }
+                    else if $0.source == FootprintSource.gps.rawValue { source = .coreLocation }
+                    else { return nil }
+                    return TrailPoint(lat: $0.lat, lon: $0.lon,
+                        t: $0.t.timeIntervalSince1970, source: source,
+                        trajectoryID: $0.trajectoryID, sessionID: $0.sessionID,
+                        segmentID: $0.segmentID)
                 }
             }
-            func captureAssociation(_ photoID: String, _ result: TrailSnapResult) {
-                guard let photo = photoByID[photoID] else { return }
-                associationRecords[photoID] = PhotoTrajectoryAssociationRecord(
-                    photo: photo, result: result)
+            trajectoryResolution = nil
+            TrajectoryResolutionCache.shared.discardTransientValue(for: trajectoryRevision)
+            #if DEBUG
+            trailIndex = PerformanceDiagnostics.measure(
+                "TrailIndex.build", metadata: "points=\(trailPoints.count)") {
+                    TrailIndex(points: trailPoints)
+                }
+            PerformanceDiagnostics.count("PhotoAssociation.cacheMiss",
+                                         by: associationLookup.missingPhotoIDs.count)
+            #else
+            trailIndex = TrailIndex(points: trailPoints)
+            #endif
+            trailPoints.removeAll(keepingCapacity: false)
+        }
+        var snapExact = 0, snapSnap = 0, snapInterp = 0, snapKept = 0
+        func countSnap(_ result: TrailSnapResult) {
+            switch result.kind {
+            case .exact: snapExact += 1
+            case .snapped: snapSnap += 1
+            case .interpolated: snapInterp += 1
+            case .kept: snapKept += 1
+            }
+        }
+        func captureAssociation(_ photoID: String, _ result: TrailSnapResult) {
+            guard let photo = photoByID[photoID] else { return }
+            associationRecords[photoID] = PhotoTrajectoryAssociationRecord(
+                photo: photo, result: result)
+        }
+        #if DEBUG
+        let clIndex = PerformanceDiagnostics.measure(
+            "PhotoCluster.generation", metadata: "photos=\(phRows.count)") {
+                ClusterIndex.build(records: phRows, trails: trailIndex,
+                    associations: associationLookup.matches,
+                    onSnap: countSnap, onAssociation: captureAssociation)
+            }
+        #else
+        let clIndex = ClusterIndex.build(records: phRows, trails: trailIndex,
+            associations: associationLookup.matches,
+            onSnap: countSnap, onAssociation: captureAssociation)
+        #endif
+        _ = PhotoTrajectoryAssociationStore.shared.save(
+            records: associationRecords, safetyRevision: loadSafetyRevision)
+        let clProvince = clIndex.province.count
+        let clCity = clIndex.city.count
+        let clDistrict = clIndex.district.count
+        let clTown = clIndex.town.count
+        let clBlock = clIndex.block.count
+        let clSpot = clIndex.spot.count
+        let clSingle = clIndex.single.count
+        let snapCounts = (exact: snapExact, snapped: snapSnap,
+                          interpolated: snapInterp, kept: snapKept)
+
+        appLog.info("[Load] 照片聚合就绪：省\(clProvince)/市\(clCity)/区\(clDistrict)/点\(clSpot)")
+
+        await MainActor.run {
+            let current = DataRevisionStore.snapshot()
+            guard current.photo == loadRevision.photo,
+                  current.trajectory == loadRevision.trajectory,
+                  current.place == loadRevision.place,
+                  selectedScope == timeScope else {
+                isLoading = false
+                pendingReload = false
+                scheduleReload()
+                return
             }
             #if DEBUG
-            let clIndex = PerformanceDiagnostics.measure(
-                "PhotoCluster.generation", metadata: "photos=\(phRows.count)") {
-                    ClusterIndex.build(records: phRows, trails: trailIndex,
-                        associations: associationLookup.matches,
-                        onSnap: countSnap, onAssociation: captureAssociation)
-                }
-            #else
-            let clIndex = ClusterIndex.build(records: phRows, trails: trailIndex,
-                associations: associationLookup.matches,
-                onSnap: countSnap, onAssociation: captureAssociation)
+            let mainCommitStarted = CACurrentMediaTime()
+            defer {
+                PerformanceDiagnostics.recordDuration(
+                    "MapScreen.phase2.mainCommit",
+                    milliseconds: (CACurrentMediaTime() - mainCommitStarted) * 1_000,
+                    mainThread: true)
+            }
             #endif
-            _ = PhotoTrajectoryAssociationStore.shared.save(
-                records: associationRecords, safetyRevision: loadSafetyRevision)
-            let clProvince = clIndex.province.count
-            let clCity = clIndex.city.count
-            let clDistrict = clIndex.district.count
-            let clTown = clIndex.town.count
-            let clBlock = clIndex.block.count
-            let clSpot = clIndex.spot.count
-            let clSingle = clIndex.single.count
-            let snapCounts = (exact: snapExact, snapped: snapSnap,
-                              interpolated: snapInterp, kept: snapKept)
-
-            appLog.info("[Load] 照片聚合就绪：省\(clProvince)/市\(clCity)/区\(clDistrict)/点\(clSpot)")
-
-            await MainActor.run {
-                let current = DataRevisionStore.snapshot()
-                guard current.photo == loadRevision.photo,
-                      current.trajectory == loadRevision.trajectory,
-                      current.place == loadRevision.place,
-                      selectedScope == timeScope else {
-                    isLoading = false
-                    pendingReload = false
-                    scheduleReload()
-                    return
-                }
-                #if DEBUG
-                let mainCommitStarted = CACurrentMediaTime()
-                defer {
-                    PerformanceDiagnostics.recordDuration(
-                        "MapScreen.phase2.mainCommit",
-                        milliseconds: (CACurrentMediaTime() - mainCommitStarted) * 1_000,
-                        mainThread: true)
-                }
-                #endif
-                // 照片聚合索引不改变派生图层（点/线由 phase 1 数据驱动），
-                // 不再 bump reloadVersion，避免每次加载触发两轮无意义重算。
-                SnapshotCache.clusterIndex = clIndex
-                clusterIndex = clIndex
-                let count = Double(max(0, months.count - 1))
-                let visibleRegion = currentPhotoViewport
-                let level = PhotoCluster.Level.level(for: visibleRegion.span.latitudeDelta)
-                let initialClusters = ClusterIndex.adaptiveVisible(
-                    clIndex, preferred: level, region: visibleRegion)
-                clusterLevel = initialClusters.level
-                clusterMarkers = initialClusters.clusters
-                markerToken += 1
-                #if DEBUG
-                MapDebugLog.log("快照就绪：足迹\(snapCount) 照片记录\(photoRowTotal)条(区域=\(photoRegionTotal)) 聚合省\(clProvince)/市\(clCity)/区\(clDistrict)/镇\(clTown)/街\(clBlock)/点\(clSpot)/单\(clSingle) 可见标记\(clusterMarkers.count)")
-                MapDebugLog.log("轨迹吸附：精确\(snapCounts.exact) 吸附\(snapCounts.snapped) 插值\(snapCounts.interpolated) 保持\(snapCounts.kept)")
-                if let r = region {
-                    MapDebugLog.log("数据范围：中心(\(String(format: "%.2f", r.center.latitude)),\(String(format: "%.2f", r.center.longitude))) 跨度(\(String(format: "%.2f", r.span.latitudeDelta)))")
-                }
-                #endif
-                isLoading = false
-                MapStartupDiagnostics.shared.mark(.photoLayerReady)
-                MapStartupDiagnostics.shared.mark(.backgroundRefreshComplete)
-                #if DEBUG
-                PerformanceDiagnostics.event("MapScreen.loadSnapshots.complete")
-                #endif
-                applyTestHooks(markerCount: clusterMarkers.count, sliderMax: count)
-                if pendingReload {
-                    pendingReload = false
-                    scheduleReload()
-                }
+            // 照片聚合索引不改变派生图层（点/线由 phase 1 数据驱动），
+            // 不再 bump reloadVersion，避免每次加载触发两轮无意义重算。
+            SnapshotCache.clusterIndex = clIndex
+            clusterIndex = clIndex
+            let count = Double(max(0, months.count - 1))
+            let visibleRegion = currentPhotoViewport
+            let level = PhotoCluster.Level.level(for: visibleRegion.span.latitudeDelta)
+            let initialClusters = ClusterIndex.adaptiveVisible(
+                clIndex, preferred: level, region: visibleRegion)
+            clusterLevel = initialClusters.level
+            clusterMarkers = initialClusters.clusters
+            markerToken += 1
+            #if DEBUG
+            MapDebugLog.log("快照就绪：足迹\(snapCount) 照片记录\(photoRowTotal)条(区域=\(photoRegionTotal)) 聚合省\(clProvince)/市\(clCity)/区\(clDistrict)/镇\(clTown)/街\(clBlock)/点\(clSpot)/单\(clSingle) 可见标记\(clusterMarkers.count)")
+            MapDebugLog.log("轨迹吸附：精确\(snapCounts.exact) 吸附\(snapCounts.snapped) 插值\(snapCounts.interpolated) 保持\(snapCounts.kept)")
+            if let r = region {
+                MapDebugLog.log("数据范围：中心(\(String(format: "%.2f", r.center.latitude)),\(String(format: "%.2f", r.center.longitude))) 跨度(\(String(format: "%.2f", r.span.latitudeDelta)))")
+            }
+            #endif
+            isLoading = false
+            MapStartupDiagnostics.shared.mark(.photoLayerReady)
+            MapStartupDiagnostics.shared.mark(.backgroundRefreshComplete)
+            #if DEBUG
+            PerformanceDiagnostics.event("MapScreen.loadSnapshots.complete")
+            #endif
+            applyTestHooks(markerCount: clusterMarkers.count, sliderMax: count)
+            if pendingReload {
+                pendingReload = false
+                scheduleReload()
             }
         }
     }
