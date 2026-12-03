@@ -27,7 +27,6 @@ struct SettingsScreen: View {
     @State private var exportTask: Task<Void, Never>?
     @State private var customMapSources: [CustomMapSource] = []
     @State private var locationService = LocationService.shared
-    @State private var recordingStatus = TrackPointBatchWriter.shared.recordingStatus
     @State private var trajectoryCacheSnapshot =
         TrajectoryCacheDiskSnapshot(bytes: 0, budgetState: .normal)
 
@@ -99,7 +98,6 @@ struct SettingsScreen: View {
         .preferredColorScheme(.dark)
         .task {
             while !Task.isCancelled {
-                recordingStatus = TrackPointBatchWriter.shared.recordingStatus
                 evidenceCount = ObservationEvidenceStore.shared.recordCount
                 evidenceFailure = ObservationEvidenceStore.shared.failure
                 do { try await Task.sleep(for: .seconds(3)) } catch { return }
@@ -151,16 +149,10 @@ struct SettingsScreen: View {
 
             SettingsLabel("最近位置回调", value: lastLocationCallbackText)
 
-            SettingsLabel("待保存记录", value: (recordingStatus?.pendingCount ?? 0).formatted())
-            SettingsLabel("最近成功保存", value: recordingStatus?.lastSavedAt.map {
-                $0.formatted(date: .abbreviated, time: .shortened)
-            } ?? String(localized: "尚未收到"))
-            if let error = recordingStatus?.lastError {
-                SettingsLabel("记录保存异常", subtitle: recordingFailureSubtitle(error))
-                ShareLink(item: "Trace recording\nPending: \(recordingStatus?.pendingCount ?? 0)\nError: \(error)") {
-                    Label("分享诊断信息", systemImage: "square.and.arrow.up")
-                }
+            NavigationLink { RecordingHealthView() } label: {
+                SettingsLabel("记录诊断", subtitle: "查看收件、保存和异常状态")
             }
+            .accessibilityIdentifier("recording-health-link")
 
             Toggle(isOn: Binding(get: { rawEvidenceEnabled }, set: { enabled in
                 if enabled { showEvidenceConsent = true } else { rawEvidenceEnabled = false }
@@ -213,15 +205,6 @@ struct SettingsScreen: View {
             return String(localized: "后台低功耗")
         case .recovering:
             return String(localized: "正在恢复")
-        }
-    }
-
-    private func recordingFailureSubtitle(_ error: String) -> LocalizedStringKey {
-        switch error {
-        case "journalFull": "待写队列已满，请保持应用打开以完成保存"
-        case "databaseWriteFailed": "数据库写入失败，已暂存的记录将自动重试"
-        case "journalAckFailed": "记录已入库，暂存确认将在重试后完成"
-        default: "暂存文件不可用，新样本尚未被接受；请重试或导出诊断"
         }
     }
 
@@ -360,6 +343,10 @@ struct SettingsScreen: View {
             } label: {
                 SettingsLabel("语言", value: language.nativeName)
             }
+            NavigationLink { AppVersionView() } label: {
+                SettingsLabel("版本信息", value: AppBuildInfo.current.versionText)
+            }
+            .accessibilityIdentifier("app-version-link")
         }
     }
 

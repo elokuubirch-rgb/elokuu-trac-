@@ -99,43 +99,39 @@ enum SnapshotCache {
     static var sourceCounts = FootprintSourceCounts()
     static var pointSnapshotGeneration = 0
     static var clusterIndex: ClusterIndex?
+    static var clusterScope: MapTimeScope?
+    static var clusterRegion: MKCoordinateRegion?
     static var monthStarts: [Date] = []
     static var stats: FootprintStats = FootprintStats()
     static var dataRegion: MKCoordinateRegion?
-    static var pointRevision: MapPointLayerRevision?
 
     static func reset() {
-        pointRevision = nil
         pointSnapshots.removeAll(keepingCapacity: false)
         sourceCounts = FootprintSourceCounts()
         pointSnapshotGeneration += 1
         clusterIndex = nil
+        clusterScope = nil
+        clusterRegion = nil
         monthStarts.removeAll(keepingCapacity: false)
         stats = FootprintStats()
         dataRegion = nil
     }
 }
 
-struct MapPointLayerRevision: Equatable, Sendable {
-    let trajectory: Int
-    let place: Int
-    let safety: Int
-}
-
-final class TrajectoryResolutionHandoff: @unchecked Sendable {
-    private var value: TrajectoryResolution?
-    init(_ value: TrajectoryResolution?) { self.value = value }
-    func take() -> TrajectoryResolution? {
-        defer { value = nil }
-        return value
-    }
-}
-
 struct MapScreen: View {
     @Environment(\.locale) private var locale
+    @AppStorage("appLanguage") private var appLanguageRaw = AppLanguage.simplifiedChinese.rawValue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("theme") private var themeRaw = AppTheme.crimson.rawValue
     @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var snapshotReadTask: Task<Void, Never>?
+    @State private var startupReadTask: Task<Void, Never>?
+    @State private var bootstrapReadTask: Task<MapBootstrapSnapshotLoader.Publication, Error>?
+    @State private var bootstrapGeneration = 0
+    @State private var snapshotReadGeneration = 0
+    @State private var isBootstrapping = false
+    @State private var originalPhotoReadTask: Task<Void, Never>?
 
     @State private var monthIndex: Double = 0
     @State private var minMonthIndex: Double = 0
@@ -144,7 +140,14 @@ struct MapScreen: View {
     @State private var showLines = true
     @State private var showWorkouts = true
     @State private var showPhotos = true
-    @State private var timeScope: MapTimeScope = .all
+    private var timeScope: MapTimeScope {
+        get { navigation.mapTimeScope }
+        nonmutating set { navigation.mapTimeScope = newValue }
+    }
+    @State private var scopeReferenceDate = Calendar.current.startOfDay(for: Date())
+    @State private var displayedScope: MapTimeScope?
+    @State private var photoScope: MapTimeScope?
+    @State private var selectedPhotoRegion: MKCoordinateRegion?
     @State private var cameraCommand: MapCameraCommand = .none
     @State private var followsUser = false
     @State private var tapToast: String?
@@ -159,6 +162,7 @@ struct MapScreen: View {
     @Bindable var navigation: AppNavigationCoordinator
     @AppStorage("mapType") private var mapTypeRaw = "standard"
     @State private var customMapSources: [CustomMapSource] = []
+    private var nativeMapSystem: CoordinateReferenceSystem { navigation.nativeMapSystem }
     @State private var cameraPitch: Double = 0
     @State private var headingFollowEnabled = false
     @State private var mapIsRotated = false
@@ -166,6 +170,8 @@ struct MapScreen: View {
     @State private var globeMode = false
     @State private var locationDetailsVisible = false
     @State private var locationDetailsTask: Task<Void, Never>?
+    private enum PendingLocationAction { case position, heading }
+    @State private var pendingLocationAction: PendingLocationAction?
     @State private var layerMenuVisible = false
     #if DEBUG
     @State private var bodyDiag = MapBodyDiag()
@@ -185,12 +191,21 @@ struct MapScreen: View {
     @State private var usesLaunchPreview = false
     @State private var displayedSafetyRevision: Int?
     @State private var displayedTrajectoryRevision: Int?
-    @State private var displayedPlaceRevision: Int?
-    @State private var reloadTask: Task<Void, Never>?
     @State private var reloadDeadline: Date?
     @State private var lastFootprintLoadAt: Date?
     @State private var nonLiveChangePending = false
     private static let liveReloadInterval: TimeInterval = 300
+    @State private var displayedScopedTrajectoryRevision: Int?
+    @State private var displayedScopedInputRevision: Int?
+    @State private var dayReadStartedUptime: Double?
+    @State private var firstDayPresentationSeconds: Double?
+    private var roadMatchingRevision: Int? { displayedScopedTrajectoryRevision ?? displayedTrajectoryRevision }
+    private var isDayScope: Bool {
+        switch timeScope { case .today, .day: true; case .all, .year: false }
+    }
+    @State private var reloadTask: Task<Void, Never>?
+    @State private var photoReloadTask: Task<Void, Never>?
+    @State private var photoTaskRunner = LatestTaskRunner<MapPhotoLayerLoader.Result>()
     @State private var roadMatchTask: Task<Void, Never>?
     @State private var roadMatchedSegments: [String: RoadMatchedSegment] = [:]
     @State private var activityRoadBridges: [ActivityRoadBridge] = []
@@ -214,23 +229,19 @@ struct MapScreen: View {
     private var mapPresentationSystem: CoordinateReferenceSystem {
         MapCoordinatePresentation.targetSystem(
             mapType: mapTypeRaw,
-            customSourceSystem: activeCustomSource?.coordinateReferenceSystem)
+            customSourceSystem: activeCustomSource?.coordinateReferenceSystem,
+            nativeSystem: nativeMapSystem)
     }
 
     private var months: [Date] { monthStarts }
 
-    private var cutoffDate: Date? {
-        guard !months.isEmpty else { return nil }
-        let idx = min(Int(monthIndex.rounded()), months.count - 1)
-        return Calendar.current.date(byAdding: .month, value: 1, to: months[idx])
+    private var displayTimeScope: MapTimeScope {
+        timeScope.resolved(now: scopeReferenceDate)
     }
 
     private var visibleLiveTrack: LiveTrackSnapshot {
-        let includesPresent = months.isEmpty || Int(monthIndex.rounded()) >= months.count - 1
-        let cutoff = includesPresent ? nil : cutoffDate
-        return LocationService.shared.liveTrackSnapshot.selecting { timestamp in
-            (cutoff.map { timestamp < $0 } ?? true) && timeScope.contains(timestamp)
-        }
+        let scope = displayTimeScope
+        return LocationService.shared.liveTrackSnapshot.selecting { scope.contains($0) }
     }
 
     private struct DerivedKey: Equatable {
@@ -245,7 +256,9 @@ struct MapScreen: View {
         var roadMatchVersion: Int
     }
 
-    private struct DerivedLayers {
+    struct DerivedLayers {
+        var presentationSystem: CoordinateReferenceSystem = .wgs84
+        var region: MKCoordinateRegion?
         var visible: [FootprintSnapshot] = []
         var routes: [RouteLine] = []
         var workoutRoutes: [RouteLine] = []
@@ -266,13 +279,13 @@ struct MapScreen: View {
                                                presentationSystem: .wgs84,
                                                roadMatchVersion: -1)
     @State private var derivedGeneration = 0
-    @State private var derivedTask: Task<Void, Never>?
+    @State private var derivedTaskRunner = LatestTaskRunner<DerivedLayers>()
 
     private var currentDerivedKey: DerivedKey {
         DerivedKey(reloadVersion: reloadVersion,
                    monthIndex: Int(monthIndex.rounded()),
                    monthCount: monthStarts.count,
-                   scope: timeScope,
+                   scope: displayTimeScope,
                    snapshotCount: pointSnapshots.count,
                    showLines: showLines, showWorkouts: showWorkouts,
                    presentationSystem: mapPresentationSystem,
@@ -280,14 +293,14 @@ struct MapScreen: View {
     }
 
     private func scheduleDerivedRebuild(_ key: DerivedKey) {
-        guard ready else { return }
+        guard scenePhase != .background, ready else { return }
         guard key != derivedKey else { return }
         derivedKey = key
         derivedGeneration += 1
         let generation = derivedGeneration
         let snapshots = pointSnapshots
-        let cutoff = cutoffDate
-        let scope = timeScope
+        let cutoff: Date? = nil
+        let scope = displayTimeScope
         let showLines = key.showLines
         let showWorkouts = key.showWorkouts
         let presentationSystem = key.presentationSystem
@@ -297,13 +310,12 @@ struct MapScreen: View {
         #if DEBUG
         let startedAt = CACurrentMediaTime()
         #endif
-        derivedTask?.cancel()
-        derivedTask = Task.detached(priority: .userInitiated) {
+        derivedTaskRunner.submit(operation: {
             #if DEBUG
-            let layers = PerformanceDiagnostics.measure(
+            let layers = try PerformanceDiagnostics.measure(
                 "CanonicalTrajectory.generation",
                 metadata: "snapshots=\(snapshots.count)") {
-                    Self.computeDerivedLayers(
+                    try Self.computeDerivedLayers(
                         snapshots: snapshots, cutoff: cutoff, scope: scope,
                         showLines: showLines, showWorkouts: showWorkouts,
                         presentationSystem: presentationSystem,
@@ -312,7 +324,7 @@ struct MapScreen: View {
                         activityRoadBridges: activityRoadBridges)
                 }
             #else
-            let layers = Self.computeDerivedLayers(
+            let layers = try Self.computeDerivedLayers(
                 snapshots: snapshots, cutoff: cutoff, scope: scope,
                 showLines: showLines, showWorkouts: showWorkouts,
                 presentationSystem: presentationSystem,
@@ -320,29 +332,33 @@ struct MapScreen: View {
                 matchedSegments: matchedSegments,
                 activityRoadBridges: activityRoadBridges)
             #endif
+            return layers
+        }, publish: { layers in
+            guard self.derivedGeneration == generation,
+                  layers.presentationSystem == self.mapPresentationSystem else { return }
+            self.derivedLayers = layers
+            UserDefaults.standard.set([
+                "system": layers.presentationSystem.rawValue,
+                "routeCount": layers.routes.count + layers.workoutRoutes.count,
+                "generatedAt": Date().timeIntervalSince1970
+            ], forKey: "mapRoutePresentationDiagnostic")
+            self.displayedScope = scope
+            positionSelectedScopeIfNeeded()
+            self.derivedVersion += 1
+            if usesLaunchPreview {
+                MapStartupDiagnostics.shared.mark(.cachedContentReady)
+                Task { @MainActor in
+                    await Task.yield()
+                    NotificationCenter.default.post(name: .mapDisplayPreviewReady, object: nil)
+                }
+            } else if displayedTrajectoryRevision == DataRevisionStore.snapshot().trajectory {
+                MapStartupDiagnostics.shared.mark(.visibleRegionFresh)
+            }
             #if DEBUG
             let ms = (CACurrentMediaTime() - startedAt) * 1000
+            MapDebugLog.log("derived 重算: \(String(format: "%.1f", ms))ms 可见\(layers.visible.count) 线\(layers.routes.count) 运动线\(layers.workoutRoutes.count) 点\(layers.dots.count)")
             #endif
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard self.derivedGeneration == generation else { return }
-                self.derivedLayers = layers
-                self.derivedVersion += 1
-                if usesLaunchPreview {
-                    MapStartupDiagnostics.shared.mark(.cachedContentReady)
-                    Task { @MainActor in
-                        await Task.yield()
-                        NotificationCenter.default.post(
-                            name: .mapDisplayPreviewReady, object: nil)
-                    }
-                } else if displayedTrajectoryRevision == DataRevisionStore.snapshot().trajectory {
-                    MapStartupDiagnostics.shared.mark(.visibleRegionFresh)
-                }
-                #if DEBUG
-                MapDebugLog.log("derived 重算: \(String(format: "%.1f", ms))ms 可见\(layers.visible.count) 线\(layers.routes.count) 运动线\(layers.workoutRoutes.count) 点\(layers.dots.count)")
-                #endif
-            }
-        }
+        })
     }
 
     private func scheduleRoadMatching(trajectories: [Trajectory],
@@ -360,7 +376,7 @@ struct MapScreen: View {
         roadMatchTask = Task(priority: .utility) {
             if let cached = RoadMatchedGeometryStore.shared.load(dataRevision: revision) {
                 guard !Task.isCancelled,
-                      displayedTrajectoryRevision == revision else { return }
+                      roadMatchingRevision == revision else { return }
                 roadMatchedSegments = cached
                 roadMatchVersion += 1
                 return
@@ -368,13 +384,13 @@ struct MapScreen: View {
             let results = await service.matchRecent(
                 trajectories: trajectories, since: startOfToday)
             guard !Task.isCancelled,
-                  displayedTrajectoryRevision == revision else { return }
+                  roadMatchingRevision == revision else { return }
             roadMatchedSegments = results.filter { $0.value.usesRoadGeometry }
             roadMatchVersion += 1
             let bridgeResults = await service.matchRoadBridges(
                 activityPlan.roadBridges, since: startOfToday)
             guard !Task.isCancelled,
-                  displayedTrajectoryRevision == revision else { return }
+                  roadMatchingRevision == revision else { return }
             roadMatchedSegments.merge(
                 bridgeResults.filter { $0.value.usesRoadGeometry }) { _, latest in latest }
             if !roadMatchedSegments.isEmpty {
@@ -392,33 +408,51 @@ struct MapScreen: View {
         }
     }
 
-    nonisolated private static func computeDerivedLayers(snapshots: [FootprintSnapshot],
+    nonisolated static func computeDerivedLayers(snapshots sourceSnapshots: [FootprintSnapshot],
                                                          cutoff: Date?, scope: MapTimeScope,
                                                          showLines: Bool,
                                                          showWorkouts: Bool,
                                                          presentationSystem: CoordinateReferenceSystem,
                                                          usesPersistentLODCache: Bool,
                                                          matchedSegments: [String: RoadMatchedSegment],
-                                                         activityRoadBridges: [ActivityRoadBridge] = []) -> DerivedLayers {
+                                                         activityRoadBridges: [ActivityRoadBridge] = []) throws -> DerivedLayers {
+        try Task.checkCancellation()
         var layers = DerivedLayers()
-        guard let cutoff else { return layers }
-        let isInWindow: (FootprintSnapshot) -> Bool = {
-            $0.t < cutoff && scope.contains($0.t)
+        layers.presentationSystem = presentationSystem
+        let interval = scope.dateInterval()
+        var snapshots: [FootprintSnapshot]
+        if case .day = scope, let interval {
+            snapshots = []
+            for (offset, point) in sourceSnapshots.enumerated() {
+                if offset.isMultiple(of: 1_024) { try Task.checkCancellation() }
+                if point.t >= interval.start && point.t < interval.end { snapshots.append(point) }
+            }
+        } else { snapshots = sourceSnapshots }
+        let includesDate: (Date) -> Bool = { date in
+            (cutoff.map { date < $0 } ?? true)
+                && (interval.map { date >= $0.start && date < $0.end } ?? true)
         }
-        let filteredCount = snapshots.reduce(into: 0) { count, snapshot in
-            if isInWindow(snapshot) { count += 1 }
+        let isInWindow: (FootprintSnapshot) -> Bool = {
+            includesDate($0.t)
+        }
+        var filteredCount = 0
+        for (offset, snapshot) in snapshots.enumerated() {
+            if offset.isMultiple(of: 1_024) { try Task.checkCancellation() }
+            if isInWindow(snapshot) { filteredCount += 1 }
         }
         let cap = 2500
         let stride = filteredCount > cap ? filteredCount / cap : 1
         var visible: [FootprintSnapshot] = []
         visible.reserveCapacity(min(filteredCount, cap + 1))
         var filteredOffset = 0
-        for snapshot in snapshots where isInWindow(snapshot) {
+        for (offset, snapshot) in snapshots.enumerated() {
+            if offset.isMultiple(of: 1_024) { try Task.checkCancellation() }
+            guard isInWindow(snapshot) else { continue }
             if filteredOffset % stride == 0 { visible.append(snapshot) }
             filteredOffset += 1
         }
         layers.visible = visible
-        guard !Task.isCancelled else { return layers }
+        layers.region = boundsRegion(visible)
 
         let autoRoutes = makeRoutes(
             from: snapshots, workout: false,
@@ -429,6 +463,7 @@ struct MapScreen: View {
                 isInWindow($0) && MapLayerSemantics.isAutoTrajectory(
                     $0, workoutSourceVisible: showWorkouts)
             })
+        try Task.checkCancellation()
         let workoutRoutes = makeRoutes(
             from: snapshots, workout: true,
             presentationSystem: presentationSystem,
@@ -438,7 +473,7 @@ struct MapScreen: View {
                 isInWindow($0) && MapLayerSemantics.isWorkoutTrajectory(
                     $0, autoSourceVisible: showLines)
             })
-        guard !Task.isCancelled else { return layers }
+        try Task.checkCancellation()
         var attachedCoordinates: [String: RoadGeometryCoordinate] = [:]
         let roadAttachedPointIDs = autoRoutes.roadAttachedPointIDs
             .union(workoutRoutes.roadAttachedPointIDs)
@@ -457,8 +492,9 @@ struct MapScreen: View {
                 attachedCoordinates: attachedCoordinates,
                 presentationSystem: presentationSystem,
                 usesPersistentLODCache: usesPersistentLODCache,
-                includes: { $0 < cutoff && scope.contains($0) })
+                includes: includesDate)
         }
+        try Task.checkCancellation()
         layers.workoutRoutes = workoutRoutes.routes
 
         var recentGPS: [FootprintSnapshot] = []
@@ -523,57 +559,16 @@ struct MapScreen: View {
                                      lon: displayed.longitude,
                                      freq: freq(of: s, buckets: buckets)))
         }
+        try Task.checkCancellation()
         layers.dots = dots
         return layers
     }
 
     nonisolated private static func resolvedSnapshots(
         from points: [ResolvedTrajectoryPoint],
-        matching footprintOriginalKeys: Set<UInt64>
-    ) -> (snapshots: [FootprintSnapshot], matchedOriginalKeys: Set<UInt64>, metadataCount: Int) {
-        var metadataPool = FootprintSnapshotMetadataPool()
-        var snapshots: [FootprintSnapshot] = []
-        snapshots.reserveCapacity(points.count)
-        var matchedOriginalKeys = Set<UInt64>()
-        matchedOriginalKeys.reserveCapacity(min(footprintOriginalKeys.count, points.count))
-        for resolved in points {
-            let key = originalPointKey(resolved.point.id)
-            if footprintOriginalKeys.contains(key) {
-                matchedOriginalKeys.insert(key)
-            }
-            snapshots.append(snapshot(from: resolved, metadataPool: &metadataPool))
-        }
-        return (snapshots, matchedOriginalKeys, metadataPool.count)
-    }
-
-    nonisolated private static func originalPointKey(_ id: String) -> UInt64 {
-        var value: UInt64 = 14_695_981_039_346_656_037
-        for byte in id.utf8 {
-            value ^= UInt64(byte)
-            value &*= 1_099_511_628_211
-        }
-        return value
-    }
-
-    nonisolated private static func snapshot(
-        from resolved: ResolvedTrajectoryPoint,
-        metadataPool: inout FootprintSnapshotMetadataPool
-    ) -> FootprintSnapshot {
-        let source: String
-        switch resolved.source {
-        case .healthWorkout: source = FootprintSource.health.rawValue
-        case .coreLocation: source = FootprintSource.gps.rawValue
-        case .imported: source = FootprintSource.csv.rawValue
-        case .inferred: source = FootprintSource.manual.rawValue
-        }
-        let metadata = metadataPool.metadata(
-            source: source, trajectoryID: resolved.trajectoryID,
-            sessionID: resolved.sessionID, segmentID: resolved.segmentID,
-            isSuppressedDuplicate: resolved.suppressedByTrajectoryID != nil,
-            suppressedBySource: resolved.suppressedBySource?.rawValue)
-        return FootprintSnapshot(
-            lat: resolved.point.latitude, lon: resolved.point.longitude,
-            t: resolved.point.timestamp, metadata: metadata)
+        matching footprintOriginalIDs: Set<String>
+    ) -> (snapshots: [FootprintSnapshot], matchedOriginalIDs: Set<String>, metadataCount: Int) {
+        ResolvedFootprintProjection.load(from: points, matching: footprintOriginalIDs)
     }
 
     nonisolated private static func freqBuckets(of snaps: [FootprintSnapshot]) -> [Int: Int] {
@@ -603,7 +598,9 @@ struct MapScreen: View {
         includes: (FootprintSnapshot) -> Bool
     ) -> RouteBuildResult {
         var buckets: [Int: Int] = [:]
-        for snapshot in snapshots where includes(snapshot) {
+        for (offset, snapshot) in snapshots.enumerated() {
+            if offset.isMultiple(of: 1_024), Task.isCancelled { return RouteBuildResult() }
+            guard includes(snapshot), !MapLayerSemantics.isIsolatedRecordingEvent(snapshot) else { continue }
             let key = (Int((snapshot.lat / 0.002).rounded()) << 16)
                 ^ Int((snapshot.lon / 0.002).rounded())
             buckets[key, default: 0] += 1
@@ -617,6 +614,7 @@ struct MapScreen: View {
         var prev: FootprintSnapshot?
 
         func flush() {
+            guard !Task.isCancelled else { return }
             guard currentCoordinates.count >= 2, let first = firstSnapshot else {
                 currentCoordinates = []
                 currentFrequencySum = 0
@@ -653,10 +651,9 @@ struct MapScreen: View {
             firstSnapshot = nil
         }
 
-        var iterations = 0
-        for s in snapshots where includes(s) {
-            iterations += 1
-            if iterations & 0x1FFF == 0, Task.isCancelled { return RouteBuildResult() }
+        for (offset, s) in snapshots.enumerated() {
+            if offset.isMultiple(of: 1_024), Task.isCancelled { return RouteBuildResult() }
+            guard includes(s), !MapLayerSemantics.isIsolatedRecordingEvent(s) else { continue }
             if let p = prev {
                 let gap = s.t.timeIntervalSince(p.t)
                 let dist = GeoMath.distanceMeters(from: (p.lat, p.lon), to: (s.lat, s.lon))
@@ -692,7 +689,7 @@ struct MapScreen: View {
         includes: (Date) -> Bool
     ) -> [RouteLine] {
         bridges.compactMap { bridge in
-            guard includes(bridge.startTime), includes(bridge.endTime),
+            guard !Task.isCancelled, includes(bridge.startTime), includes(bridge.endTime),
                   let matched = matchedSegments[bridge.id], matched.usesRoadGeometry,
                   Set(matched.attachments.map(\.pointID))
                     == Set([bridge.from.id, bridge.to.id]) else { return nil }
@@ -724,9 +721,14 @@ struct MapScreen: View {
             longitude: snapshot.lon, timestamp: snapshot.t)
     }
 
-    private var dots: [FootprintDot] { derivedLayers.dots }
-    private var routes: [RouteLine] { derivedLayers.routes }
-    private var workoutRoutes: [RouteLine] { derivedLayers.workoutRoutes }
+    private var scopeGeometryIsCurrent: Bool {
+        displayedScope == displayTimeScope && (!isDayScope ||
+            (displayedSafetyRevision == DataRevisionStore.displaySafetyRevision()
+             && displayedScopedInputRevision == DataRevisionStore.mapDayInputRevision()))
+    }
+    private var dots: [FootprintDot] { scopeGeometryIsCurrent ? derivedLayers.dots : [] }
+    private var routes: [RouteLine] { scopeGeometryIsCurrent ? derivedLayers.routes : [] }
+    private var workoutRoutes: [RouteLine] { scopeGeometryIsCurrent ? derivedLayers.workoutRoutes : [] }
 
     private var autoRegion: MKCoordinateRegion {
         if let region = dataRegion { return region }
@@ -801,10 +803,13 @@ struct MapScreen: View {
         #endif
         ZStack(alignment: .top) {
             FootprintMapView(
+                dayReadStartedUptime: dayReadStartedUptime,
+                daySnapshotReady: isDayScope && scopeGeometryIsCurrent && ready,
+                onDayPresented: { firstDayPresentationSeconds = $0 },
                 dots: dots,
                 routes: routes,
                 workoutRoutes: workoutRoutes,
-                markers: clusterMarkers,
+                markers: photoScope == displayTimeScope ? clusterMarkers : [],
                 highlightedPhoto: highlightedReviewPhoto,
                 stableLocation: LocationService.shared.location?.coordinate,
                 liveTrack: visibleLiveTrack,
@@ -816,7 +821,8 @@ struct MapScreen: View {
                 showWorkouts: showWorkouts,
                 themeColor: UIColor(theme.color),
                 contentToken: contentToken,
-                markerToken: markerToken,
+                renderedTrajectoryRevision: scopeGeometryIsCurrent ? displayedTrajectoryRevision : nil,
+                markerToken: displayedMarkerToken,
                 mapType: mapTypeRaw,
                 globeMode: false,
                 customSource: activeCustomSource,
@@ -829,7 +835,14 @@ struct MapScreen: View {
                     openExplore(ids: [assetID], clusterID: "review-photo:\(assetID)", startAt: 0)
                 },
                 onDoubleTap: toggleChrome,
-                onHeadingChanged: { mapIsRotated = $0 })
+                onHeadingChanged: { mapIsRotated = $0 },
+                nativeSystem: (dots.isEmpty && routes.isEmpty && workoutRoutes.isEmpty)
+                    ? nativeMapSystem : derivedLayers.presentationSystem,
+                calibrationLocations: LocationService.shared.mapCalibrationLocations,
+                calibrationEnabled: scenePhase == .active
+                    && (LocationService.shared.authorization == .authorizedAlways
+                        || LocationService.shared.authorization == .authorizedWhenInUse),
+                onNativeSystemChanged: { navigation.nativeMapSystem = $0 })
             .ignoresSafeArea(edges: .all)
             .onAppear {
                 #if DEBUG
@@ -853,7 +866,7 @@ struct MapScreen: View {
                 PerformanceDiagnostics.event("photoRegionsUpdated.receive.MapScreen")
                 PerformanceDiagnostics.count("MapScreen.reload.requested")
                 #endif
-                scheduleReload()
+                schedulePhotoReload()
             }
 
             if !chromeHidden {
@@ -872,22 +885,23 @@ struct MapScreen: View {
                         }
                         VStack(alignment: .leading, spacing: 5) {
                             timeScopeMenu
+                            timeScopeFeedback
                             LiveRecordingStatusView(color: theme.color)
-                            locationDetailsCard
+                            if locationDetailsVisible, let loc = LocationService.shared.location {
+                                currentLocationDetails(loc)
+                            }
                         }
                         Spacer(minLength: 16)
                         layerButton
                     }
 
                     if let highlight = highlightedReviewPhoto,
-                       !timeScope.contains(highlight.timestamp) {
+                       !displayTimeScope.contains(highlight.timestamp) {
                         HStack(spacing: 10) {
                             Text("照片不在当前时间范围")
                                 .font(.caption.weight(.medium))
                             Button("显示全部时间") {
-                                timeScope = .all
-                                lastClusterCenter = nil
-                                loadOriginalPhotoLayer()
+                                selectTimeScope(.all)
                             }
                             .font(.caption.weight(.semibold))
                         }
@@ -974,6 +988,10 @@ struct MapScreen: View {
                             }
                     )
                     .accessibilityLabel(headingFollowEnabled ? "正在按朝向跟随" : "回到当前位置")
+                    .accessibilityIdentifier("map-current-location")
+                    .accessibilityValue(pendingLocationAction != nil
+                        ? String(localized: "正在获取当前位置")
+                        : (followsUser ? String(localized: "正在跟随当前位置") : ""))
                     .accessibilityHint("单击定位，双击按朝向跟随")
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction(named: "按朝向跟随") {
@@ -1050,6 +1068,9 @@ struct MapScreen: View {
             #if DEBUG
             PerformanceDiagnostics.event("MapScreen.onAppear")
             #endif
+            if let restored = NativeMapPresentationEvidence.restoredSystem() {
+                navigation.nativeMapSystem = restored
+            }
             let loadedSources = MapSourceStore.load()
             customMapSources = loadedSources
             if mapTypeRaw == "topographic", TopographicMapConfiguration.tileURLTemplate == nil {
@@ -1060,21 +1081,13 @@ struct MapScreen: View {
             }
             if !ready {
                 if !SnapshotCache.pointSnapshots.isEmpty {
-                    pointSnapshots = SnapshotCache.pointSnapshots
-                    if let revision = SnapshotCache.pointRevision {
-                        displayedTrajectoryRevision = revision.trajectory
-                        displayedPlaceRevision = revision.place
-                        displayedSafetyRevision = revision.safety
+                    if SnapshotCache.clusterScope == displayTimeScope {
+                        clusterIndex = SnapshotCache.clusterIndex
+                        photoScope = displayTimeScope
+                        selectedPhotoRegion = SnapshotCache.clusterRegion
                     }
-                    clusterIndex = SnapshotCache.clusterIndex
-                    monthStarts = SnapshotCache.monthStarts
                     statsCache = SnapshotCache.stats
                     dataRegion = SnapshotCache.dataRegion
-                    ready = true
-                    let count = Double(max(0, SnapshotCache.monthStarts.count - 1))
-                    minMonthIndex = 0
-                    maxMonthIndex = count
-                    monthIndex = count
                     if let index = clusterIndex {
                         let region = navigation.mapPhotoHighlight?.focusRegion
                             ?? SnapshotCache.dataRegion ?? autoRegion
@@ -1086,14 +1099,25 @@ struct MapScreen: View {
                     }
                 }
                 loadStartupPreview()
-            } else {
-                let current = DataRevisionStore.snapshot()
-                if displayedTrajectoryRevision != current.trajectory
-                    || displayedPlaceRevision != current.place {
-                    scheduleReload()
-                }
+            } else if usesLaunchPreview || displayedTrajectoryRevision != DataRevisionStore.snapshot().trajectory {
+                loadStartupPreview()
             }
+            refreshCurrentDay()
+            if clusterIndex == nil { loadOriginalPhotoLayer() }
             applyNavigationHighlight()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in refreshCurrentDay() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in refreshCurrentDay() }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in refreshCurrentDay() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { refreshCurrentDay() }
+            else { cancelPendingLocationAction() }
+        }
+        .onChange(of: LocationService.shared.location?.timestamp) { _, _ in
+            completePendingLocationAction()
+        }
+        .onChange(of: LocationService.shared.currentLocationRequestState) { _, state in
+            handleLocationRequestState(state)
         }
         .onReceive(NotificationCenter.default.publisher(for: .dataRevisionChanged)) { notification in
             guard let change = notification.object as? DataRevisionChange,
@@ -1103,11 +1127,10 @@ struct MapScreen: View {
                 pointSnapshots = []
                 derivedLayers = DerivedLayers()
                 derivedGeneration += 1
+                derivedTaskRunner.cancel()
                 derivedVersion += 1
                 self.displayedSafetyRevision = nil
-                displayedPlaceRevision = nil
                 SnapshotCache.pointSnapshots = []
-                SnapshotCache.pointRevision = nil
                 clusterIndex = nil
                 clusterMarkers = []
                 markerToken += 1
@@ -1119,6 +1142,8 @@ struct MapScreen: View {
                     navigation.mapPhotoHighlight = nil
                 }
                 SnapshotCache.clusterIndex = nil
+                SnapshotCache.clusterScope = nil
+                SnapshotCache.clusterRegion = nil
             }
             #if DEBUG
             PerformanceDiagnostics.event("dataRevision.receive.MapScreen",
@@ -1128,12 +1153,19 @@ struct MapScreen: View {
             if change.domains.contains(.trajectory) {
                 TrajectoryResolutionCache.shared.invalidate(for: change.current.trajectory)
             }
-            let isLiveBatch = change.reason == "FootprintStore.trackBatch"
-                && !change.domains.contains(.photo)
-            if !isLiveBatch { nonLiveChangePending = true }
-            scheduleReload(throttled: isLiveBatch)
+            if !change.domains.intersection([.trajectory, .place]).isEmpty {
+                let isLiveBatch = change.reason == "FootprintStore.trackBatch"
+                    && !change.domains.contains(.photo)
+                if !isLiveBatch { nonLiveChangePending = true }
+                scheduleReload(throttled: isLiveBatch)
+            } else {
+                schedulePhotoReload()
+            }
         }
-        .onChange(of: navigation.mapPhotoHighlight) { _, _ in applyNavigationHighlight() }
+        .onChange(of: navigation.mapPhotoHighlight) { _, _ in
+            cancelPendingLocationAction()
+            applyNavigationHighlight()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .mapSourcesChanged)) { _ in
             let loadedSources = MapSourceStore.load()
             customMapSources = loadedSources
@@ -1143,6 +1175,24 @@ struct MapScreen: View {
             }
         }
         .onDisappear {
+            dayReadStartedUptime = nil
+            firstDayPresentationSeconds = nil
+            cancelPendingLocationAction()
+            snapshotReadTask?.cancel()
+            startupReadTask?.cancel()
+            bootstrapReadTask?.cancel()
+            bootstrapGeneration += 1
+            snapshotReadGeneration += 1
+            isBootstrapping = false
+            isLoading = false
+            pendingReload = false
+            originalPhotoReadTask?.cancel()
+            reloadTask?.cancel()
+            photoReloadTask?.cancel()
+            photoTaskRunner.cancel()
+            derivedTaskRunner.cancel()
+            derivedGeneration += 1
+            photoLoadGeneration += 1
             roadMatchTask?.cancel()
             #if DEBUG
             PerformanceDiagnostics.event("MapScreen.onDisappear")
@@ -1245,38 +1295,124 @@ struct MapScreen: View {
 
     private var timeScopeMenu: some View {
         Menu {
-            ForEach(MapTimeScope.choices(currentYear: Calendar.current.component(.year, from: Date())), id: \.self) { scope in
-                Button {
-                    guard timeScope != scope else { return }
-                    timeScope = scope
-                    lastClusterCenter = nil
-                    loadOriginalPhotoLayer()
-                } label: {
-                    Label(timeScopeTitle(scope), systemImage: timeScope == scope ? "checkmark" : "calendar")
+            ForEach(MapTimeScope.choices(currentYear: Calendar.current.component(.year, from: scopeReferenceDate)), id: \.self) { scope in
+                Button { selectTimeScope(scope) } label: {
+                    Label(timeScopeTitle(scope), systemImage: timeScope == scope ? "checkmark" : (scope == .all ? "map" : "calendar"))
                 }
+                .accessibilityIdentifier(scope == .today ? "map-scope-today" : scope == .all ? "map-scope-overview" : "map-scope-year")
             }
         } label: {
             HStack(spacing: 5) {
-                Text(timeScopeTitle(timeScope))
-                Image(systemName: "chevron.down")
-                    .font(.caption2.weight(.bold))
+                Text(timeScopeTitle(timeScope)).lineLimit(1).minimumScaleFactor(0.65)
+                Image(systemName: "chevron.down").font(.caption2.weight(.bold))
+                    .opacity(isUpdatingTimeScope ? 0 : 1)
+                    .overlay { if isUpdatingTimeScope { ProgressView().controlSize(.mini) } }
+                    .accessibilityHidden(true)
             }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(timeScope == .all ? Color.primary : theme.color)
-                .padding(.horizontal, 14)
-                .frame(height: 44)
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(.white.opacity(0.15)))
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(timeScope == .all ? Color.primary : theme.color)
+            .padding(.horizontal, 14)
+            .frame(minWidth: 84, minHeight: 44)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.15)))
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("map-time-scope")
+        .accessibilityLabel("地图时间范围")
+        .accessibilityValue(timeScopeAccessibilityValue)
+        .accessibilityHint("切换照片、记录点和线路的时间范围")
+    }
+
+    private var isUpdatingTimeScope: Bool {
+        !ready || displayedScope != displayTimeScope || photoScope != displayTimeScope
+    }
+
+    private var timeScopeAccessibilityValue: String {
+        #if DEBUG && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["FP_UI_TEST"] == "1",
+           ProcessInfo.processInfo.environment["FP_MAP_TIME_FIXTURE"] == "1",
+           (!isUpdatingTimeScope || ProcessInfo.processInfo.environment["FP_MAP_WRONG_PREVIEW_FIXTURE"] == "1") {
+            let photos = clusterIndex?.single.reduce(0) { $0 + $1.count } ?? 0
+            var result = "\(timeScopeTitle(timeScope));photos=\(photos);dots=\(dots.count);routes=\(routes.count)"
+            if ProcessInfo.processInfo.environment["FP_MAP_FAST_DAY_FIXTURE"] == "1",
+               let firstDayPresentationSeconds { result += ";firstDayMS=\(Int(firstDayPresentationSeconds * 1000))" }
+            return result
+        }
+        #endif
+        return isUpdatingTimeScope
+            ? timeScopeTitle(timeScope) + ", " + timeScopeText("正在更新时间范围")
+            : timeScopeTitle(timeScope)
+    }
+
+    @ViewBuilder private var timeScopeFeedback: some View {
+        if isBootstrapping || (usesLaunchPreview && isLoading) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.mini)
+                Text(timeScopeText(isDayScope ? "正在加载当天轨迹" : "正在加载历史记录")).font(.caption).foregroundStyle(.secondary)
+            }
+        } else if ready, !isUpdatingTimeScope, timeScope == .today,
+           derivedLayers.visible.isEmpty, clusterIndex?.single.isEmpty == true {
+            HStack(spacing: 8) {
+                Text("今天还没有照片或轨迹").font(.caption).foregroundStyle(.secondary)
+                Button("总览") { selectTimeScope(.all) }
+                    .font(.caption.weight(.semibold)).frame(minHeight: 44)
+            }
+        }
+    }
+
+    private func selectTimeScope(_ scope: MapTimeScope) {
+        guard timeScope != scope else { return }
+        cancelPendingLocationAction()
+        timeScope = scope
+        hasPositioned = false
+        followsUser = false
+        headingFollowEnabled = false
+        lastClusterCenter = nil
+        if isDayScope || usesLaunchPreview { loadStartupPreview() }
+        if usesLaunchPreview {
+            loadOriginalPhotoLayer()
+        } else { loadPhotoLayer() }
+    }
+
+    private func positionSelectedScopeIfNeeded() {
+        guard !hasPositioned, displayedScope == displayTimeScope, photoScope == displayTimeScope else { return }
+        let regions = [derivedLayers.region, selectedPhotoRegion].compactMap { $0 }
+        var corners: [FootprintSnapshot] = []
+        for region in regions {
+            corners.append(FootprintSnapshot(lat: region.center.latitude - region.span.latitudeDelta / 2,
+                lon: region.center.longitude - region.span.longitudeDelta / 2, t: scopeReferenceDate))
+            corners.append(FootprintSnapshot(lat: region.center.latitude + region.span.latitudeDelta / 2,
+                lon: region.center.longitude + region.span.longitudeDelta / 2, t: scopeReferenceDate))
+        }
+        guard let region = Self.boundsRegion(corners) else { return }
+        hasPositioned = true
+        cameraCommand = .region(region, animated: false)
+    }
+
+    private func refreshCurrentDay() {
+        let day = Calendar.current.startOfDay(for: Date())
+        guard day != scopeReferenceDate else { return }
+        scopeReferenceDate = day
+        if timeScope == .today {
+            lastClusterCenter = nil
+            hasPositioned = false
+            loadOriginalPhotoLayer()
+            loadStartupPreview()
+        }
+    }
+
+    private func timeScopeText(_ key: String) -> String {
+        (AppLanguage(rawValue: appLanguageRaw) ?? .simplifiedChinese).localizedString(key)
     }
 
     private func timeScopeTitle(_ scope: MapTimeScope) -> String {
         switch scope {
-        case .all: return String(localized: "全部时间")
+        case .today: return timeScopeText("今天")
+        case .all: return timeScopeText("总览")
+        case .day(let date): return date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted).locale(locale))
         case .year(let year):
-            return year == Calendar.current.component(.year, from: Date())
-                ? String(localized: "今年") : String(localized: "去年")
+            return year == Calendar.current.component(.year, from: scopeReferenceDate)
+                ? timeScopeText("今年") : timeScopeText("去年")
         }
     }
 
@@ -1325,7 +1461,15 @@ struct MapScreen: View {
     private var contentToken: Int {
         var h = 1123
         h = h &* 31 &+ derivedVersion
+        h = h &* 31 &+ displayTimeScope.hashValue
+        h = h &* 31 &+ (scopeGeometryIsCurrent ? 1 : 0)
         h = h &* 31 &+ themeRaw.hashValue
+        return h
+    }
+
+    private var displayedMarkerToken: Int {
+        var h = markerToken &* 31 &+ displayTimeScope.hashValue
+        h = h &* 31 &+ (photoScope == displayTimeScope ? 1 : 0)
         return h
     }
 
@@ -1348,7 +1492,7 @@ struct MapScreen: View {
                                                             current: clusterLevel)
         let indexCopy = index
         let photoGeneration = photoLoadGeneration
-        let requestedScope = timeScope
+        let requestedScope = displayTimeScope
 
         var shouldRefresh = requestedLevel != clusterLevel
         if let last = lastClusterCenter {
@@ -1367,7 +1511,7 @@ struct MapScreen: View {
             await MainActor.run {
                 guard photoGeneration == self.photoLoadGeneration,
                       viewportGeneration == self.clusterViewportGeneration,
-                      requestedScope == self.timeScope else { return }
+                      requestedScope == self.displayTimeScope else { return }
                 self.clusterLevel = result.level
                 self.clusterMarkers = result.clusters
                 self.markerToken += 1
@@ -1377,6 +1521,8 @@ struct MapScreen: View {
     }
 
     private func handleCameraMoved(_ center: CLLocationCoordinate2D) {
+        cancelPendingLocationAction()
+        hasPositioned = true
         navigationFocusPending = false
         headingFollowEnabled = false
         followsUser = false
@@ -1397,7 +1543,7 @@ struct MapScreen: View {
             guard let key = cluster.id.split(separator: "|", maxSplits: 1).last.map(String.init) else {
                 return []
             }
-            return PhotoStore.all(in: context).compactMap { photo in
+            return PhotoStore.all(in: context).filter { displayTimeScope.contains($0.timestamp) }.compactMap { photo in
                 guard photo.hasLocation else { return nil }
                 let provinceKey = photo.provinceName ?? photo.countryName ?? "未知"
                 return provinceKey == key ? photo.localIdentifier : nil
@@ -1407,7 +1553,7 @@ struct MapScreen: View {
             guard parts.count == 3 else { return [] }
             let provinceKey = parts[1]
             let cityKey = parts[2]
-            return PhotoStore.all(in: context).compactMap { photo in
+            return PhotoStore.all(in: context).filter { displayTimeScope.contains($0.timestamp) }.compactMap { photo in
                 guard photo.hasLocation else { return nil }
                 let photoProvince = photo.provinceName ?? photo.countryName ?? "未知"
                 let photoCity = photo.cityName ?? photo.provinceName ?? photoProvince
@@ -1422,136 +1568,186 @@ struct MapScreen: View {
     private func loadStartupPreview() {
         let revision = DataRevisionStore.snapshot()
         let safetyRevision = DataRevisionStore.displaySafetyRevision()
-        Task {
-            let cached = await Task.detached(priority: .userInitiated) {
+        guard scenePhase != .background else { return }
+        startupReadTask?.cancel()
+        bootstrapReadTask?.cancel()
+        bootstrapGeneration += 1
+        let generation = bootstrapGeneration
+        let dayScope = isDayScope
+        if dayScope {
+            snapshotReadTask?.cancel()
+            snapshotReadGeneration += 1
+            isLoading = false
+        }
+        isBootstrapping = true
+        startupReadTask = Task {
+            let cached = dayScope ? nil : await Task.detached(priority: .userInitiated) {
                 MapDisplaySnapshotStore.shared.load(revision: revision, safetyRevision: safetyRevision)
             }.value
+            guard !Task.isCancelled, generation == bootstrapGeneration else { return }
             let current = DataRevisionStore.snapshot()
-            var showedPreview = false
+            var preview: [FootprintSnapshot] = dayScope ? [] : (pointSnapshots.isEmpty ? SnapshotCache.pointSnapshots : pointSnapshots)
             if !ready, let cached, current.trajectory >= revision.trajectory,
                current.place >= revision.place,
                DataRevisionStore.displaySafetyRevision() == safetyRevision {
-                usesLaunchPreview = true
-                displayedSafetyRevision = safetyRevision
-                displayedTrajectoryRevision = cached.trajectoryRevision
-                displayedPlaceRevision = nil
-                pointSnapshots = cached.points.map(\.snapshot)
-                monthStarts = cached.months
+                preview = cached.points.map(\.snapshot)
                 statsCache = cached.stats
                 dataRegion = cached.region
-                minMonthIndex = 0
-                maxMonthIndex = Double(max(0, cached.months.count - 1))
-                monthIndex = maxMonthIndex
-                if !hasPositioned {
-                    cameraCommand = .region(cached.region, animated: false)
-                    hasPositioned = true
-                }
-                ready = true
-                reloadVersion += 1
-                showedPreview = true
             }
-            if showedPreview {
-                try? await Task.sleep(for: .milliseconds(350))
+            await loadBootstrapSnapshots(revision: revision, safety: safetyRevision,
+                generation: generation, preview: preview)
+            guard !Task.isCancelled, generation == bootstrapGeneration else { return }
+            isBootstrapping = false
+            await Task.yield()
+            if !dayScope { loadSnapshots() }
+            else if pendingReload { pendingReload = false; scheduleReload() }
+        }
+    }
+
+    private func loadBootstrapSnapshots(revision: DataRevisionSnapshot, safety: Int,
+                                        generation: Int, preview: [FootprintSnapshot]) async {
+        let container = context.container
+        let interval = MapBootstrapSnapshotLoader.interval(scope: timeScope, now: scopeReferenceDate)
+        let requestedScope = displayTimeScope
+        let inputRevision = DataRevisionStore.mapDayInputRevision()
+        let dayScope = isDayScope
+        let started = ProcessInfo.processInfo.systemUptime
+        if dayScope, firstDayPresentationSeconds == nil { dayReadStartedUptime = started }
+        RecordingDiagnostics.shared.record("mapBootstrapStarted")
+        let reader = Task.detached(priority: .userInitiated) {
+            var cacheAllowed = true
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["FP_UI_TEST"] == "1" {
+                cacheAllowed = ProcessInfo.processInfo.environment["FP_MAP_FAST_DAY_FIXTURE"] == "1"
             }
-            loadSnapshots()
+            #endif
+            let journal = cacheAllowed ? try? LocationJournal(url: MapDaySnapshotStore.journalURL, readOnly: true) : nil
+            let cursor = try? journal?.mapCursor()
+            if dayScope, cacheAllowed,
+               let cached = try? MapDaySnapshotStore.shared.load(interval: interval,
+                    revision: revision, safety: safety, inputs: inputRevision, journal: journal),
+               DataRevisionStore.snapshot().trajectory == revision.trajectory,
+               DataRevisionStore.snapshot().place == revision.place,
+               DataRevisionStore.mapDayInputRevision() == inputRevision {
+                return try MapBootstrapSnapshotLoader.publication(cached, preview: [])
+            }
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["FP_UI_TEST"] == "1",
+               ProcessInfo.processInfo.environment["FP_MAP_WRONG_PREVIEW_FIXTURE"] == "1" {
+                try await Task.sleep(for: .seconds(8))
+            }
+            #endif
+            let recent = try MapBootstrapSnapshotLoader.load(container: container, interval: interval)
+            if dayScope, cacheAllowed, DataRevisionStore.snapshot().trajectory == revision.trajectory,
+               DataRevisionStore.snapshot().place == revision.place,
+               DataRevisionStore.displaySafetyRevision() == safety,
+               DataRevisionStore.mapDayInputRevision() == inputRevision, !Task.isCancelled {
+                _ = MapDaySnapshotStore.shared.save(recent, revision: revision,
+                    safety: safety, inputs: inputRevision, cursor: cursor)
+            }
+            return try MapBootstrapSnapshotLoader.publication(recent, preview: preview)
+        }
+        bootstrapReadTask = reader
+        do {
+            let publication = try await reader.value
+            let recent = publication.recent
+            let current = DataRevisionStore.snapshot()
+            if recent.dayCacheHit,
+               (current.trajectory != revision.trajectory || current.place != revision.place
+                || DataRevisionStore.mapDayInputRevision() != inputRevision) {
+                pendingReload = true
+                return
+            }
+            guard !Task.isCancelled, generation == bootstrapGeneration,
+                  scenePhase != .background, requestedScope == displayTimeScope,
+                  DataRevisionStore.displaySafetyRevision() == safety,
+                  current.trajectory >= revision.trajectory, current.place >= revision.place else { return }
+            pointSnapshots = publication.points
+            monthStarts = publication.months
+            minMonthIndex = 0
+            maxMonthIndex = Double(max(0, monthStarts.count - 1))
+            monthIndex = maxMonthIndex
+            usesLaunchPreview = true
+            displayedSafetyRevision = safety
+            displayedTrajectoryRevision = nil
+            displayedScopedTrajectoryRevision = revision.trajectory
+            displayedScopedInputRevision = inputRevision
+            ready = true
+            reloadVersion += 1
+            var timing = recent.timings
+            timing.merge([
+                "durationSeconds": ProcessInfo.processInfo.systemUptime - started,
+                "recentPointCount": Double(recent.points.count),
+                "footprintRows": Double(recent.footprintRows),
+                "trajectoryCount": Double(recent.trajectories)], uniquingKeysWith: { _, latest in latest })
+            RecordingDiagnostics.shared.record("mapBootstrapPublished", values: timing,
+                flags: ["fullHistoryComplete": false, "dayCacheHit": recent.dayCacheHit])
+            if dayScope, let plan = recent.activityPlan {
+                scheduleRoadMatching(trajectories: recent.roadMatchTrajectories, activityPlan: plan, revision: revision.trajectory)
+            }
+            if current.trajectory != revision.trajectory || current.place != revision.place { pendingReload = true }
+        } catch {
+            if !Task.isCancelled, generation == bootstrapGeneration {
+                RecordingDiagnostics.shared.record("mapBootstrapFailed", values: ["errorCode": Double((error as NSError).code)])
+            }
         }
     }
 
     private func loadSnapshots() {
-        loadOriginalPhotoLayer()
-        guard !isLoading else { pendingReload = true; return }
+        guard scenePhase != .background else { return }
+        if isDayScope {
+            if isBootstrapping { pendingReload = true }
+            else { loadStartupPreview() }
+            return
+        }
+        guard !isLoading, !isBootstrapping else { pendingReload = true; return }
+        if (!ready || usesLaunchPreview), clusterIndex == nil { loadOriginalPhotoLayer() }
         isLoading = true
         nonLiveChangePending = false
+        snapshotReadGeneration += 1
+        let generation = snapshotReadGeneration
+        let started = ProcessInfo.processInfo.systemUptime
+        RecordingDiagnostics.shared.record("mapHistoryStarted")
         #if DEBUG
         PerformanceDiagnostics.event("MapScreen.loadSnapshots.start")
         PerformanceDiagnostics.count("MapScreen.rebuild.started")
         #endif
         let container = context.container
-        let selectedScope = timeScope
         let loadRevision = DataRevisionStore.snapshot()
         let loadSafetyRevision = DataRevisionStore.displaySafetyRevision()
-        if !usesLaunchPreview,
-           displayedSafetyRevision == loadSafetyRevision,
-           displayedTrajectoryRevision == loadRevision.trajectory,
-           displayedPlaceRevision == loadRevision.place {
-            let displaySnaps = pointSnapshots
-            let months = monthStarts
-            let region = dataRegion
-            #if DEBUG
-            PerformanceDiagnostics.count("MapScreen.rebuild.photoOnly")
-            #endif
-            Task.detached(priority: .userInitiated) {
-                await buildPhotoClusterLayer(
-                    container: container, selectedScope: selectedScope,
-                    loadRevision: loadRevision, loadSafetyRevision: loadSafetyRevision,
-                    trajectoryRevision: loadRevision.trajectory,
-                    resolution: TrajectoryResolutionHandoff(nil),
-                    loadsResolutionOnDemand: true, displaySnaps: displaySnaps,
-                    months: months, region: region, snapCount: displaySnaps.count)
-            }
-            return
-        }
-        Task.detached(priority: .userInitiated) {
-            var footprintResult: (
-                snapshots: [FootprintSnapshot], originalPointKeys: [UInt64], rowCount: Int
-            ) =
-                autoreleasepool {
-                    let pointContext = ModelContext(container)
-                    pointContext.autosaveEnabled = false
-                    #if DEBUG
-                    let rows = PerformanceDiagnostics.measure(
-                        "SwiftData.footprint.fetch") {
-                            (try? pointContext.fetch(FetchDescriptor<FootprintPoint>(
-                                sortBy: [SortDescriptor(\.timestamp)]))) ?? []
-                        }
-                    let materialized: ([FootprintSnapshot], [UInt64]) = PerformanceDiagnostics.measure(
-                        "FootprintSnapshot.build", metadata: "rows=\(rows.count)") {
-                            var snapshots: [FootprintSnapshot] = []
-                            var originalPointKeys: [UInt64] = []
-                            snapshots.reserveCapacity(rows.count)
-                            originalPointKeys.reserveCapacity(rows.count)
-                            for row in rows {
-                                let key = Self.originalPointKey(TrajectorySampleIdentity.footprint(
-                                    source: row.sourceRaw, latitude: row.latitude,
-                                    longitude: row.longitude, timestamp: row.timestamp))
-                                snapshots.append(FootprintSnapshot(
-                                    lat: row.latitude, lon: row.longitude,
-                                    t: row.timestamp, source: row.sourceRaw,
-                                    trajectoryID: row.trajectoryID,
-                                    sessionID: row.sessionID, segmentID: row.segmentID))
-                                originalPointKeys.append(key)
-                            }
-                            return (snapshots, originalPointKeys)
-                        }
-                    #else
-                    let rows = (try? pointContext.fetch(FetchDescriptor<FootprintPoint>(
-                        sortBy: [SortDescriptor(\.timestamp)]))) ?? []
-                    var snapshots: [FootprintSnapshot] = []
-                    var originalPointKeys: [UInt64] = []
-                    snapshots.reserveCapacity(rows.count)
-                    originalPointKeys.reserveCapacity(rows.count)
-                    for row in rows {
-                        let key = Self.originalPointKey(TrajectorySampleIdentity.footprint(
-                            source: row.sourceRaw, latitude: row.latitude,
-                            longitude: row.longitude, timestamp: row.timestamp))
-                        snapshots.append(FootprintSnapshot(
-                            lat: row.latitude, lon: row.longitude,
-                            t: row.timestamp, source: row.sourceRaw,
-                            trajectoryID: row.trajectoryID,
-                            sessionID: row.sessionID, segmentID: row.segmentID))
-                        originalPointKeys.append(key)
-                    }
-                    let materialized = (snapshots, originalPointKeys)
-                    #endif
-                    return (materialized.0, materialized.1, rows.count)
+        snapshotReadTask = Task.detached(priority: .userInitiated) {
+            defer { Task { @MainActor in
+                guard generation == snapshotReadGeneration else { return }
+                isLoading = false
+                if pendingReload {
+                    pendingReload = false
+                    scheduleReload(throttled: !nonLiveChangePending)
                 }
+            } }
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["FP_UI_TEST"] == "1",
+               ProcessInfo.processInfo.environment["FP_MAP_STALE_PREVIEW_FIXTURE"] == "1" {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            }
+            #endif
+            guard !Task.isCancelled else { return }
+            var footprintResult: (snapshots: [FootprintSnapshot], originalPointIDs: [String], rowCount: Int)
+            do { footprintResult = try FootprintReadProjection.load(container: container) }
+            catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard generation == snapshotReadGeneration else { return }
+                    isLoading = false
+                }
+                appLog.error("[Map.Read] \(error.localizedDescription)")
+                return
+            }
             var snaps = footprintResult.snapshots
-            var footprintOriginalKeys = footprintResult.originalPointKeys
+            var footprintOriginalIDs = footprintResult.originalPointIDs
             let footprintRowCount = footprintResult.rowCount
             footprintResult.snapshots.removeAll(keepingCapacity: false)
-            footprintResult.originalPointKeys.removeAll(keepingCapacity: false)
-            let trajectoryRevision = DataRevisionStore.snapshot().trajectory
-            var trajectoryResolution = try? TrajectoryRepository(container: container).loadResolved()
+            footprintResult.originalPointIDs.removeAll(keepingCapacity: false)
+            let trajectoryResolution = try? TrajectoryRepository(container: container).loadResolved()
             let roadMatchTrajectories = trajectoryResolution?.trajectories ?? []
             let startOfToday = Calendar.current.startOfDay(for: Date())
             let visibleRecentPointIDs = Set(trajectoryResolution?.points
@@ -1568,8 +1764,8 @@ struct MapScreen: View {
             #if DEBUG
             PerformanceDiagnostics.count("Dataset.footprintRows", by: footprintRowCount)
             #endif
-            var footprintOriginalKeySet = Set(footprintOriginalKeys)
-            var resolvedOriginalKeys = Set<UInt64>()
+            var footprintOriginalIDSet = Set(footprintOriginalIDs)
+            var resolvedOriginalIDs = Set<String>()
             var trajectorySnaps: [FootprintSnapshot]
             if let trajectoryResolution {
                 #if DEBUG
@@ -1578,18 +1774,18 @@ struct MapScreen: View {
                     metadata: "points=\(trajectoryResolution.points.count)") {
                         Self.resolvedSnapshots(
                             from: trajectoryResolution.points,
-                            matching: footprintOriginalKeySet)
+                            matching: footprintOriginalIDSet)
                     }
                 trajectorySnaps = result.snapshots
-                resolvedOriginalKeys = result.matchedOriginalKeys
+                resolvedOriginalIDs = result.matchedOriginalIDs
                 PerformanceDiagnostics.count(
                     "FootprintSnapshot.uniqueMetadata", by: result.metadataCount)
                 #else
                 let result = Self.resolvedSnapshots(
                     from: trajectoryResolution.points,
-                    matching: footprintOriginalKeySet)
+                    matching: footprintOriginalIDSet)
                 trajectorySnaps = result.snapshots
-                resolvedOriginalKeys = result.matchedOriginalKeys
+                resolvedOriginalIDs = result.matchedOriginalIDs
                 #endif
             } else {
                 let workoutSnaps = (try? TrajectoryRepository(container: container)
@@ -1598,13 +1794,13 @@ struct MapScreen: View {
                     + workoutSnaps
                 for index in snaps.indices
                     where snaps[index].source == FootprintSource.gps.rawValue {
-                    resolvedOriginalKeys.insert(footprintOriginalKeys[index])
+                    resolvedOriginalIDs.insert(footprintOriginalIDs[index])
                 }
             }
             var displaySnaps: [FootprintSnapshot] = []
             displaySnaps.reserveCapacity(snaps.count + trajectorySnaps.count)
             for index in snaps.indices
-                where !resolvedOriginalKeys.contains(footprintOriginalKeys[index]) {
+                where !resolvedOriginalIDs.contains(footprintOriginalIDs[index]) {
                 displaySnaps.append(snaps[index])
             }
             displaySnaps.append(contentsOf: trajectorySnaps)
@@ -1636,7 +1832,7 @@ struct MapScreen: View {
             let region = Self.boundsRegion(displaySnaps)
             var statsResult = FootprintStats()
             statsResult.pointCount = st.count
-            statsResult.distanceKM = st.distanceKM
+            statsResult.distanceKM = TrajectorySummary.from(snapshots: displaySnaps, alreadySorted: true).distanceMeters / 1_000
             statsResult.activeDays = st.activeDays
             statsResult.firstDate = st.first
             statsResult.lastDate = st.last
@@ -1647,7 +1843,9 @@ struct MapScreen: View {
             let completedDisplaySnaps = displaySnaps
 
             let snapCount = snaps.count
+            guard !Task.isCancelled else { return }
             let phaseOneAccepted = await MainActor.run { () -> Bool in
+                guard generation == snapshotReadGeneration, scenePhase != .background else { return false }
                 let current = DataRevisionStore.snapshot()
                 if current.trajectory != loadRevision.trajectory || current.place != loadRevision.place {
                     pendingReload = true
@@ -1672,10 +1870,7 @@ struct MapScreen: View {
                 lastFootprintLoadAt = Date()
                 displayedSafetyRevision = loadSafetyRevision
                 displayedTrajectoryRevision = loadRevision.trajectory
-                displayedPlaceRevision = loadRevision.place
-                SnapshotCache.pointRevision = MapPointLayerRevision(
-                    trajectory: loadRevision.trajectory, place: loadRevision.place,
-                    safety: loadSafetyRevision)
+                displayedScopedTrajectoryRevision = nil
                 SnapshotCache.pointSnapshots = completedDisplaySnaps
                 SnapshotCache.sourceCounts = completedSourceCountsResult
                 SnapshotCache.pointSnapshotGeneration += 1
@@ -1686,6 +1881,9 @@ struct MapScreen: View {
                 monthStarts = months
                 statsCache = completedStats
                 dataRegion = region
+                RecordingDiagnostics.shared.record("mapHistoryPublished", values: [
+                    "durationSeconds": ProcessInfo.processInfo.systemUptime - started,
+                    "pointCount": Double(completedDisplaySnaps.count)], flags: ["fullHistoryComplete": true])
                 if let r = region {
                     let defaults = UserDefaults.standard
                     defaults.set(r.center.latitude, forKey: "lastRegionLat")
@@ -1696,7 +1894,7 @@ struct MapScreen: View {
                 minMonthIndex = 0
                 maxMonthIndex = count
                 monthIndex = count
-                if !hasPositioned {
+                if !hasPositioned, timeScope == .all {
                     hasPositioned = true
                     cameraCommand = .region(region ?? autoRegion, animated: false)
                 }
@@ -1727,165 +1925,59 @@ struct MapScreen: View {
 
             snaps.removeAll(keepingCapacity: false)
             trajectorySnaps.removeAll(keepingCapacity: false)
-            resolvedOriginalKeys.removeAll(keepingCapacity: false)
-            footprintOriginalKeySet.removeAll(keepingCapacity: false)
-            footprintOriginalKeys.removeAll(keepingCapacity: false)
+            resolvedOriginalIDs.removeAll(keepingCapacity: false)
+            footprintOriginalIDSet.removeAll(keepingCapacity: false)
+            footprintOriginalIDs.removeAll(keepingCapacity: false)
 
-            let resolutionHandoff = TrajectoryResolutionHandoff(trajectoryResolution)
-            trajectoryResolution = nil
-            await buildPhotoClusterLayer(
-                container: container, selectedScope: selectedScope,
-                loadRevision: loadRevision, loadSafetyRevision: loadSafetyRevision,
-                trajectoryRevision: trajectoryRevision, resolution: resolutionHandoff,
-                loadsResolutionOnDemand: false, displaySnaps: displaySnaps,
-                months: months, region: region, snapCount: snapCount)
+            let photoResolution = trajectoryResolution
+            await MainActor.run {
+                guard generation == snapshotReadGeneration, scenePhase != .background else { return }
+                isLoading = false
+                loadPhotoLayer(resolution: photoResolution,
+                               fallbackSnapshots: completedDisplaySnaps,
+                               revision: loadRevision, safetyRevision: loadSafetyRevision)
+                #if DEBUG
+                PerformanceDiagnostics.event("MapScreen.loadSnapshots.complete")
+                #endif
+                if pendingReload {
+                    pendingReload = false
+                    scheduleReload(throttled: !nonLiveChangePending)
+                }
+            }
         }
     }
 
-    nonisolated private func buildPhotoClusterLayer(
-        container: ModelContainer,
-        selectedScope: MapTimeScope,
-        loadRevision: DataRevisionSnapshot,
-        loadSafetyRevision: Int,
-        trajectoryRevision: Int,
-        resolution: TrajectoryResolutionHandoff,
-        loadsResolutionOnDemand: Bool,
-        displaySnaps: [FootprintSnapshot],
-        months: [Date],
-        region: MKCoordinateRegion?,
-        snapCount: Int
-    ) async {
-        var trajectoryResolution = resolution.take()
-        let photoContext = ModelContext(container)
-        photoContext.autosaveEnabled = false
+    private func loadPhotoLayer(resolution suppliedResolution: TrajectoryResolution? = nil,
+                                fallbackSnapshots suppliedSnapshots: [FootprintSnapshot]? = nil,
+                                revision suppliedRevision: DataRevisionSnapshot? = nil,
+                                safetyRevision suppliedSafety: Int? = nil) {
+        photoReloadTask?.cancel()
+        photoTaskRunner.cancel()
+        photoLoadGeneration += 1
+        let generation = photoLoadGeneration
+        let container = context.container
+        let selectedScope = displayTimeScope
+        let loadRevision = suppliedRevision ?? DataRevisionStore.snapshot()
+        let loadSafetyRevision = suppliedSafety ?? DataRevisionStore.displaySafetyRevision()
+        let fallbackSnapshots = suppliedSnapshots ?? pointSnapshots
         #if DEBUG
-        let allPhotoRows = PerformanceDiagnostics.measure("SwiftData.photo.fetch") {
-            PhotoStore.mapPhotosInBackground(in: photoContext)
-        }
-        #else
-        let allPhotoRows = PhotoStore.mapPhotosInBackground(in: photoContext)
+        PerformanceDiagnostics.count("MapScreen.photoRefresh.started")
         #endif
-        let phRows = allPhotoRows.filter { selectedScope.contains($0.timestamp) }
-        #if DEBUG
-        PerformanceDiagnostics.count("Dataset.photoRows", by: allPhotoRows.count)
-        PerformanceDiagnostics.count("Dataset.filteredPhotoRows", by: phRows.count)
-        let photoRowTotal = phRows.count
-        let photoRegionTotal = phRows.filter { $0.regionState == 1 }.count
-        #else
-        let photoRowTotal = 0
-        let photoRegionTotal = 0
-        #endif
-        let matchablePhotos = phRows.filter { $0.regionState == 1 }
-        let photoByID = Dictionary(matchablePhotos.map {
-            ($0.localIdentifier, $0)
-        }, uniquingKeysWith: { first, _ in first })
-        let associationLookup = PhotoTrajectoryAssociationStore.shared.lookup(
-            photos: matchablePhotos, safetyRevision: loadSafetyRevision)
-        var associationRecords = associationLookup.reusableRecords
-        let trailIndex: TrailIndex?
-        if associationLookup.missingPhotoIDs.isEmpty {
-            trailIndex = nil
-            trajectoryResolution = nil
-            TrajectoryResolutionCache.shared.discardTransientValue(for: trajectoryRevision)
-            #if DEBUG
-            PerformanceDiagnostics.count("PhotoAssociation.cacheHit",
-                                         by: associationLookup.matches.count)
-            #endif
-        } else {
-            if trajectoryResolution == nil, loadsResolutionOnDemand {
-                trajectoryResolution = try? TrajectoryRepository(container: container).loadResolved()
-            }
-            var trailPoints: [TrailPoint]
-            if let trajectoryResolution {
-                trailPoints = trajectoryResolution.points.compactMap { resolved in
-                    guard resolved.suppressedByTrajectoryID == nil else { return nil }
-                    return TrailPoint(
-                        lat: resolved.point.latitude, lon: resolved.point.longitude,
-                        t: resolved.point.timestamp.timeIntervalSince1970,
-                        source: resolved.source, trajectoryID: resolved.trajectoryID,
-                        sessionID: resolved.sessionID, segmentID: resolved.segmentID,
-                        horizontalAccuracy: resolved.point.horizontalAccuracy,
-                        confidence: resolved.confidence,
-                        originalPointID: resolved.point.id)
-                }
-            } else {
-                trailPoints = displaySnaps.compactMap {
-                    let source: TrajectorySource
-                    if $0.source == FootprintSource.health.rawValue { source = .healthWorkout }
-                    else if $0.source == FootprintSource.csv.rawValue,
-                            $0.trajectoryID != nil { source = .imported }
-                    else if $0.source == FootprintSource.gps.rawValue { source = .coreLocation }
-                    else { return nil }
-                    return TrailPoint(lat: $0.lat, lon: $0.lon,
-                        t: $0.t.timeIntervalSince1970, source: source,
-                        trajectoryID: $0.trajectoryID, sessionID: $0.sessionID,
-                        segmentID: $0.segmentID)
-                }
-            }
-            trajectoryResolution = nil
-            TrajectoryResolutionCache.shared.discardTransientValue(for: trajectoryRevision)
-            #if DEBUG
-            trailIndex = PerformanceDiagnostics.measure(
-                "TrailIndex.build", metadata: "points=\(trailPoints.count)") {
-                    TrailIndex(points: trailPoints)
-                }
-            PerformanceDiagnostics.count("PhotoAssociation.cacheMiss",
-                                         by: associationLookup.missingPhotoIDs.count)
-            #else
-            trailIndex = TrailIndex(points: trailPoints)
-            #endif
-            trailPoints.removeAll(keepingCapacity: false)
-        }
-        var snapExact = 0, snapSnap = 0, snapInterp = 0, snapKept = 0
-        func countSnap(_ result: TrailSnapResult) {
-            switch result.kind {
-            case .exact: snapExact += 1
-            case .snapped: snapSnap += 1
-            case .interpolated: snapInterp += 1
-            case .kept: snapKept += 1
-            }
-        }
-        func captureAssociation(_ photoID: String, _ result: TrailSnapResult) {
-            guard let photo = photoByID[photoID] else { return }
-            associationRecords[photoID] = PhotoTrajectoryAssociationRecord(
-                photo: photo, result: result)
-        }
-        #if DEBUG
-        let clIndex = PerformanceDiagnostics.measure(
-            "PhotoCluster.generation", metadata: "photos=\(phRows.count)") {
-                ClusterIndex.build(records: phRows, trails: trailIndex,
-                    associations: associationLookup.matches,
-                    onSnap: countSnap, onAssociation: captureAssociation)
-            }
-        #else
-        let clIndex = ClusterIndex.build(records: phRows, trails: trailIndex,
-            associations: associationLookup.matches,
-            onSnap: countSnap, onAssociation: captureAssociation)
-        #endif
-        _ = PhotoTrajectoryAssociationStore.shared.save(
-            records: associationRecords, safetyRevision: loadSafetyRevision)
-        let clProvince = clIndex.province.count
-        let clCity = clIndex.city.count
-        let clDistrict = clIndex.district.count
-        let clTown = clIndex.town.count
-        let clBlock = clIndex.block.count
-        let clSpot = clIndex.spot.count
-        let clSingle = clIndex.single.count
-        let snapCounts = (exact: snapExact, snapped: snapSnap,
-                          interpolated: snapInterp, kept: snapKept)
-
-        appLog.info("[Load] 照片聚合就绪：省\(clProvince)/市\(clCity)/区\(clDistrict)/点\(clSpot)")
-
-        await MainActor.run {
+        photoTaskRunner.submit(operation: {
+            try MapPhotoLayerLoader.load(
+                container: container, scope: selectedScope,
+                trajectoryRevision: loadRevision.trajectory, safetyRevision: loadSafetyRevision,
+                resolution: suppliedResolution, fallbackSnapshots: fallbackSnapshots)
+        }, publish: { result in
+            let clIndex = result.index
             let current = DataRevisionStore.snapshot()
+            guard generation == photoLoadGeneration else { return }
             guard current.photo == loadRevision.photo,
                   current.trajectory == loadRevision.trajectory,
                   current.place == loadRevision.place,
-                  selectedScope == timeScope else {
-                isLoading = false
-                pendingReload = false
-                scheduleReload(throttled: !nonLiveChangePending
-                    && current.photo == loadRevision.photo)
+                  DataRevisionStore.displaySafetyRevision() == loadSafetyRevision,
+                  selectedScope == displayTimeScope else {
+                schedulePhotoReload()
                 return
             }
             #if DEBUG
@@ -1897,10 +1989,15 @@ struct MapScreen: View {
                     mainThread: true)
             }
             #endif
-            photoLoadGeneration += 1
+            PhotoStore.installRegionIndex(result.regions, container: container, revision: loadRevision.photo)
             SnapshotCache.clusterIndex = clIndex
+            SnapshotCache.clusterScope = selectedScope
+            SnapshotCache.clusterRegion = result.region
             clusterIndex = clIndex
-            let count = Double(max(0, months.count - 1))
+            photoScope = selectedScope
+            selectedPhotoRegion = result.region
+            positionSelectedScopeIfNeeded()
+            let count = Double(max(0, monthStarts.count - 1))
             let visibleRegion = currentPhotoViewport
             let level = PhotoCluster.Level.level(for: visibleRegion.span.latitudeDelta)
             let initialClusters = ClusterIndex.adaptiveVisible(
@@ -1909,43 +2006,46 @@ struct MapScreen: View {
             clusterMarkers = initialClusters.clusters
             markerToken += 1
             #if DEBUG
-            MapDebugLog.log("快照就绪：足迹\(snapCount) 照片记录\(photoRowTotal)条(区域=\(photoRegionTotal)) 聚合省\(clProvince)/市\(clCity)/区\(clDistrict)/镇\(clTown)/街\(clBlock)/点\(clSpot)/单\(clSingle) 可见标记\(clusterMarkers.count)")
-            MapDebugLog.log("轨迹吸附：精确\(snapCounts.exact) 吸附\(snapCounts.snapped) 插值\(snapCounts.interpolated) 保持\(snapCounts.kept)")
-            if let r = region {
+            MapDebugLog.log("快照就绪：照片记录\(result.photoCount)条(区域=\(result.regionCount)) 可见标记\(clusterMarkers.count)")
+            MapDebugLog.log("轨迹吸附：精确\(result.exact) 吸附\(result.snapped) 插值\(result.interpolated) 保持\(result.kept)")
+            if let r = dataRegion {
                 MapDebugLog.log("数据范围：中心(\(String(format: "%.2f", r.center.latitude)),\(String(format: "%.2f", r.center.longitude))) 跨度(\(String(format: "%.2f", r.span.latitudeDelta)))")
             }
             #endif
-            isLoading = false
             MapStartupDiagnostics.shared.mark(.photoLayerReady)
             MapStartupDiagnostics.shared.mark(.backgroundRefreshComplete)
             #if DEBUG
-            PerformanceDiagnostics.event("MapScreen.loadSnapshots.complete")
+            PerformanceDiagnostics.event("MapScreen.photoRefresh.complete")
             #endif
             applyTestHooks(markerCount: clusterMarkers.count, sliderMax: count)
-            if pendingReload {
-                pendingReload = false
-                scheduleReload(throttled: !nonLiveChangePending)
-            }
-        }
+        })
     }
 
     private func loadOriginalPhotoLayer() {
+        originalPhotoReadTask?.cancel()
         photoLoadGeneration += 1
         let generation = photoLoadGeneration
         let container = context.container
-        let scope = timeScope
+        let scope = displayTimeScope
         let revision = DataRevisionStore.snapshot().photo
-        Task.detached(priority: .userInitiated) {
+        originalPhotoReadTask = Task.detached(priority: .userInitiated) {
             let photoContext = ModelContext(container)
             photoContext.autosaveEnabled = false
             let rows = PhotoStore.mapPhotosInBackground(in: photoContext)
             let index = ClusterIndex.build(records: rows.filter { scope.contains($0.timestamp) })
+            let photoRegion = Self.boundsRegion(index.single.map { FootprintSnapshot(lat: $0.lat, lon: $0.lon, t: Date()) })
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard generation == photoLoadGeneration,
                       revision == DataRevisionStore.snapshot().photo,
-                      scope == timeScope else { return }
+                      scope == displayTimeScope else { return }
                 clusterIndex = index
                 SnapshotCache.clusterIndex = index
+                SnapshotCache.clusterScope = scope
+                SnapshotCache.clusterRegion = photoRegion
+                photoScope = scope
+                selectedPhotoRegion = photoRegion
+                positionSelectedScopeIfNeeded()
                 let region = currentPhotoViewport
                 let visible = ClusterIndex.adaptiveVisible(
                     index, preferred: .level(for: region.span.latitudeDelta), region: region)
@@ -1965,7 +2065,20 @@ struct MapScreen: View {
                                    longitudeDelta: snapshot.longitudeDelta))
     }
 
+    private func schedulePhotoReload() {
+        guard scenePhase != .background else { return }
+        photoLoadGeneration += 1
+        photoTaskRunner.cancel()
+        photoReloadTask?.cancel()
+        photoReloadTask = Task {
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            guard !Task.isCancelled else { return }
+            loadPhotoLayer()
+        }
+    }
+
     private func scheduleReload(throttled: Bool = false) {
+        guard scenePhase != .background else { return }
         let now = Date()
         var fireAt = now.addingTimeInterval(0.9)
         if throttled, let last = lastFootprintLoadAt {
@@ -2083,7 +2196,7 @@ struct MapScreen: View {
     private func refreshNavigationPhotoClusters(for highlight: MapPhotoHighlight) {
         guard let index = clusterIndex else { return }
         let region = highlight.focusRegion
-        let scope = timeScope
+        let scope = displayTimeScope
         let photoGeneration = photoLoadGeneration
         clusterViewportGeneration += 1
         let viewportGeneration = clusterViewportGeneration
@@ -2094,7 +2207,7 @@ struct MapScreen: View {
             await MainActor.run {
                 guard viewportGeneration == clusterViewportGeneration,
                       photoGeneration == photoLoadGeneration,
-                      scope == timeScope,
+                      scope == displayTimeScope,
                       navigation.mapPhotoHighlight?.requestID == highlight.requestID else { return }
                 clusterLevel = result.level
                 clusterMarkers = result.clusters
@@ -2131,9 +2244,9 @@ struct MapScreen: View {
     }
 
     private func recenter() {
-        guard let coord = LocationService.shared.location?.coordinate else {
-            showTapToast(String(localized: "正在获取当前位置"))
-            LocationService.shared.start()
+        guard LocationService.shared.hasFreshCurrentLocation,
+              let coord = LocationService.shared.location?.coordinate else {
+            requestLocationAction(.position)
             return
         }
         appLog.info("[Camera] 回到当前位置: \(String(format: "%.5f", coord.latitude)),\(String(format: "%.5f", coord.longitude))")
@@ -2144,9 +2257,8 @@ struct MapScreen: View {
     }
 
     private func followCurrentHeading() {
-        guard LocationService.shared.location != nil else {
-            showTapToast(String(localized: "正在获取当前位置"))
-            LocationService.shared.start()
+        guard LocationService.shared.hasFreshCurrentLocation else {
+            requestLocationAction(.heading)
             return
         }
         headingFollowEnabled = true
@@ -2154,6 +2266,64 @@ struct MapScreen: View {
         cameraCommand = .userTracking(followHeading: true, animated: !reduceMotion)
         revealLocationDetails()
         appLog.info("[Camera] 双击定位 → 开启位置与指南针朝向跟随")
+    }
+
+    private func requestLocationAction(_ action: PendingLocationAction) {
+        pendingLocationAction = action
+        showTapToast(String(localized: "正在获取当前位置"))
+        LocationService.shared.requestCurrentLocation()
+        #if DEBUG && targetEnvironment(simulator)
+        StartupLocationFixture.deliverIfRequested()
+        #endif
+        handleLocationRequestState(LocationService.shared.currentLocationRequestState)
+    }
+
+    private func completePendingLocationAction() {
+        guard LocationService.shared.hasFreshCurrentLocation,
+              let action = pendingLocationAction else { return }
+        pendingLocationAction = nil
+        tapToast = nil
+        switch action {
+        case .position: recenter()
+        case .heading: followCurrentHeading()
+        }
+    }
+
+    private func cancelPendingLocationAction() {
+        guard pendingLocationAction != nil else { return }
+        pendingLocationAction = nil
+        LocationService.shared.cancelCurrentLocationRequest()
+    }
+
+    private func handleLocationRequestState(_ state: CurrentLocationRequestState) {
+        switch state {
+        case .ready: completePendingLocationAction()
+        case .unavailable:
+            guard pendingLocationAction != nil else { return }
+            pendingLocationAction = nil
+            showTapToast(String(localized: "暂时无法获取位置，请到开阔处重试"))
+        case .permissionRequired:
+            guard pendingLocationAction != nil else { return }
+            pendingLocationAction = nil
+            showTapToast(String(localized: "请在设置中允许定位后重试"))
+        case .idle, .waiting: break
+        }
+    }
+
+    private func currentLocationDetails(_ loc: CLLocation) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("当前位置").fontWeight(.semibold)
+            Text(String(format: NSLocalizedString("精度 ±%dm", comment: "Location horizontal accuracy"),
+                        Int(loc.horizontalAccuracy)))
+            Text(loc.timestamp.formatted(date: .omitted, time: .standard))
+        }
+        .multilineTextAlignment(.leading)
+        .font(.caption.weight(.medium))
+        .foregroundStyle(.primary.opacity(0.85))
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.white.opacity(0.1)))
+        .transition(.opacity)
     }
 
     private func revealLocationDetails() {

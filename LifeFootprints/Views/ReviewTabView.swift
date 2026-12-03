@@ -7,7 +7,7 @@ private enum PhotoScreenMode: Equatable {
     case group(String)
 }
 
-struct ReviewOverviewGroup: Identifiable, Codable {
+struct ReviewOverviewGroup: Identifiable, Codable, Sendable {
     var id: String { previewID }
     let title: String
     var photoIDs: [String]
@@ -32,6 +32,7 @@ private enum OverviewMotion {
 
 struct ReviewTabView: View {
     @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("theme") private var themeRaw = AppTheme.crimson.rawValue
     @AppStorage("reviewGroupSize") private var reviewGroupSize = 20
@@ -49,9 +50,10 @@ struct ReviewTabView: View {
     @State private var menuPresented = false
     @State private var previewImages: [String: UIImage] = [:]
     @State private var overviewLoadGeneration = 0
-    @State private var candidateTask: Task<Void, Never>?
-    @State private var candidateGeneration = 0
     @State private var candidateCount: Int?
+    @State private var sessionLoadGeneration = 0
+    @State private var sessionLoading = false
+    @State private var sessionLoader = LatestTaskRunner<ReviewSessionLoader.Result?>()
     @State private var currentGroupIndex: Int? = nil
 
     private static let sessionKey = ReviewSessionPersistence.groupsKey
@@ -131,9 +133,9 @@ struct ReviewTabView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .localDataReset)) { _ in
             overviewLoadGeneration += 1
-            candidateTask?.cancel()
-            candidateTask = nil
-            candidateGeneration += 1
+            sessionLoadGeneration += 1
+            sessionLoader.cancel()
+            sessionLoading = false
             mode = .overview
             openedGroupID = nil
             currentGroupIndex = nil
@@ -142,6 +144,13 @@ struct ReviewTabView: View {
             previewImages.removeAll(keepingCapacity: false)
             onImmersiveChanged(false)
         }
+        .onDisappear {
+            sessionLoadGeneration += 1
+            overviewLoadGeneration += 1
+            sessionLoader.cancel()
+            sessionLoading = false
+            previewImages.removeAll()
+        }
         .onChange(of: isActive) { _, active in
             guard active else { return }
             if case .group = mode, session == nil {
@@ -149,7 +158,6 @@ struct ReviewTabView: View {
             }
             loadPreviewImages()
         }
-        .onDisappear { candidateTask?.cancel(); candidateTask = nil; candidateGeneration += 1 }
     }
 
     private var overview: some View {
@@ -245,76 +253,68 @@ struct ReviewTabView: View {
     }
 
     private func prepareSessionIfNeeded() {
-        guard needsNewSession, candidateTask == nil else { return }
+        guard scenePhase != .background else { return }
+        guard !sessionLoading else { return }
+        if groups.isEmpty { restoreSessionIfNeeded() }
+        guard needsNewSession else { return }
         buildNewSession()
     }
 
-    private func buildNewSession(preservingExisting: Bool = false, openWhenReady: Bool = false) {
+    private func buildNewSession(preservingExisting: Bool = false, onReady: (() -> Void)? = nil) {
         guard let token = LocalImportCoordinator.shared.capture() else { return }
-        candidateTask?.cancel()
-        candidateGeneration += 1
-        let generation = candidateGeneration
-        let filter = mediaFilter
+        sessionLoadGeneration += 1
+        let generation = sessionLoadGeneration
+        sessionLoading = true
         let container = context.container
+        let filter = mediaFilter
         let revision = DataRevisionStore.snapshot().photo
-        candidateTask = Task {
-            defer { if generation == candidateGeneration { candidateTask = nil } }
-            let worker = Task.detached(priority: .userInitiated) {
-                PhotoStore.reviewIDsInBackground(filter: filter, in: ModelContext(container))
-            }
-            let ids = await withTaskCancellationHandler {
-                await worker.value
-            } onCancel: { worker.cancel() }
-            guard !Task.isCancelled, generation == candidateGeneration, filter == mediaFilter,
-                  LocalImportCoordinator.shared.isCurrent(token) else { return }
+        let preserving = preservingExisting && !groups.isEmpty
+        let exclude = Set(groups.flatMap(\.photoIDs))
+        let history = ReviewHistoryStore.history()
+        let recentInterval = reviewRecentDedupEnabled ? ReviewHistoryStore.recentDedupInterval : nil
+        let size = reviewGroupSize
+        let now = Date().timeIntervalSince1970
+        let requestedMode = mode
+        let requestedGroupID = openedGroupID
+        sessionLoader.submit(operation: {
+            try? ReviewSessionLoader.load(container: container, filter: filter,
+                history: history, excludeIDs: exclude, recentInterval: recentInterval,
+                groupSize: size, now: now, planningGroups: !preserving)
+        }, publish: { loaded in
+            guard generation == sessionLoadGeneration else { return }
+            sessionLoading = false
+            guard LocalImportCoordinator.shared.isCurrent(token) else { return }
             guard revision == DataRevisionStore.snapshot().photo else {
-                buildNewSession(preservingExisting: preservingExisting, openWhenReady: openWhenReady); return
+                buildNewSession(preservingExisting: preservingExisting, onReady: onReady)
+                return
             }
-            candidateTask = nil
-            candidateCount = ids.count
-            if preservingExisting, !groups.isEmpty {
-                let allowed = Set(ids)
-                groups = groups.compactMap { group in
+            guard let loaded else { return }
+            candidateCount = loaded.candidateIDs.count
+            if preserving {
+                let allowed = Set(loaded.candidateIDs)
+                let kept = groups.compactMap { group -> ReviewOverviewGroup? in
                     let visible = group.photoIDs.filter { allowed.contains($0) }
                     guard !visible.isEmpty else { return nil }
                     return ReviewOverviewGroup(title: group.title, photoIDs: visible,
                         previewID: group.previewID, completed: group.completed)
                 }
-                if !groups.isEmpty { saveSession(); loadPreviewImages(); return }
+                if !kept.isEmpty {
+                    groups = kept
+                    saveSession()
+                    loadPreviewImages()
+                    return
+                }
+                groups = []
+                buildNewSession(onReady: onReady)
+                return
             }
-            publishSession(candidateIDs: ids)
-            if openWhenReady { openRenewedFirstGroup() }
-        }
-    }
-
-    private func publishSession(candidateIDs: [String]) {
-        guard !candidateIDs.isEmpty else {
-            withAnimation(.easeInOut(duration: 0.35)) { groups = [] }
+            if requestedMode == .overview, mode != requestedMode { return }
+            withAnimation(.easeInOut(duration: 0.35)) { groups = loaded.groups }
             currentGroupIndex = nil
             saveSession()
-            return
-        }
-        let exclude = Set(groups.flatMap(\.photoIDs))
-        let history = ReviewHistoryStore.history()
-        let ordered = ReviewSessionLogic.orderedCandidates(
-            candidates: candidateIDs,
-            history: history,
-            excludeIDs: exclude,
-            recentInterval: reviewRecentDedupEnabled ? ReviewHistoryStore.recentDedupInterval : nil,
-            now: Date().timeIntervalSince1970)
-        let size = ReviewSessionLogic.clampedGroupSize(reviewGroupSize)
-        let plans = ReviewSessionLogic.buildGroups(orderedIDs: ordered, groupSize: size)
-        let allowed = Set(candidateIDs)
-        withAnimation(.easeInOut(duration: 0.35)) {
-            groups = plans.compactMap { plan in
-                let ids = plan.photoIDs.filter { allowed.contains($0) }
-                guard let first = ids.first else { return nil }
-                return ReviewOverviewGroup(title: plan.title, photoIDs: ids, previewID: first, completed: false)
-            }
-        }
-        currentGroupIndex = nil
-        saveSession()
-        loadPreviewImages()
+            loadPreviewImages()
+            if mode == requestedMode, openedGroupID == requestedGroupID { onReady?() }
+        })
     }
 
     private func restoreSessionIfNeeded() {
@@ -323,8 +323,10 @@ struct ReviewTabView: View {
         guard let data = UserDefaults.standard.data(forKey: Self.sessionKey),
               let saved = try? JSONDecoder().decode([ReviewOverviewGroup].self, from: data),
               !saved.isEmpty else { return }
+        let existingIDs = Set(PhotoStore.records(ids: saved.flatMap(\.photoIDs), in: context)
+            .map(\.localIdentifier))
         let validGroups: [ReviewOverviewGroup] = saved.compactMap { savedGroup in
-            let existing = savedGroup.photoIDs.filter { !PhotoStore.records(ids: [$0], in: context).isEmpty }
+            let existing = savedGroup.photoIDs.filter { existingIDs.contains($0) }
             guard !existing.isEmpty else { return nil }
             return ReviewOverviewGroup(title: savedGroup.title,
                                        photoIDs: existing,
@@ -332,9 +334,9 @@ struct ReviewTabView: View {
                                        completed: savedGroup.completed)
         }
         if !validGroups.isEmpty {
-            candidateTask?.cancel()
-            candidateTask = nil
-            candidateGeneration += 1
+            sessionLoadGeneration += 1
+            sessionLoader.cancel()
+            sessionLoading = false
             groups = validGroups
             currentGroupIndex = UserDefaults.standard.object(forKey: Self.sessionIndexKey) as? Int
             loadPreviewImages()
@@ -391,7 +393,24 @@ struct ReviewTabView: View {
             saveSession()
         }
         guard let idx = currentGroupIndex, idx + 1 < groups.count else {
-            buildNewSession(openWhenReady: true)
+            let previousGroupID = openedGroupID
+            buildNewSession {
+                guard case .group = mode, openedGroupID == previousGroupID else { return }
+                if let firstGroup = groups.first, !firstGroup.photoIDs.isEmpty {
+                    currentGroupIndex = 0
+                    saveSession()
+                    let next = ExploreSession(level: RegionLevel.country, regionName: firstGroup.title,
+                                              context: context, source: .globalReview)
+                    next.loadPhotos(ids: firstGroup.photoIDs, preservingOrder: true)
+                    session = next
+                    openedGroupID = firstGroup.id
+                    onImmersiveChanged(true)
+                    withAnimation(.easeOut(duration: reduceMotion ? 0.14 : 0.20)) { mode = .group(firstGroup.id) }
+                    preloadNextGroup(after: firstGroup.id)
+                } else {
+                    returnToOverview()
+                }
+            }
             return
         }
         let nextGroup = groups[idx + 1]
@@ -405,20 +424,6 @@ struct ReviewTabView: View {
         onImmersiveChanged(true)
         withAnimation(.easeOut(duration: reduceMotion ? 0.14 : 0.20)) { mode = .group(nextGroup.id) }
         preloadNextGroup(after: nextGroup.id)
-    }
-
-    private func openRenewedFirstGroup() {
-        guard let first = groups.first, !first.photoIDs.isEmpty else { returnToOverview(); return }
-        currentGroupIndex = 0
-        saveSession()
-        let next = ExploreSession(level: RegionLevel.country, regionName: first.title,
-                                  context: context, source: .globalReview)
-        next.loadPhotos(ids: first.photoIDs, preservingOrder: true)
-        session = next
-        openedGroupID = first.id
-        onImmersiveChanged(true)
-        withAnimation(.easeOut(duration: reduceMotion ? 0.14 : 0.20)) { mode = .group(first.id) }
-        preloadNextGroup(after: first.id)
     }
 
     private func preloadNextGroup(after id: String) {
@@ -453,18 +458,17 @@ struct ReviewTabView: View {
     }
 
     private func loadPreviewImages() {
+        guard scenePhase == .active, isActive else { return }
+        let records = PhotoStore.records(ids: groups.compactMap { $0.photoIDs.first }, in: context)
         overviewLoadGeneration += 1
         let generation = overviewLoadGeneration
+        let recordsByID = Dictionary(records.map { ($0.localIdentifier, $0.thumbnailPath) },
+                                     uniquingKeysWith: { first, _ in first })
+        let missing: [(id: String, path: String?)] = groups.compactMap { group in
+            guard let id = group.photoIDs.first, let path = recordsByID[id] else { return nil }
+            return (id, path)
+        }.filter { previewImages[$0.id] == nil }
         Task {
-            await PhotoStore.prepareIndex(in: context)
-            guard generation == overviewLoadGeneration else { return }
-            let records = PhotoStore.all(in: context)
-            let recordsByID = Dictionary(records.map { ($0.localIdentifier, $0.thumbnailPath) },
-                                         uniquingKeysWith: { first, _ in first })
-            let missing: [(id: String, path: String?)] = groups.compactMap { group in
-                guard let id = group.photoIDs.first, let path = recordsByID[id] else { return nil }
-                return (id, path)
-            }.filter { previewImages[$0.id] == nil }
             await withTaskGroup(of: (String, UIImage?).self) { group in
                 for item in missing {
                     group.addTask {

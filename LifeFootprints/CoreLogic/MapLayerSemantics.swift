@@ -1,12 +1,25 @@
 import Foundation
 
 public enum MapLayerSemantics {
+    public static func isIsolatedRecordingEvent(_ snapshot: FootprintSnapshot) -> Bool {
+        guard snapshot.source == FootprintSource.gps.rawValue,
+              let session = snapshot.sessionID, session.hasPrefix("event:") else { return false }
+        let isolated = session + ":isolated"
+        if snapshot.trajectoryID == session, snapshot.segmentID == isolated { return true }
+        let trajectory = TrajectorySource.coreLocation.rawValue + ":" + session
+        let segment = trajectory + ":" + isolated
+        guard snapshot.trajectoryID == trajectory, let actual = snapshot.segmentID else { return false }
+        if actual == segment { return true }
+        let prefix = segment + ":visible:"
+        return actual.hasPrefix(prefix) && Int(actual.dropFirst(prefix.count)).map { $0 >= 0 } == true
+    }
+
     public static func isAutoTrajectory(_ snapshot: FootprintSnapshot,
                                         workoutSourceVisible: Bool = true) -> Bool {
         let isAutoSource = snapshot.source == FootprintSource.gps.rawValue
             || (snapshot.source == FootprintSource.csv.rawValue
                 && snapshot.trajectoryID != nil)
-        guard isAutoSource else { return false }
+        guard isAutoSource, !isIsolatedRecordingEvent(snapshot) else { return false }
         if !snapshot.isSuppressedDuplicate { return true }
         return !workoutSourceVisible
             && snapshot.suppressedBySource == TrajectorySource.healthWorkout.rawValue

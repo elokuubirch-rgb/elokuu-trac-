@@ -24,11 +24,13 @@ enum DataManagementService {
         }
     }
 
-    static func resetAllLocalData(in context: ModelContext) async throws {
+    static func resetAllLocalData(in context: ModelContext,
+                                  recording: RecordingRecoveryCoordinator? = RecordingServices.coordinator) async throws {
         let imports = LocalImportCoordinator.shared
         let resetToken = try imports.beginReset()
         defer { imports.finishReset(resetToken) }
-        try await LocationService.shared.prepareForLocalDataReset()
+        try await recording?.beginReset()
+        await LocationService.shared.prepareForLocalDataReset()
         await HealthKitSyncCoordinator.shared.prepareForLocalDataReset()
         PhotoIndexSyncService.shared?.stopAutomaticSync()
         await imports.waitForActiveWrites()
@@ -42,6 +44,7 @@ enum DataManagementService {
         try await Task.detached(priority: .userInitiated) {
             try deleteInBatches(WorkoutRoutePoint.self, container: container)
             try deleteInBatches(FootprintPoint.self, container: container)
+            try deleteInBatches(RecordingCommitReceipt.self, container: container)
             if names.contains("LocationObservation") {
                 try deleteInBatches(LocationProcessingDecision.self, container: container)
                 try deleteInBatches(LocationObservation.self, container: container)
@@ -70,6 +73,7 @@ enum DataManagementService {
                 try context.delete(model: WorkoutRecord.self)
                 try context.delete(model: PhotoRecord.self)
                 try context.delete(model: FootprintPoint.self)
+                try context.delete(model: RecordingCommitReceipt.self)
             }
         } catch {
             context.rollback()
@@ -77,7 +81,7 @@ enum DataManagementService {
         }
 
         ObservationEvidenceStore.shared.didReset()
-
+        RecordingHealthStore.shared.reset()
         ReviewHistoryStore.reset()
         ReviewSessionPersistence.reset()
         UserDefaults.standard.removeObject(forKey: "dayReviewSession.v1")
@@ -99,6 +103,7 @@ enum DataManagementService {
 
         DataRevisionStore.commit([.trajectory, .photo, .place, .stats, .evidence],
                                  reason: "DataManagementService.resetAllLocalData")
+        try await recording?.finishReset()
         NotificationCenter.default.post(name: .localDataReset, object: nil)
     }
 }

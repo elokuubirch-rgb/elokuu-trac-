@@ -36,7 +36,14 @@ enum DataRevisionStore {
     private static let placeKey = "dataRevision.place.v1"
     private static let statsKey = "dataRevision.stats.v1"
     private static let evidenceKey = "dataRevision.evidence.v1"
+    private static let gpsSessionChangesKey = "dataRevision.gpsSessionChanges.v1"
+    private static let workoutOnlyChangesKey = "dataRevision.workoutOnlyChanges.v1"
     private static let displaySafetyKey = "dataRevision.displaySafety.v1"
+    private static let mapDayInputsKey = "dataRevision.mapDayInputs.v1"
+
+    static func mapDayInputRevision(defaults: UserDefaults = .standard) -> Int {
+        lock.withLock { defaults.integer(forKey: mapDayInputsKey) }
+    }
 
     static func displaySafetyRevision(defaults: UserDefaults = .standard) -> Int {
         lock.withLock { defaults.integer(forKey: displaySafetyKey) }
@@ -46,20 +53,55 @@ enum DataRevisionStore {
         lock.withLock { snapshotUnlocked(defaults: defaults) }
     }
 
+    static func changedGPSSessions(after previous: Int, through current: Int,
+                                   defaults: UserDefaults = .standard) -> Set<String>? {
+        lock.withLock {
+            guard current > previous, current - previous <= 128,
+                  defaults.integer(forKey: trajectoryKey) == current else { return nil }
+            let workouts = Set(defaults.stringArray(forKey: workoutOnlyChangesKey) ?? [])
+            let gps = defaults.dictionary(forKey: gpsSessionChangesKey) as? [String: [String]] ?? [:]
+            var result = Set<String>()
+            for version in (previous + 1)...current {
+                let key = String(version)
+                if workouts.contains(key) { continue }
+                guard let sessions = gps[key] else { return nil }
+                result.formUnion(sessions)
+            }
+            return result
+        }
+    }
+
     @discardableResult
     static func commit(_ domains: DataRevisionDomains, reason: String,
                        invalidatesDisplay: Bool = true,
+                       workoutTrajectoriesOnly: Bool = false,
+                       changedGPSSessions: Set<String>? = nil,
+                       journalBackedGPSAppend: Bool = false,
                        defaults: UserDefaults = .standard,
                        publish: Bool = true) -> DataRevisionChange? {
         guard !domains.isEmpty else { return nil }
         let change = lock.withLock { () -> DataRevisionChange in
             let previous = snapshotUnlocked(defaults: defaults)
+            if !domains.intersection([.trajectory, .place]).isEmpty,
+               !(journalBackedGPSAppend && !invalidatesDisplay
+                 && domains.contains(.trajectory) && domains.contains(.place)
+                 && changedGPSSessions != nil) {
+                defaults.set(defaults.integer(forKey: mapDayInputsKey) + 1, forKey: mapDayInputsKey)
+            }
             if invalidatesDisplay, !domains.intersection([.trajectory, .place]).isEmpty {
                 defaults.set(defaults.integer(forKey: displaySafetyKey) + 1,
                              forKey: displaySafetyKey)
             }
             if domains.contains(.trajectory) {
                 defaults.set(previous.trajectory + 1, forKey: trajectoryKey)
+                var gps = defaults.dictionary(forKey: gpsSessionChangesKey) as? [String: [String]] ?? [:]
+                if let sessions = changedGPSSessions { gps[String(previous.trajectory + 1)] = Array(sessions) }
+                gps = gps.filter { (Int($0.key) ?? 0) > previous.trajectory - 128 }
+                defaults.set(gps, forKey: gpsSessionChangesKey)
+                var known = defaults.stringArray(forKey: workoutOnlyChangesKey) ?? []
+                if workoutTrajectoriesOnly { known.append(String(previous.trajectory + 1)) }
+                known = known.filter { (Int($0) ?? 0) > previous.trajectory - 128 }
+                defaults.set(known, forKey: workoutOnlyChangesKey)
             }
             if domains.contains(.photo) { defaults.set(previous.photo + 1, forKey: photoKey) }
             if domains.contains(.place) { defaults.set(previous.place + 1, forKey: placeKey) }

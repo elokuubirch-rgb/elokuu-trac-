@@ -121,24 +121,10 @@ struct TrajectoryRepository {
     private func collectFootprintSamples(
         predicate: Predicate<FootprintPoint>
     ) throws -> (auto: [TrajectorySample], imported: [TrajectorySample]) {
-        var auto: [TrajectorySample] = []
-        var importedRaw: [TrajectorySample] = []
-        try autoreleasepool {
-            let context = ModelContext(container)
-            context.autosaveEnabled = false
-            try context.enumerate(
-                FetchDescriptor<FootprintPoint>(
-                    predicate: predicate, sortBy: [SortDescriptor(\.timestamp)]),
-                batchSize: TrajectoryReadPagingPolicy.batchSize
-            ) { row in
-                let sample = Self.sample(from: row)
-                if sample.source == .coreLocation {
-                    auto.append(sample)
-                } else {
-                    importedRaw.append(sample)
-                }
-            }
-        }
+        let samples = try loadFootprintSamples(FetchDescriptor<FootprintPoint>(
+            predicate: predicate, sortBy: [SortDescriptor(\.timestamp)]))
+        let auto = samples.filter { $0.source == .coreLocation }
+        let importedRaw = samples.filter { $0.source == .imported }
         let sessions = ImportedTrajectoryClassifier.sessions(for: importedRaw)
         let imported = importedRaw.compactMap { sample -> TrajectorySample? in
             guard let sessionID = sessions[sample.id] else { return nil }
@@ -164,7 +150,8 @@ struct TrajectoryRepository {
     }
 
     func loadIncremental(
-        from stale: StaleTrajectoryCacheSnapshot
+        from stale: StaleTrajectoryCacheSnapshot,
+        revisionDefaults: UserDefaults = .standard
     ) throws -> TrajectoryResolution? {
         let inventory = ModelContext(container)
         inventory.autosaveEnabled = false
@@ -213,13 +200,18 @@ struct TrajectoryRepository {
             }
         }
 
-        guard let footprintTrajectories = try loadCurrentFootprintTrajectories(
-            cached: stale.trajectories) else {
-            #if DEBUG
-            PerformanceDiagnostics.event(
-                "TrajectoryIncrementalRefresh.rejected", metadata: "reason=footprintCount")
-            #endif
-            return nil
+        let footprintTrajectories: [Trajectory]
+        let changedGPS = DataRevisionStore.changedGPSSessions(
+            after: stale.dataRevision,
+            through: DataRevisionStore.snapshot(defaults: revisionDefaults).trajectory,
+            defaults: revisionDefaults)
+        if let sessions = changedGPS {
+            let unchanged = stale.trajectories.filter {
+                $0.source != .healthWorkout && !($0.source == .coreLocation && sessions.contains($0.sessionID))
+            }
+            footprintTrajectories = unchanged + (sessions.isEmpty ? [] : try loadCurrentFootprintTrajectories(gpsSessions: Array(sessions)))
+        } else {
+            footprintTrajectories = try loadCurrentFootprintTrajectories()
         }
         let rebuiltHealth = try loadWorkoutTrajectories(
             activityByWorkout: activityByWorkout,
@@ -247,6 +239,17 @@ struct TrajectoryRepository {
 
         let trajectories = (footprintTrajectories + healthTrajectories)
             .sorted { $0.startTime < $1.startTime }
+        var changedTrajectoryIDs = Set(rebuiltHealth.map(\.id))
+        changedTrajectoryIDs.formUnion(cachedHealth.filter { changedWorkoutIDs.contains($0.sessionID) }.map(\.id))
+        if let sessions = changedGPS {
+            changedTrajectoryIDs.formUnion((footprintTrajectories + stale.trajectories).filter {
+                $0.source == .coreLocation && sessions.contains($0.sessionID)
+            }.map(\.id))
+        } else {
+            changedTrajectoryIDs.formUnion((footprintTrajectories + stale.trajectories).filter {
+                $0.source != .healthWorkout
+            }.map(\.id))
+        }
         #if DEBUG
         PerformanceDiagnostics.count(
             "TrajectoryIncrementalRefresh.workoutsRebuilt", by: changedWorkoutIDs.count)
@@ -260,57 +263,49 @@ struct TrajectoryRepository {
         return PerformanceDiagnostics.measure(
             "TrajectoryConflictResolver.incremental",
             metadata: "trajectories=\(trajectories.count) changedWorkouts=\(changedWorkoutIDs.count)") {
-                TrajectoryConflictResolver.resolve(trajectories)
+                TrajectoryConflictResolver.resolve(trajectories,
+                    reusingConflicts: stale.conflicts ?? [],
+                    changedTrajectoryIDs: stale.conflicts == nil ? nil : changedTrajectoryIDs)
             }
         #else
-        return TrajectoryConflictResolver.resolve(trajectories)
+        return TrajectoryConflictResolver.resolve(trajectories,
+                    reusingConflicts: stale.conflicts ?? [],
+                    changedTrajectoryIDs: stale.conflicts == nil ? nil : changedTrajectoryIDs)
         #endif
     }
 
-    private func loadCurrentFootprintTrajectories(
-        cached: [Trajectory]
-    ) throws -> [Trajectory]? {
-        let cachedCore = cached.filter { $0.source == .coreLocation }
-        let cachedImported = cached.filter { $0.source == .imported }
-        var cutoff = Date.distantPast
-        if let latest = cachedCore.max(by: { $0.startTime < $1.startTime }) {
-            cutoff = latest.startTime
-            var changed = true
-            while changed {
-                changed = false
-                for trajectory in cachedCore
-                where trajectory.endTime >= cutoff && trajectory.startTime < cutoff {
-                    cutoff = trajectory.startTime
-                    changed = true
-                }
-            }
+    private func loadFootprintSamples(_ descriptor: FetchDescriptor<FootprintPoint>) throws -> [TrajectorySample] {
+        try Task.checkCancellation()
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        var samples: [TrajectorySample] = []
+        try context.enumerate(descriptor, batchSize: TrajectoryReadPagingPolicy.batchSize) { row in
+            if samples.count.isMultiple(of: TrajectoryReadPagingPolicy.batchSize) { try Task.checkCancellation() }
+            samples.append(Self.sample(from: row))
         }
-        let reusedCore = cachedCore.filter { $0.endTime < cutoff }
-        let reusedCorePointCount = reusedCore.reduce(0) { total, trajectory in
-            total + trajectory.segments.reduce(0) { $0 + $1.points.count }
-        }
-        let counter = ModelContext(container)
-        counter.autosaveEnabled = false
-        let boundary = cutoff
-        let storedCoreBefore = try counter.fetchCount(FetchDescriptor<FootprintPoint>(
-            predicate: #Predicate { $0.sourceRaw == "gps" && $0.timestamp < boundary }))
-        guard storedCoreBefore == reusedCorePointCount else { return nil }
-        let storedImported = try counter.fetchCount(FetchDescriptor<FootprintPoint>(
-            predicate: #Predicate { $0.sourceRaw == "csv" }))
-        let cachedImportedPointCount = cachedImported.reduce(0) { total, trajectory in
-            total + trajectory.segments.reduce(0) { $0 + $1.points.count }
-        }
-        let reusesImported = storedImported == cachedImportedPointCount
+        try Task.checkCancellation()
+        return samples
+    }
 
-        let tail = try collectFootprintSamples(
-            predicate: reusesImported
-                ? #Predicate { $0.sourceRaw == "gps" && $0.timestamp >= boundary }
-                : #Predicate {
-                    ($0.sourceRaw == "gps" && $0.timestamp >= boundary) || $0.sourceRaw == "csv"
-                })
-        let rebuilt = TrajectoryBuilder.build(
-            coreLocation: tail.auto, imported: tail.imported)
-        return reusedCore + (reusesImported ? cachedImported : []) + rebuilt
+    private func loadCurrentFootprintTrajectories(gpsSessions: [String]? = nil) throws -> [Trajectory] {
+        let samples: (auto: [TrajectorySample], imported: [TrajectorySample])
+        if let sessions = gpsSessions {
+            let optionalSessions = sessions.map(Optional.some)
+            samples = try collectFootprintSamples(
+                predicate: #Predicate { $0.sourceRaw == "gps" && optionalSessions.contains($0.sessionID) })
+        } else {
+            samples = try collectFootprintSamples(
+                predicate: #Predicate { $0.sourceRaw == "gps" || $0.sourceRaw == "csv" })
+        }
+        #if DEBUG
+        return PerformanceDiagnostics.measure(
+            "TrajectoryBuilder.footprints.incremental",
+            metadata: "samples=\(samples.auto.count + samples.imported.count)") {
+                TrajectoryBuilder.build(coreLocation: samples.auto, imported: samples.imported)
+            }
+        #else
+        return TrajectoryBuilder.build(coreLocation: samples.auto, imported: samples.imported)
+        #endif
     }
 
     private func loadWorkoutTrajectories(
@@ -381,6 +376,7 @@ struct TrajectoryRepository {
         let routeIDs = routeIDSet.sorted()
         var rowCount = 0
         for routeID in routeIDs {
+            try Task.checkCancellation()
             try autoreleasepool {
                 let context = ModelContext(container)
                 context.autosaveEnabled = false
@@ -391,6 +387,7 @@ struct TrajectoryRepository {
                 try context.enumerate(
                     descriptor, batchSize: TrajectoryReadPagingPolicy.batchSize
                 ) { row in
+                    if rowCount.isMultiple(of: TrajectoryReadPagingPolicy.batchSize) { try Task.checkCancellation() }
                     accumulator.append(Self.value(from: row), globalIndex: rowCount)
                     rowCount += 1
                     #if DEBUG
@@ -412,9 +409,22 @@ struct TrajectoryRepository {
                 try context.enumerate(
                     descriptor, batchSize: TrajectoryReadPagingPolicy.batchSize
                 ) { row in
+                    if rowCount.isMultiple(of: TrajectoryReadPagingPolicy.batchSize) { try Task.checkCancellation() }
                     accumulator.append(Self.value(from: row), globalIndex: rowCount)
                     rowCount += 1
                 }
+            }
+        } else if let workoutIDs, !workoutIDs.isEmpty {
+            let selected = Array(workoutIDs)
+            let context = ModelContext(container)
+            context.autosaveEnabled = false
+            let descriptor = FetchDescriptor<WorkoutRoutePoint>(
+                predicate: #Predicate { $0.routeID == nil && selected.contains($0.workoutID) },
+                sortBy: [SortDescriptor(\.timestamp)])
+            try context.enumerate(descriptor, batchSize: TrajectoryReadPagingPolicy.batchSize) { row in
+                if rowCount.isMultiple(of: TrajectoryReadPagingPolicy.batchSize) { try Task.checkCancellation() }
+                accumulator.append(Self.value(from: row), globalIndex: rowCount)
+                rowCount += 1
             }
         }
         return rowCount
@@ -436,6 +446,7 @@ struct TrajectoryRepository {
             metadata: "routes=\(routeIDs.count) batchSize=\(TrajectoryReadPagingPolicy.batchSize)"
         ) {
             for routeID in routeIDs {
+            try Task.checkCancellation()
                 try autoreleasepool {
                     let context = ModelContext(container)
                     context.autosaveEnabled = false
@@ -446,7 +457,8 @@ struct TrajectoryRepository {
                     try context.enumerate(
                         descriptor, batchSize: TrajectoryReadPagingPolicy.batchSize
                     ) { row in
-                        accumulator.append(Self.value(from: row), globalIndex: rowCount)
+                        if rowCount.isMultiple(of: TrajectoryReadPagingPolicy.batchSize) { try Task.checkCancellation() }
+                    accumulator.append(Self.value(from: row), globalIndex: rowCount)
                         rowCount += 1
                         if rowCount.isMultiple(of: 100_000) {
                             Self.flushRouteAuditProgress(
@@ -490,11 +502,13 @@ struct TrajectoryRepository {
         try context.enumerate(
             descriptor, batchSize: TrajectoryReadPagingPolicy.batchSize
         ) { row in
+            if result.count.isMultiple(of: TrajectoryReadPagingPolicy.batchSize) { try Task.checkCancellation() }
             let metadata = metadataPool.metadata(
                 source: FootprintSource.health.rawValue,
                 trajectoryID: "health:\(row.workoutID)", sessionID: row.workoutID,
                 segmentID: "\(row.routeID ?? "legacy:\(row.workoutID)"):\(row.segmentIndex ?? 0)",
-                isSuppressedDuplicate: false, suppressedBySource: nil)
+                isSuppressedDuplicate: false, suppressedBySource: nil,
+                connectionEligible: row.horizontalAccuracy.map { $0.isFinite && $0 >= 0 && $0 <= TrackConnectionPolicy.maximumConnectionAccuracy } ?? true)
             result.append(FootprintSnapshot(
                 lat: row.latitude, lon: row.longitude, t: row.timestamp,
                 metadata: metadata))
@@ -511,8 +525,70 @@ struct TrajectoryRepository {
             speed: row.speed, course: row.course)
     }
 
+    func loadResolved(overlapping interval: DateInterval) throws -> TrajectoryResolution {
+        try loadScopedSources(overlapping: interval).resolution
+    }
+
+    struct ScopedSources: Sendable {
+        let gps: [TrajectorySample]
+        let others: [Trajectory]
+        var resolution: TrajectoryResolution {
+            TrajectoryConflictResolver.resolve(TrajectoryBuilder.build(samples: gps) + others)
+        }
+    }
+
+    func loadScopedSources(overlapping interval: DateInterval) throws -> ScopedSources {
+        let start = interval.start, end = interval.end
+        let inWindow = try loadFootprintSamples(FetchDescriptor<FootprintPoint>(
+            predicate: #Predicate {
+                ($0.sourceRaw == "gps" || $0.sourceRaw == "csv")
+                    && $0.timestamp >= start && $0.timestamp < end
+            }, sortBy: [SortDescriptor(\.timestamp)]))
+        let gps = inWindow.filter { $0.source == .coreLocation }
+        var completeGPS: [TrajectorySample] = []
+        if !gps.isEmpty {
+            if gps.contains(where: { $0.sessionID == nil }) {
+                completeGPS = try loadFootprintSamples(FetchDescriptor<FootprintPoint>(
+                    predicate: #Predicate { $0.sourceRaw == "gps" }, sortBy: [SortDescriptor(\.timestamp)]))
+            } else {
+                let sessions = Array(Set(gps.compactMap(\.sessionID))).map(Optional.some)
+                completeGPS = try loadFootprintSamples(FetchDescriptor<FootprintPoint>(
+                    predicate: #Predicate { $0.sourceRaw == "gps" && sessions.contains($0.sessionID) },
+                    sortBy: [SortDescriptor(\.timestamp)]))
+            }
+        }
+        var imported: [TrajectorySample] = []
+        if inWindow.contains(where: { $0.source == .imported }) {
+            let raw = try loadFootprintSamples(FetchDescriptor<FootprintPoint>(
+                predicate: #Predicate { $0.sourceRaw == "csv" }, sortBy: [SortDescriptor(\.timestamp)]))
+            let sessions = ImportedTrajectoryClassifier.sessions(for: raw)
+            imported = raw.compactMap { sample in
+                guard let session = sessions[sample.id] else { return nil }
+                return TrajectorySample(id: sample.id, source: .imported, sourceIdentifier: "csv",
+                    sessionID: session, latitude: sample.latitude, longitude: sample.longitude,
+                    timestamp: sample.timestamp)
+            }
+        }
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        let workouts = try context.fetch(FetchDescriptor<WorkoutRecord>())
+        var workoutIDs = Set(workouts.filter { $0.startDate < end && $0.endDate >= start }.map(\.healthKitUUID))
+        try context.enumerate(FetchDescriptor<WorkoutRoutePoint>(
+            predicate: #Predicate { $0.timestamp >= start && $0.timestamp < end }),
+            batchSize: TrajectoryReadPagingPolicy.batchSize) { row in
+                workoutIDs.insert(row.workoutID)
+                try Task.checkCancellation()
+            }
+        let activity = Dictionary(workouts.map { ($0.healthKitUUID, $0.workoutType) }, uniquingKeysWith: { first, _ in first })
+        let health = workoutIDs.isEmpty ? [] : try loadWorkoutTrajectories(
+            activityByWorkout: activity, workoutIDs: workoutIDs).trajectories
+        try Task.checkCancellation()
+        return ScopedSources(gps: completeGPS, others: TrajectoryBuilder.build(samples: imported) + health)
+    }
+
     func loadResolved() throws -> TrajectoryResolution {
         try DatabaseHeavyWorkGate.withExclusiveAccess("TrajectoryRepository.loadResolved") {
+            try Task.checkCancellation()
             let revision = DataRevisionStore.snapshot().trajectory
             let safetyRevision = DataRevisionStore.displaySafetyRevision()
             let sourceReadStartedAt = Date()
@@ -565,6 +641,7 @@ struct TrajectoryRepository {
             #else
             let resolution = TrajectoryConflictResolver.resolve(try load())
             #endif
+            try Task.checkCancellation()
             publishResolution(resolution, readRevision: revision,
                 readSafety: safetyRevision, sourceReadStartedAt: sourceReadStartedAt,
                 usesSharedPersistentCache: usesSharedPersistentCache)

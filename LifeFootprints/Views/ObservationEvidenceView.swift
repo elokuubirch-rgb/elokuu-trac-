@@ -241,6 +241,7 @@ struct ObservationEvidenceView: View {
         case .standard: "标准定位"
         case .significantChange: "显著位置变化"
         case .visit: "系统到访回调"
+        case .unknownWakeup: "系统唤醒回调"
         }
     }
     private func reason(_ value: String) -> LocalizedStringKey {

@@ -2,18 +2,32 @@ import CryptoKit
 import Foundation
 import SwiftData
 
-@MainActor
-final class ObservationEvidenceStore {
+final class ObservationEvidenceStore: @unchecked Sendable {
     static let shared = ObservationEvidenceStore()
     nonisolated static let enabledKey = "rawObservationEvidenceEnabledV1"
     nonisolated static let maximumRecords = 50_000
     nonisolated static let maximumPayloadBytes = 32 * 1_024 * 1_024
 
     enum Failure: String { case capacity, writeFailed, invalidSample, unavailable, identityConflict }
-    private(set) var recordCount = 0
-    private(set) var payloadBytes = 0
-    private(set) var failure: Failure?
-    private(set) var failedCaptureCount = 0
+    private let operationLock = NSLock()
+    private let stateLock = NSLock()
+    private var counters = (recordCount: 0, payloadBytes: 0, failure: Optional<Failure>.none, failedCaptureCount: 0)
+    var recordCount: Int {
+        get { stateLock.withLock { counters.recordCount } }
+        set { stateLock.withLock { counters.recordCount = newValue } }
+    }
+    var payloadBytes: Int {
+        get { stateLock.withLock { counters.payloadBytes } }
+        set { stateLock.withLock { counters.payloadBytes = newValue } }
+    }
+    var failure: Failure? {
+        get { stateLock.withLock { counters.failure } }
+        set { stateLock.withLock { counters.failure = newValue } }
+    }
+    var failedCaptureCount: Int {
+        get { stateLock.withLock { counters.failedCaptureCount } }
+        set { stateLock.withLock { counters.failedCaptureCount = newValue } }
+    }
     private var context: ModelContext?
     private var container: ModelContainer?
     private let defaults: UserDefaults
@@ -32,6 +46,7 @@ final class ObservationEvidenceStore {
     func setEnabled(_ enabled: Bool) { defaults.set(enabled, forKey: Self.enabledKey) }
 
     func configure(container: ModelContainer) {
+        operationLock.lock(); defer { operationLock.unlock() }
         self.container = container
         context = ModelContext(container)
         context?.autosaveEnabled = false
@@ -48,6 +63,7 @@ final class ObservationEvidenceStore {
 
     @discardableResult
     func capture(_ sample: RawLocationSample, configuration: LocationFilterConfiguration) -> Bool {
+        operationLock.lock(); defer { operationLock.unlock() }
         guard enabled else { return false }
         guard let context, failure != .unavailable else { return fail(.unavailable) }
         guard Self.isPersistable(sample) else { return fail(.invalidSample) }
@@ -83,6 +99,7 @@ final class ObservationEvidenceStore {
     }
 
     func record(_ output: LocationPipelineOutput, for sample: RawLocationSample) {
+        operationLock.lock(); defer { operationLock.unlock() }
         guard recordCount > 0, let context else { return }
         do {
             if let decision = try decision(sample.observationID.uuidString, context: context),
@@ -113,6 +130,7 @@ final class ObservationEvidenceStore {
     }
 
     func recordFinalized(_ points: [FinalizedTrackPoint]) {
+        operationLock.lock(); defer { operationLock.unlock() }
         guard let context, !points.isEmpty else { return }
         do {
             try finalize(points, context: context)
@@ -121,6 +139,7 @@ final class ObservationEvidenceStore {
     }
 
     func recordSkipped(_ sample: RawLocationSample, reason: String) {
+        operationLock.lock(); defer { operationLock.unlock() }
         guard recordCount > 0, let context else { return }
         do {
             if let decision = try decision(sample.observationID.uuidString, context: context),
@@ -133,12 +152,14 @@ final class ObservationEvidenceStore {
     }
 
     func didReset() {
+        operationLock.lock(); defer { operationLock.unlock() }
         recordCount = 0; payloadBytes = 0; failure = nil; failedCaptureCount = 0
         setEnabled(false)
         refreshContext()
     }
 
     func refreshDecisions(in publishedContainer: ModelContainer) {
+        operationLock.lock(); defer { operationLock.unlock() }
         guard container === publishedContainer else { return }
         refreshContext()
     }

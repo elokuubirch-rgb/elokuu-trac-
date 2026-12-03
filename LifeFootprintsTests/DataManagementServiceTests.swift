@@ -51,7 +51,7 @@ final class DataManagementServiceTests: XCTestCase {
         SnapshotCache.pointSnapshots = [FootprintSnapshot(
             lat: 31.2, lon: 121.4, t: now, source: "csv")]
 
-        try await DataManagementService.resetAllLocalData(in: context)
+        try await DataManagementService.resetAllLocalData(in: context, recording: nil)
 
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<FootprintPoint>()), 0)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<PhotoRecord>()), 0)

@@ -4,9 +4,7 @@ enum ImportFeedback {
     static func text(_ key: String, _ values: CVarArg...) -> String {
         let language = AppLanguage(rawValue: UserDefaults.standard.string(forKey: "appLanguage") ?? "")
             ?? .simplifiedChinese
-        let bundle = Bundle.main.path(forResource: language.rawValue, ofType: "lproj")
-            .flatMap(Bundle.init(path:)) ?? .main
-        return String(format: bundle.localizedString(forKey: key, value: nil, table: nil),
+        return String(format: language.localizedString(key),
                       locale: language.locale, arguments: values)
     }
 

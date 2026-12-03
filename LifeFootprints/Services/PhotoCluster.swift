@@ -79,10 +79,27 @@ struct ClusterIndex {
         }
     }
 
+    private static var empty: ClusterIndex {
+        ClusterIndex(province: [], city: [], district: [], town: [], block: [], spot: [], single: [])
+    }
+
+    static func buildCancellable(records: [PhotoRecord], trails: TrailIndex? = nil,
+                                 associations: [String: TrailSnapResult] = [:],
+                                 onSnap: ((TrailSnapResult) -> Void)? = nil,
+                                 onAssociation: ((String, TrailSnapResult) -> Void)? = nil) throws -> ClusterIndex {
+        try Task.checkCancellation()
+        let index = build(records: records, trails: trails, associations: associations,
+                          onSnap: onSnap, onAssociation: onAssociation,
+                          shouldContinue: { !Task.isCancelled })
+        try Task.checkCancellation()
+        return index
+    }
+
     static func build(records: [PhotoRecord], trails: TrailIndex? = nil,
                       associations: [String: TrailSnapResult] = [:],
                       onSnap: ((TrailSnapResult) -> Void)? = nil,
-                      onAssociation: ((String, TrailSnapResult) -> Void)? = nil) -> ClusterIndex {
+                      onAssociation: ((String, TrailSnapResult) -> Void)? = nil,
+                      shouldContinue: () -> Bool = { true }) -> ClusterIndex {
         let municipalities = Set(["北京市", "上海市", "天津市", "重庆市"])
         var pBuckets: [String: ClusterCell] = [:]
         var cBuckets: [String: ClusterCell] = [:]
@@ -127,8 +144,10 @@ struct ClusterIndex {
             cell[key] = c
         }
 
-        for r in records where r.regionState == 1 && ReviewLocationLogic.canNavigate(
-            hasLocation: r.hasLocation, latitude: r.latitude, longitude: r.longitude) {
+        for (offset, r) in records.enumerated() {
+            if offset.isMultiple(of: 256), !shouldContinue() { return empty }
+            guard r.regionState == 1, ReviewLocationLogic.canNavigate(
+                hasLocation: r.hasLocation, latitude: r.latitude, longitude: r.longitude) else { continue }
             let province = r.provinceName ?? r.countryName ?? "未知"
             let isCountry = r.provinceName == nil && r.countryName != nil
             var city = r.cityName ?? province
@@ -204,6 +223,7 @@ struct ClusterIndex {
                 timeInferred: snapResult.kind == .interpolated)
         }
 
+        guard shouldContinue() else { return empty }
         func cluster(_ buckets: [String: ClusterCell], level: PhotoCluster.Level,
                      nameOf: (String, ClusterCell) -> String) -> [PhotoCluster] {
             buckets.map { key, cell in

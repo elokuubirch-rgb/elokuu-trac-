@@ -50,7 +50,7 @@ public struct TrajectoryQuality: Codable, Equatable, Sendable {
     }
 }
 
-public struct TrajectorySegment: Equatable, Sendable {
+public struct TrajectorySegment: Codable, Equatable, Sendable {
     public let id: String
     public let trajectoryID: String
     public let sessionID: String
@@ -74,7 +74,7 @@ public struct TrajectorySegment: Equatable, Sendable {
     }
 }
 
-public struct Trajectory: Equatable, Sendable {
+public struct Trajectory: Codable, Equatable, Sendable {
     public let id: String
     public let source: TrajectorySource
     public let sourceIdentifier: String?
@@ -105,7 +105,7 @@ public struct Trajectory: Equatable, Sendable {
     }
 }
 
-public struct TrajectorySample: Equatable, Sendable {
+public struct TrajectorySample: Codable, Equatable, Sendable {
     public let id: String
     public let source: TrajectorySource
     public let sourceIdentifier: String?
@@ -163,6 +163,7 @@ public enum TrajectoryBuilder {
                              configuration: TrajectoryBuilderConfiguration = .init()) -> [Trajectory] {
         let valid = samples.filter {
             GeoMath.isValid(latitude: $0.latitude, longitude: $0.longitude)
+                && $0.timestamp.timeIntervalSince1970.isFinite
         }
         let groupedBySource = Dictionary(grouping: valid, by: \.source)
         var trajectories: [Trajectory] = []
@@ -229,6 +230,9 @@ public enum TrajectoryBuilder {
             configuration.maximumTimeGap = min(configuration.maximumTimeGap,
                                                 TrackConnectionPolicy.maximumContinuousInterval)
         }
+        if source == .coreLocation {
+            configuration.maximumDistanceGapMeters = TrackConnectionPolicy.maximumContinuousDistance
+        }
         var result: [Trajectory] = []
         let explicit = Dictionary(grouping: samples.filter { $0.sessionID != nil }) { $0.sessionID! }
         for sessionID in explicit.keys.sorted() {
@@ -282,12 +286,10 @@ public enum TrajectoryBuilder {
         }
         if let currentID, !current.isEmpty { result.append((currentID, current)) }
         return result.flatMap { id, points in
-            guard points.first?.source == .coreLocation else { return [(id, points)] }
-            if id.contains(":segment-v2:") { return [(id, points)] }
             let parts = partition(points, configuration: configuration)
             if parts.count <= 1 { return [(id, points)] }
             return parts.enumerated().map { index, values in
-                ("\(id):continuity-v1:\(index)", values)
+                ("\(id):continuity-v2:\(index)", values)
             }
         }
     }
@@ -305,7 +307,10 @@ public enum TrajectoryBuilder {
                 let distance = GeoMath.distanceMeters(
                     from: (previous.latitude, previous.longitude),
                     to: (sample.latitude, sample.longitude))
-                if timeGap > configuration.maximumTimeGap || distance > configuration.maximumDistanceGapMeters {
+                let decision = TrackConnectionPolicy.decision(source: sample.source, elapsed: timeGap,
+                    distance: distance, accuracy: max(previous.horizontalAccuracy ?? 0, sample.horizontalAccuracy ?? 0))
+                if !decision.isConnected || timeGap > configuration.maximumTimeGap
+                    || distance > configuration.maximumDistanceGapMeters {
                     if !current.isEmpty { result.append(current) }
                     current = []
                 }

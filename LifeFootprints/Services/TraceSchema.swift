@@ -87,8 +87,20 @@ enum TraceSchemaMigrationPlan: SchemaMigrationPlan {
 
 enum TraceModelContainer {
     static func make(configuration: ModelConfiguration) throws -> ModelContainer {
-        try ModelContainer(for: Schema(versionedSchema: TraceSchemaV5.self),
-                           migrationPlan: TraceSchemaMigrationPlan.self,
-                           configurations: [configuration])
+        let schema = Schema(versionedSchema: TraceSchemaV5.self)
+        do {
+            return try ModelContainer(for: schema, migrationPlan: TraceSchemaMigrationPlan.self,
+                                      configurations: [configuration])
+        } catch {
+            guard !configuration.isStoredInMemoryOnly,
+                  FileManager.default.fileExists(atPath: configuration.url.path) else { throw error }
+            appLog.error("[Store] 分阶段迁移无法识别现有数据版本，改用轻量迁移打开: \((error as NSError).domain) \((error as NSError).code)")
+            do {
+                return try ModelContainer(for: schema, configurations: [configuration])
+            } catch {
+                appLog.error("[Store] 轻量迁移也失败，保留原始数据文件: \((error as NSError).domain) \((error as NSError).code)")
+                throw error
+            }
+        }
     }
 }

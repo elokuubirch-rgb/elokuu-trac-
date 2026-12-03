@@ -9,6 +9,12 @@ enum AppLanguage: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var locale: Locale { Locale(identifier: rawValue) }
 
+    func localizedString(_ key: String) -> String {
+        let bundle = Bundle.main.path(forResource: rawValue, ofType: "lproj")
+            .flatMap(Bundle.init(path:)) ?? .main
+        return bundle.localizedString(forKey: key, value: nil, table: nil)
+    }
+
     var nativeName: String {
         switch self {
         case .simplifiedChinese: return "简体中文"

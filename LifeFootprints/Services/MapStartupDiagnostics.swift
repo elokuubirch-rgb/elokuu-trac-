@@ -31,4 +31,12 @@ final class MapStartupDiagnostics: @unchecked Sendable {
     }
 
     func snapshot() -> [String: Double] { lock.withLock { milestones } }
+
+    func elapsedSeconds() -> Double? {
+        lock.withLock {
+            guard let origin else { return nil }
+            let elapsed = origin.duration(to: clock.now).components
+            return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+        }
+    }
 }

@@ -84,7 +84,9 @@ public enum TrajectoryConflictResolver {
 
     public static func resolve(
         _ trajectories: [Trajectory],
-        configuration: TrajectoryConflictConfiguration = .init()
+        configuration: TrajectoryConflictConfiguration = .init(),
+        reusingConflicts previousConflicts: [TrajectoryConflict] = [],
+        changedTrajectoryIDs: Set<String>? = nil
     ) -> TrajectoryResolution {
         let ordered = trajectories.sorted { $0.id < $1.id }
         #if DEBUG && !SWIFT_PACKAGE
@@ -97,7 +99,13 @@ public enum TrajectoryConflictResolver {
         #else
         let prepared = ordered.map(PreparedTrajectory.init)
         #endif
-        var conflicts: [TrajectoryConflict] = []
+        let currentIDs = Set(ordered.map(\.id))
+        var conflicts: [TrajectoryConflict] = previousConflicts.filter {
+            guard let changedTrajectoryIDs else { return false }
+            return currentIDs.contains($0.winnerTrajectoryID) && currentIDs.contains($0.suppressedTrajectoryID)
+                && !changedTrajectoryIDs.contains($0.winnerTrajectoryID)
+                && !changedTrajectoryIDs.contains($0.suppressedTrajectoryID)
+        }
         var comparedPairCount = 0
         let chronological = prepared.sorted {
             let left = $0.trajectory
@@ -112,6 +120,9 @@ public enum TrajectoryConflictResolver {
                         > chronological[leftIndex].trajectory.endTime {
                         break
                     }
+                    if let changedTrajectoryIDs,
+                       !changedTrajectoryIDs.contains(chronological[leftIndex].trajectory.id),
+                       !changedTrajectoryIDs.contains(chronological[rightIndex].trajectory.id) { continue }
                     comparedPairCount += 1
                     if let conflict = conflict(
                         between: chronological[leftIndex], and: chronological[rightIndex],

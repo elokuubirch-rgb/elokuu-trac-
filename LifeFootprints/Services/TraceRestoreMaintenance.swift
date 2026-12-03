@@ -13,7 +13,7 @@ enum TraceRestoreMaintenance {
     }
 
     static func finish() throws {
-        guard PersistentTrackSpool.shared.removeAll() else { throw CocoaError(.fileWriteUnknown) }
+        UserDefaults.standard.set(true, forKey: RecordingServices.restoreResetPendingKey)
         HealthKitService.resetLocalSyncState()
         PhotoThumbnailGenerator.clearLocalCache()
         PersistentTrajectoryCache.shared.clear()

@@ -22,22 +22,6 @@ struct PendingGeocodePhoto: Sendable {
     var longitude: Double
 }
 
-private final class PhotoIndexSnapshot: @unchecked Sendable {
-    let context: ModelContext
-    let container: ModelContainer
-    let revision: Int
-    var all: [PhotoRecord] = []
-    var byID: [String: PhotoRecord] = [:]
-    var byRegion: [String: [String: [PhotoRecord]]] = [:]
-    var regionList: [String: [(name: String, count: Int, lat: Double, lon: Double)]] = [:]
-
-    init(context: ModelContext, container: ModelContainer, revision: Int) {
-        self.context = context
-        self.container = container
-        self.revision = revision
-    }
-}
-
 @MainActor
 enum PhotoStore {
 
@@ -55,49 +39,20 @@ enum PhotoStore {
 
     nonisolated private static let hiddenPhotoIDsKey = "hiddenPhotoLocalIdentifiers"
 
+    private static var modelIndexContainer: ModelContainer?
     private static var indexBuilt = false
-    private static var indexedContainer: ModelContainer?
-    private static var indexContext: ModelContext?
-    private static var indexedRevision = -1
+    private static var regionIndex: PhotoRegionIndex?
+    private static var regionIndexContainer: ModelContainer?
+    private static var regionIndexRevision = -1
+    private static var modelIndexRevision = -1
     private static var indexedAll: [PhotoRecord] = []
     private static var indexedByID: [String: PhotoRecord] = [:]
-    private static var indexedByRegion: [String: [String: [PhotoRecord]]] = [:]
-    private static var indexedRegionList: [String: [(name: String, count: Int, lat: Double, lon: Double)]] = [:]
-
     private static var indexRebuild: Task<Void, Never>?
 
-    nonisolated private static func buildIndex(container: ModelContainer, revision: Int) -> PhotoIndexSnapshot {
+    nonisolated private static func buildRegionIndex(container: ModelContainer) -> PhotoRegionIndex? {
         let fresh = ModelContext(container)
         fresh.autosaveEnabled = false
-        let snapshot = PhotoIndexSnapshot(context: fresh, container: container, revision: revision)
-        let all = availableInBackground(in: fresh)
-        snapshot.all = all
-        snapshot.byID = Dictionary(all.map { ($0.localIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
-        for level in [RegionLevel.country, RegionLevel.province, RegionLevel.city, RegionLevel.district] {
-            var groups: [String: [PhotoRecord]] = [:]
-            for record in all where ReviewLocationLogic.canNavigate(
-                hasLocation: record.hasLocation, latitude: record.latitude, longitude: record.longitude) {
-                if let name = record.regionName(at: level) { groups[name, default: []].append(record) }
-            }
-            snapshot.byRegion[level] = groups.mapValues { $0.sorted { $0.timestamp < $1.timestamp } }
-            snapshot.regionList[level] = groups.map { name, photos in
-                (name: name, count: photos.count,
-                 lat: photos.reduce(0) { $0 + $1.latitude } / Double(photos.count),
-                 lon: photos.reduce(0) { $0 + $1.longitude } / Double(photos.count))
-            }.sorted { $0.count > $1.count }
-        }
-        return snapshot
-    }
-
-    private static func publishIndex(_ snapshot: PhotoIndexSnapshot) {
-        indexContext = snapshot.context
-        indexedContainer = snapshot.container
-        indexedRevision = snapshot.revision
-        indexedAll = snapshot.all
-        indexedByID = snapshot.byID
-        indexedByRegion = snapshot.byRegion
-        indexedRegionList = snapshot.regionList
-        indexBuilt = true
+        return try? PhotoRegionIndex.build(records: mapPhotosInBackground(in: fresh), hidden: [])
     }
 
     static func rebuildIndex(in context: ModelContext) {
@@ -106,11 +61,29 @@ enum PhotoStore {
         #endif
         indexRebuild?.cancel()
         indexRebuild = nil
-        let snapshot = buildIndex(container: context.container, revision: DataRevisionStore.snapshot().photo)
-        publishIndex(snapshot)
+        let revision = DataRevisionStore.snapshot().photo
+        let all = availableInBackground(in: context)
+        indexedAll = all
+        indexedByID = Dictionary(all.map { ($0.localIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
+        if !regionIndexIsCurrent(context.container) {
+            regionIndex = try? PhotoRegionIndex.build(records: all.filter {
+                ReviewLocationLogic.canNavigate(hasLocation: $0.hasLocation,
+                                               latitude: $0.latitude, longitude: $0.longitude)
+            }, hidden: [])
+            regionIndexContainer = context.container
+            regionIndexRevision = revision
+        }
+        modelIndexContainer = context.container
+        modelIndexRevision = revision
+        indexBuilt = true
         #if DEBUG
-        MapDebugLog.log("PhotoStore 索引重建: \(snapshot.all.count) 张照片 \(String(format: "%.1f", (CACurrentMediaTime() - startedAt) * 1000))ms")
+        MapDebugLog.log("PhotoStore 索引重建: \(all.count) 张照片 \(String(format: "%.1f", (CACurrentMediaTime() - startedAt) * 1000))ms")
         #endif
+    }
+
+    private static func regionIndexIsCurrent(_ container: ModelContainer) -> Bool {
+        regionIndex != nil && regionIndexContainer === container
+            && regionIndexRevision == DataRevisionStore.snapshot().photo
     }
 
     static func prepareIndex(in context: ModelContext) async {
@@ -121,22 +94,34 @@ enum PhotoStore {
     static func refreshIndexInBackground(in context: ModelContext) {
         let container = context.container
         let revision = DataRevisionStore.snapshot().photo
-        if indexBuilt, indexedContainer === container, indexedRevision == revision { return }
+        if regionIndexIsCurrent(container) { return }
         indexRebuild?.cancel()
         indexRebuild = Task {
-            let snapshot = await Task.detached(priority: .userInitiated) {
-                buildIndex(container: container, revision: revision)
+            let prepared = await Task.detached(priority: .userInitiated) {
+                buildRegionIndex(container: container)
             }.value
-            guard !Task.isCancelled, DataRevisionStore.snapshot().photo == revision else { return }
-            publishIndex(snapshot)
+            guard !Task.isCancelled, revision == DataRevisionStore.snapshot().photo,
+                  let prepared else { return }
+            installRegionIndex(prepared, container: container, revision: revision)
             indexRebuild = nil
         }
     }
 
-    static func invalidateIndex() {
+    static func installRegionIndex(_ prepared: PhotoRegionIndex, container: ModelContainer, revision: Int) {
+        guard revision == DataRevisionStore.snapshot().photo else { return }
+        indexedAll.removeAll(keepingCapacity: false)
+        indexedByID.removeAll(keepingCapacity: false)
         indexBuilt = false
-        indexContext = nil
-        indexedContainer = nil
+        regionIndex = prepared
+        regionIndexContainer = container
+        regionIndexRevision = revision
+    }
+
+    static func invalidateIndex() {
+        regionIndex = nil
+        regionIndexContainer = nil
+        modelIndexContainer = nil
+        indexBuilt = false
     }
 
     static func resetLocalState() {
@@ -145,14 +130,15 @@ enum PhotoStore {
         UserDefaults.standard.removeObject(forKey: hiddenPhotoIDsKey)
         indexedAll.removeAll(keepingCapacity: false)
         indexedByID.removeAll(keepingCapacity: false)
-        indexedByRegion.removeAll(keepingCapacity: false)
-        indexedRegionList.removeAll(keepingCapacity: false)
+        regionIndex = nil
+        regionIndexContainer = nil
+        modelIndexContainer = nil
         indexBuilt = false
     }
 
     private static func ensureIndex(_ context: ModelContext) {
-        guard !indexBuilt || indexedContainer !== context.container
-                || indexedRevision != DataRevisionStore.snapshot().photo else { return }
+        guard !indexBuilt || modelIndexContainer !== context.container
+                || modelIndexRevision != DataRevisionStore.snapshot().photo else { return }
         rebuildIndex(in: context)
     }
 
@@ -450,6 +436,15 @@ enum PhotoStore {
         return rows.filter { !unavailable.contains($0.localIdentifier) }
     }
 
+    nonisolated private static func unavailablePhotoIDs(in context: ModelContext) -> Set<String> {
+        guard context.container.schema.entities.contains(where: { $0.name == "PhotoLibraryIndexEntry" })
+        else { return [] }
+        let available = PhotoLibraryVisibility.available.rawValue
+        let entries = (try? context.fetch(FetchDescriptor<PhotoLibraryIndexEntry>(
+            predicate: #Predicate { $0.visibilityRaw != available }))) ?? []
+        return Set(entries.map(\.localIdentifier))
+    }
+
     nonisolated static func mapPhotosInBackground(in context: ModelContext) -> [PhotoRecord] {
         availableInBackground(in: context).filter {
             ReviewLocationLogic.canNavigate(hasLocation: $0.hasLocation,
@@ -463,18 +458,19 @@ enum PhotoStore {
     }
 
     static func records(ids: [String], in context: ModelContext) -> [PhotoRecord] {
-        ensureIndex(context)
-        return ids.compactMap { indexedByID[$0] }
+        if indexBuilt, modelIndexContainer === context.container,
+           modelIndexRevision == DataRevisionStore.snapshot().photo { return ids.compactMap { indexedByID[$0] } }
+        return recordsInBackground(ids: ids, in: context)
     }
 
     static func photos(level: String, regionName: String, in context: ModelContext) -> [PhotoRecord] {
-        ensureIndex(context)
-        return indexedByRegion[level]?[regionName] ?? []
+        if !regionIndexIsCurrent(context.container) { rebuildIndex(in: context) }
+        return records(ids: regionIndex?.photoIDs[level]?[regionName] ?? [], in: context)
     }
 
     static func regions(level: String, in context: ModelContext) -> [(name: String, count: Int, lat: Double, lon: Double)] {
-        ensureIndex(context)
-        return indexedRegionList[level] ?? []
+        if !regionIndexIsCurrent(context.container) { rebuildIndex(in: context) }
+        return (regionIndex?.regions[level] ?? []).map { ($0.name, $0.count, $0.latitude, $0.longitude) }
     }
 
     static func finestRegionWithPhotos(region: RegionInfo, in context: ModelContext) -> (level: String, name: String)? {
@@ -499,21 +495,35 @@ enum PhotoStore {
     }
 
     static func pendingGeocode(in context: ModelContext) -> [PhotoRecord] {
-        ensureIndex(context)
-        return Array(indexedAll.filter {
-            $0.regionState == 0 && ReviewLocationLogic.canNavigate(
+        let hidden = hiddenPhotoIDs().union(unavailablePhotoIDs(in: context))
+        var descriptor = FetchDescriptor<PhotoRecord>(predicate: #Predicate { $0.regionState == 0 })
+        descriptor.fetchLimit = 60 + hidden.count
+        return Array(((try? context.fetch(descriptor)) ?? []).filter {
+            !hidden.contains($0.localIdentifier) && ReviewLocationLogic.canNavigate(
                 hasLocation: $0.hasLocation, latitude: $0.latitude, longitude: $0.longitude)
         }.prefix(60))
     }
 
     static func pendingThumbnails(in context: ModelContext) -> [PhotoRecord] {
-        ensureIndex(context)
-        return Array(indexedAll.filter { $0.thumbState == 0 }.prefix(200))
+        let hidden = hiddenPhotoIDs()
+        var descriptor = FetchDescriptor<PhotoRecord>(predicate: #Predicate { $0.thumbState == 0 })
+        descriptor.fetchLimit = 200 + hidden.count
+        return Array(((try? context.fetch(descriptor)) ?? []).filter { !hidden.contains($0.localIdentifier) }.prefix(200))
     }
 
     nonisolated static func recordsInBackground(ids: [String], in context: ModelContext) -> [PhotoRecord] {
-        let idSet = Set(ids)
-        return availableInBackground(in: context).filter { idSet.contains($0.localIdentifier) }
+        guard !ids.isEmpty else { return [] }
+        let hidden = hiddenPhotoIDs().union(unavailablePhotoIDs(in: context))
+        var byID: [String: PhotoRecord] = [:]
+        let uniqueIDs = Array(Set(ids))
+        for start in stride(from: 0, to: uniqueIDs.count, by: 400) {
+            let batch = Array(uniqueIDs[start..<min(start + 400, uniqueIDs.count)])
+            let descriptor = FetchDescriptor<PhotoRecord>(
+                predicate: #Predicate { batch.contains($0.localIdentifier) })
+            guard let rows = try? context.fetch(descriptor) else { return [] }
+            for row in rows { byID[row.localIdentifier] = row }
+        }
+        return ids.filter { !hidden.contains($0) }.compactMap { byID[$0] }
     }
 
     nonisolated static func photosInBackground(level: String, regionName: String, in context: ModelContext) -> [PhotoRecord] {

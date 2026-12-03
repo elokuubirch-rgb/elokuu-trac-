@@ -15,13 +15,18 @@ final class CSVImportIntegrityUITests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         settings.tap()
         let importFile = app.buttons["import-csv"]
-        XCTAssertTrue(importFile.waitForExistence(timeout: 5))
-        for _ in 0..<5 {
-            if importFile.isHittable { break }
+        for _ in 0..<8 {
+            if importFile.exists && importFile.isHittable { break }
             app.swipeUp()
         }
+        XCTAssertTrue(importFile.waitForExistence(timeout: 5))
         importFile.tap()
-        XCTAssertTrue(app.buttons["csv-import-submit"].waitForExistence(timeout: 5))
+        let submit = app.buttons["csv-import-submit"]
+        for _ in 0..<8 {
+            if submit.exists && submit.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(submit.waitForExistence(timeout: 5))
         return app
     }
 
@@ -50,6 +55,10 @@ final class CSVImportIntegrityUITests: XCTestCase {
         XCTAssertFalse(app.buttons["csv-import-submit"].isEnabled)
         XCTAssertTrue(app.staticTexts["请选择纬度、经度和时间列。缺失日期不会补成今天。"].exists)
         let time = app.descendants(matching: .any).matching(identifier: "csv-column-时间").firstMatch
+        for _ in 0..<8 {
+            if time.exists && time.isHittable { break }
+            app.swipeDown()
+        }
         XCTAssertTrue(time.exists)
         time.tap()
         let screenshot = XCTAttachment(screenshot: app.screenshot())

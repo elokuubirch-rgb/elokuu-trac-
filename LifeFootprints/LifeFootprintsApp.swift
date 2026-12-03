@@ -6,6 +6,7 @@ let appLog = Logger(subsystem: "com.footprints.LifeFootprints", category: "test"
 
 @main
 struct LifeFootprintsApp: App {
+    @UIApplicationDelegateAdaptor(AppLifecycleAdapter.self) private var lifecycleAdapter
     @AppStorage("onboarded") private var onboarded = false
     @AppStorage("appLanguage") private var appLanguageRaw = AppLanguage.simplifiedChinese.rawValue
 
@@ -13,7 +14,7 @@ struct LifeFootprintsApp: App {
         AppLanguage(rawValue: appLanguageRaw) ?? .simplifiedChinese
     }
 
-    @State private var startup: TraceAppStartup
+    @State private var storage = ApplicationStorage.shared
 
     init() {
         MapStartupDiagnostics.shared.mark(.processStarted)
@@ -32,77 +33,106 @@ struct LifeFootprintsApp: App {
         appLog.info("[App] onboarded=\(UserDefaults.standard.bool(forKey: "onboarded"))")
         #endif
 
+        RecordingServices.coordinator?.start()
+        LocationService.shared.restoreBackgroundMonitoring()
+        #if DEBUG && targetEnvironment(simulator)
+        if fp["FP_UI_TEST"] == "1", fp["FP_RECORDING_DURATION_FIXTURE"] == "1" {
+            var accumulator = RecordingDurationAccumulator()
+            let base = Date(timeIntervalSince1970: 1_700_000_000), run = UUID()
+            let times = Array(stride(from: 0, through: 120, by: 10))
+                + Array(stride(from: 130, through: 220, by: 10)) + [400]
+            for time in times {
+                let north = time <= 120 ? 0 : Double(time - 120) * 4
+                let date = base.addingTimeInterval(Double(time))
+                accumulator.observe(RecordingEnvelope(sample: RawLocationSample(
+                    latitude: 31 + north / 111_000, longitude: 121, timestamp: date,
+                    speed: time <= 120 ? 0 : 4, horizontalAccuracy: 5, source: .standard),
+                    receivedAt: date, receivedUptime: Double(time), runID: run, configuration: .init()))
+            }
+            var health = RecordingHealthSnapshot()
+            health.durations = accumulator.summary
+            RecordingHealthStore.shared.apply(health)
+        }
+        #endif
+
         let languageRaw = UserDefaults.standard.string(forKey: "appLanguage")
             ?? AppLanguage.simplifiedChinese.rawValue
         AppLanguage.syncAppleLanguages(languageRaw)
         appLog.info("[App] 语言=\(languageRaw)")
 
-        let configuration: ModelConfiguration
         #if DEBUG && targetEnvironment(simulator)
-        let isolatedReviewTest = fp["FP_UI_TEST"] == "1"
-            && fp["FP_ISOLATED_REVIEW_STORE"] == "1"
-        if isolatedReviewTest {
+        let isolatedStore = fp["FP_UI_TEST"] == "1" && fp["FP_ISOLATED_REVIEW_STORE"] == "1"
+        if isolatedStore {
             UserDefaults.standard.set(false, forKey: ObservationEvidenceStore.enabledKey)
             ReviewHistoryStore.reset()
             ReviewSessionPersistence.reset()
             UserDefaults.standard.set(10, forKey: "reviewGroupSize")
-            configuration = ModelConfiguration(isStoredInMemoryOnly: true)
-        } else {
-            configuration = ModelConfiguration()
         }
+        let configuration = isolatedStore ? ModelConfiguration(isStoredInMemoryOnly: true) : ModelConfiguration()
         #else
-        configuration = ModelConfiguration()
+        let configuration = ModelConfiguration()
         #endif
-        let state = TraceAppStartup(pendingRestore: {
-            !configuration.isStoredInMemoryOnly && FileManager.default.fileExists(
-                atPath: TraceRestoreRequest.directory(for: configuration.url).path)
-        }, cancelRestore: {
-            try TraceRestoreRequest.cancel(for: configuration.url)
-        }, deferStart: true) {
-            #if DEBUG
-            if ProcessInfo.processInfo.environment["FP_UI_TEST"] == "1",
-               ProcessInfo.processInfo.environment["FP_STARTUP_FAILURE"] == "1" {
+        storage.configure(factory: {
+            #if DEBUG && targetEnvironment(simulator)
+            if fp["FP_FORCE_STORE_FAILURE"] == "1" {
+                throw NSError(domain: "Trace.StorageValidation", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "验证：存储暂时不可用"])
+            }
+            if fp["FP_UI_TEST"] == "1", fp["FP_STARTUP_FAILURE"] == "1" {
                 throw NSError(domain: "Trace.StartupTest", code: 1)
             }
             #endif
             let container = try TraceStoreStartup.open(configuration: configuration,
                                                        finalizeRestore: TraceRestoreMaintenance.finishOnMain)
             #if DEBUG && targetEnvironment(simulator)
-            if configuration.isStoredInMemoryOnly,
-               ProcessInfo.processInfo.environment["FP_EVIDENCE_FIXTURE"] == "1" {
+            if configuration.isStoredInMemoryOnly, fp["FP_EVIDENCE_FIXTURE"] == "1" {
                 try LocationEvidenceFixture.seed(container: container)
             }
             #endif
             AppLanguage.syncAppleLanguages(UserDefaults.standard.string(forKey: "appLanguage")
                                            ?? AppLanguage.simplifiedChinese.rawValue)
             return container
-        }
-        _startup = State(initialValue: state)
-        Task { @MainActor in await state.start { Self.startServices(container: $0) } }
-    }
-
-    private static func startServices(container: ModelContainer) {
-        ReviewHistoryStore.configure(container: container)
-        TrackPointBatchWriter.shared.configure(container: container)
-        ObservationEvidenceStore.shared.configure(container: container)
-        #if DEBUG
-        if ProcessInfo.processInfo.environment["FP_UI_TEST"] != "1" {
+        }, bootstrap: { container in
+            #if DEBUG && targetEnvironment(simulator)
+            if fp["FP_UI_TEST"] == "1", fp["FP_MAP_TIME_FIXTURE"] == "1" {
+                SnapshotCache.reset()
+                try MapTimeFixture.seed(container: container)
+                DataRevisionStore.commit([.trajectory, .place, .photo, .stats],
+                    reason: "isolated-map-time-fixture", invalidatesDisplay: true)
+                if fp["FP_MAP_STALE_PREVIEW_FIXTURE"] == "1" {
+                    try MapTimeFixture.seedStalePreview(container: container)
+                }
+                return
+            }
+            #endif
+            if try await RecordingServices.coordinator?.resetIsPending() == true {
+                try await DataManagementService.resetAllLocalData(in: container.mainContext)
+            }
+            if UserDefaults.standard.bool(forKey: RecordingServices.restoreResetPendingKey) {
+                try await RecordingServices.coordinator?.beginReset()
+                try await RecordingServices.coordinator?.finishReset()
+                UserDefaults.standard.removeObject(forKey: RecordingServices.restoreResetPendingKey)
+            }
+            ReviewHistoryStore.configure(container: container)
+            ObservationEvidenceStore.shared.configure(container: container)
+            TrackPointBatchWriter.shared.configure(container: container)
+            try await RecordingServices.coordinator?.recover()
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["FP_UI_TEST"] != "1" {
+                PhotoIndexSyncService.configure(container: container)
+            }
+            StorageAuditDiagnostics.runIfRequested()
+            guard ProcessInfo.processInfo.environment["FP_SKIP_HEALTH_RESTORE"] != "1" else { return }
+            #else
             PhotoIndexSyncService.configure(container: container)
-        }
-        #else
-        PhotoIndexSyncService.configure(container: container)
-        #endif
-        #if DEBUG
-        StorageAuditDiagnostics.runIfRequested()
-        #endif
-        LocationService.shared.restoreBackgroundMonitoring()
-        #if DEBUG
-        if ProcessInfo.processInfo.environment["FP_SKIP_HEALTH_RESTORE"] != "1" {
+            #endif
             HealthKitSyncCoordinator.shared.restoreIfEnabled(container: container)
-        }
-        #else
-        HealthKitSyncCoordinator.shared.restoreIfEnabled(container: container)
-        #endif
+        }, pendingRestore: {
+            !configuration.isStoredInMemoryOnly && FileManager.default.fileExists(
+                atPath: TraceRestoreRequest.directory(for: configuration.url).path)
+        }, cancelRestore: {
+            try TraceRestoreRequest.cancel(for: configuration.url)
+        })
     }
 
     var body: some Scene {
@@ -110,46 +140,35 @@ struct LifeFootprintsApp: App {
         let _ = PerformanceDiagnostics.event("LifeFootprintsApp.body")
         #endif
         WindowGroup {
-            if let container = startup.container {
-                Group {
-                    #if DEBUG
-                    #if targetEnvironment(simulator)
-                    if ProcessInfo.processInfo.environment["FP_LIVE_TRACK_FIXTURE"] == "1" {
-                        LiveTrackFixtureView()
-                    } else if ProcessInfo.processInfo.environment["FP_NATURAL_TRACK_FIXTURE"] == "1" {
-                        NaturalTrackFixtureView()
-                    } else {
-                        normalContent(container: container)
-                    }
-                    #else
-                    normalContent(container: container)
-                    #endif
-                    #else
-                    if onboarded { MainTabView() } else { OnboardingView { onboarded = true } }
-                    #endif
+            Group {
+                if let container = storage.container {
+                    appContent(container: container)
+                        .modelContainer(container)
+                } else {
+                    StorageUnavailableView(storage: storage)
                 }
-                .id(appLanguage.rawValue)
-                .environment(\.locale, appLanguage.locale)
-                .modelContainer(container)
-            } else if startup.diagnostic.isEmpty {
-                StoreOpeningView()
-                    .environment(\.locale, appLanguage.locale)
-            } else {
-                StoreStartupFailureView(diagnostic: startup.diagnostic, isRetrying: startup.isRetrying,
-                                        retry: {
-                    Task { await startup.retry { Self.startServices(container: $0) } }
-                }, cancelPendingRestore: startup.canCancelPendingRestore ? {
-                    Task { await startup.cancelPendingRestore { Self.startServices(container: $0) } }
-                } : nil)
-                .environment(\.locale, appLanguage.locale)
             }
+            .environment(\.locale, appLanguage.locale)
+            .id(appLanguage.rawValue)
         }
+    }
+
+    @ViewBuilder private func appContent(container: ModelContainer) -> some View {
+        #if DEBUG
+        normalContent(container: container)
+        #else
+        if onboarded { MainTabView() } else { OnboardingView { onboarded = true } }
+        #endif
     }
 
     #if DEBUG
     @ViewBuilder private func normalContent(container: ModelContainer) -> some View {
                     #if targetEnvironment(simulator)
-                    if ProcessInfo.processInfo.environment["FP_UI_TEST"] == "1",
+                    if ProcessInfo.processInfo.environment["FP_LIVE_TRACK_FIXTURE"] == "1" {
+                        LiveTrackFixtureView()
+                    } else if ProcessInfo.processInfo.environment["FP_NATURAL_TRACK_FIXTURE"] == "1" {
+                        NaturalTrackFixtureView()
+                    } else if ProcessInfo.processInfo.environment["FP_UI_TEST"] == "1",
                        ProcessInfo.processInfo.environment["FP_ISOLATED_REVIEW_STORE"] == "1",
                        ProcessInfo.processInfo.environment["FP_PHOTOKIT_FIXTURE"] == "1" {
                         PhotoKitIndexFixtureView(container: container)

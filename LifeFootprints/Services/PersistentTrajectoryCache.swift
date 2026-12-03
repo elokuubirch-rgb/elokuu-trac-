@@ -5,7 +5,7 @@ struct TrajectoryCacheConfiguration: Equatable, Sendable {
     static let standard = TrajectoryCacheConfiguration(
         softDiskBudget: 96 * 1_024 * 1_024,
         hardDiskBudget: 128 * 1_024 * 1_024,
-        schemaVersion: 3,
+        schemaVersion: 4,
         chunkSize: 8 * 1_024 * 1_024,
         lodLevels: 5)
 
@@ -42,6 +42,15 @@ struct StaleTrajectoryCacheSnapshot: Sendable {
     let trajectories: [Trajectory]
     let dataRevision: Int
     let createdAt: Date
+    let conflicts: [TrajectoryConflict]?
+
+    init(trajectories: [Trajectory], dataRevision: Int, createdAt: Date,
+         conflicts: [TrajectoryConflict]? = nil) {
+        self.trajectories = trajectories
+        self.dataRevision = dataRevision
+        self.createdAt = createdAt
+        self.conflicts = conflicts
+    }
 }
 
 struct TrajectoryCacheMetrics: Equatable, Sendable {
@@ -66,10 +75,10 @@ struct TrajectoryCacheMetrics: Equatable, Sendable {
 final class PersistentTrajectoryCache: @unchecked Sendable {
     static let shared = PersistentTrajectoryCache(
         fileURL: defaultURL(), legacyFileURL: legacyURL())
-    static let schemaVersion = 2
+    static let schemaVersion = 3
     static let chunkedSchemaVersion = 3
     static let legacySchemaVersion = 1
-    static let geometryPresentationVersion = 3
+    static let geometryPresentationVersion = 4
 
     private let fileURL: URL
     private let legacyFileURL: URL?
@@ -88,6 +97,50 @@ final class PersistentTrajectoryCache: @unchecked Sendable {
         self.configuration = configuration
         self.chunkedDirectoryURL = fileURL.deletingLastPathComponent()
             .appendingPathComponent("trajectory-resolution-v3", isDirectory: true)
+    }
+
+    struct PhotoQuery: Sendable {
+        let latitude: Double
+        let longitude: Double
+        let timestamp: Date
+    }
+
+    func loadForPhotoMatching(dataRevision: Int, queries: [PhotoQuery]) -> TrajectoryResolution? {
+        guard queries.count <= 64 else { return nil }
+        return lock.withLock { () -> TrajectoryResolution? in
+            do {
+                try Task.checkCancellation()
+                let data = try Data(contentsOf: chunkedManifestURL, options: .mappedIfSafe)
+                let manifest = try PropertyListDecoder().decode(TrajectoryCacheManifest.self, from: data)
+                guard manifest.schemaVersion == Self.chunkedSchemaVersion,
+                      manifest.geometryPresentationVersion == Self.geometryPresentationVersion,
+                      manifest.dataRevision == dataRevision,
+                      Set(manifest.chunks.map(\.trajectoryID)).count == manifest.chunks.count else { return nil }
+                var selected = Set(manifest.chunks.filter { descriptor in
+                    queries.contains { query in descriptor.mayMatch(query) }
+                }.map(\.trajectoryID))
+                var changed = true
+                while changed {
+                    changed = false
+                    for conflict in manifest.conflicts where selected.contains(conflict.suppressedTrajectoryID) {
+                        if selected.insert(conflict.winnerTrajectoryID).inserted { changed = true }
+                    }
+                }
+                let directory = chunkedDirectoryURL.appendingPathComponent("trajectory", isDirectory: true)
+                var trajectories: [Trajectory] = []
+                for descriptor in manifest.chunks where selected.contains(descriptor.trajectoryID) {
+                    try Task.checkCancellation()
+                    trajectories.append(try decodeChunk(descriptor, chunksDirectory: directory).resolution.trajectories[0])
+                }
+                let base = TrajectoryConflictResolver.materialize(trajectories,
+                    conflicts: manifest.conflicts, comparedPairCount: manifest.comparedPairCount)
+                try Task.checkCancellation()
+                var points = base.points
+                Self.apply(manifest.pointExceptions, to: &points)
+                return TrajectoryResolution(trajectories: base.trajectories, conflicts: base.conflicts,
+                                            points: points, comparedPairCount: base.comparedPairCount)
+            } catch { return nil }
+        }
     }
 
     func load(dataRevision: Int) -> TrajectoryResolution? {
@@ -187,7 +240,7 @@ final class PersistentTrajectoryCache: @unchecked Sendable {
                     return StaleTrajectoryCacheSnapshot(
                         trajectories: trajectories,
                         dataRevision: manifest.dataRevision,
-                        createdAt: manifest.createdAt)
+                        createdAt: manifest.createdAt, conflicts: manifest.conflicts)
                 } catch {
                     #if DEBUG
                     PerformanceDiagnostics.event(
@@ -854,6 +907,19 @@ private struct TrajectoryCacheChunkDescriptor: Codable {
     let metadataBytes: Int
     let geometryBytes: Int
     let indexBytes: Int
+
+    func mayMatch(_ query: PersistentTrajectoryCache.PhotoQuery) -> Bool {
+        if startTime <= query.timestamp, query.timestamp <= endTime { return true }
+        guard query.latitude.isFinite, query.longitude.isFinite,
+              abs(query.latitude) <= 90, abs(query.longitude) <= 180 else { return false }
+        guard let minLat = minimumLatitude, let maxLat = maximumLatitude,
+              let minLon = minimumLongitude, let maxLon = maximumLongitude else { return true }
+        if max(abs(minLat), abs(maxLat), abs(query.latitude)) >= 85 || maxLon - minLon > 180 { return true }
+        let latitudePadding = 1_000.0 / 110_000.0
+        let longitudePadding = latitudePadding / cos(max(abs(minLat), abs(maxLat), abs(query.latitude)) * .pi / 180)
+        return query.latitude >= minLat - latitudePadding && query.latitude <= maxLat + latitudePadding
+            && query.longitude >= minLon - longitudePadding && query.longitude <= maxLon + longitudePadding
+    }
 
     static func bounds(of trajectory: Trajectory) -> Bounds? {
         var minimumLatitude = Double.infinity

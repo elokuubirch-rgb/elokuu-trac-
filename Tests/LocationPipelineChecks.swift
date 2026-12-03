@@ -21,6 +21,18 @@ func runLocationPipelineChecks() {
         return false
     }
 
+    for interval in [0.2, 1.0, 5.0] {
+        var detector = MotionStateDetector()
+        var state: MotionState = .unknown
+        for seconds in stride(from: 0.0, through: 60.0, by: interval) {
+            let fix = RawLocationSample(latitude: 31 + sin(seconds) / 111_000,
+                longitude: 121 + cos(seconds) / 95_000,
+                timestamp: base.addingTimeInterval(seconds), horizontalAccuracy: 5, source: .standard)
+            state = detector.observe(fix, configuration: .init()).state
+        }
+        check(state == .stationary, "运动判断-密集静止回调仍可确认停留 \(interval)s")
+    }
+
     var background = BackgroundTrackingPolicy()
     let burst = background.observe(source: .significantChange, motion: nil,
                                    now: base, appIsActive: false)
@@ -33,16 +45,16 @@ func runLocationPipelineChecks() {
     let still = background.observe(source: .standard, motion: .stationary,
                                    now: base.addingTimeInterval(150), appIsActive: false)
     check(still.state == .stationary && still.wantsStandardUpdates
-          && still.desiredAccuracy == 100,
-          "后台策略-静止保持低功耗标准定位")
+          && still.desiredAccuracy == 10,
+          "后台策略-静止保持精确标准定位")
     let visit = background.observe(source: .visit, motion: .stationary,
                                    now: base.addingTimeInterval(160), appIsActive: false)
     check(visit.wantsStandardUpdates, "后台策略-访问事件重新确认移动")
     let expired = background.observe(source: .standard, motion: .stationary,
                                      now: base.addingTimeInterval(281), appIsActive: false)
     check(expired.wantsStandardUpdates
-          && expired.desiredAccuracy == 100,
-          "后台策略-确认窗口到期降精度但不中断")
+          && expired.desiredAccuracy == 10,
+          "后台策略-确认窗口到期保持精确连续定位")
 
     var filter = TrackPointFilter()
     check(isCandidate(filter.evaluate(sample(), motion: moving, configuration: .init())),

@@ -12,17 +12,20 @@ struct MapDisplaySnapshot: Codable {
         let segment: String?
         let suppressed: Bool
         let suppressor: String?
+        let connectionEligible: Bool?
 
         init(_ point: FootprintSnapshot) {
             lat = point.lat; lon = point.lon; time = point.t; source = point.source
             trajectory = point.trajectoryID; session = point.sessionID
             segment = point.segmentID; suppressed = point.isSuppressedDuplicate
             suppressor = point.suppressedBySource
+            connectionEligible = point.connectionEligible
         }
         var snapshot: FootprintSnapshot {
             FootprintSnapshot(lat: lat, lon: lon, t: time, source: source,
                 trajectoryID: trajectory, sessionID: session, segmentID: segment,
-                isSuppressedDuplicate: suppressed, suppressedBySource: suppressor)
+                isSuppressedDuplicate: suppressed, suppressedBySource: suppressor,
+                connectionEligible: connectionEligible ?? true)
         }
     }
 

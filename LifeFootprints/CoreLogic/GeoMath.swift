@@ -142,6 +142,7 @@ public struct TrailPoint: Equatable, Sendable {
     }
 
     fileprivate func sharesBoundary(with other: TrailPoint) -> Bool {
+        guard source == other.source else { return false }
         let hasBoundary = trajectoryID != nil || other.trajectoryID != nil ||
             sessionID != nil || other.sessionID != nil ||
             segmentID != nil || other.segmentID != nil
@@ -332,12 +333,16 @@ public struct TrailIndex {
         var builtSpatialGrid: [SegmentSpatialKey: [Int]] = [:]
         var builtLargeSpatialSegments: [Int] = []
         var builtPolarSpatialSegments: [Int] = []
+        struct Boundary: Hashable {
+            let source: TrajectorySource
+            let trajectory: String?
+            let session: String?
+            let segment: String?
+        }
         let boundaryGroups = Dictionary(grouping: indexedPoints.indices) { index in
             let point = indexedPoints[index]
-            if point.trajectoryID == nil && point.sessionID == nil && point.segmentID == nil {
-                return "legacy"
-            }
-            return "\(point.trajectoryID ?? "-")|\(point.sessionID ?? "-")|\(point.segmentID ?? "-")"
+            return Boundary(source: point.source, trajectory: point.trajectoryID,
+                            session: point.sessionID, segment: point.segmentID)
         }
         for group in boundaryGroups.values {
             let ordered = group.sorted { indexedPoints[$0].t < indexedPoints[$1].t }
@@ -349,8 +354,13 @@ public struct TrailIndex {
                     let dt = b.t - a.t
                     guard dt > 0, dt <= Self.maximumInterpolationSpan else { continue }
                     let distance = GeoMath.distanceMeters(from: (a.lat, a.lon), to: (b.lat, b.lon))
-                    let plausibleDistance = min(20_000, max(2_000, dt * 15))
-                    guard distance <= plausibleDistance else { continue }
+                    if a.source != .inferred {
+                        guard TrackConnectionPolicy.decision(source: a.source, elapsed: dt, distance: distance,
+                            accuracy: max(a.horizontalAccuracy ?? 0, b.horizontalAccuracy ?? 0)).isConnected else { continue }
+                    } else {
+                        let plausibleDistance = min(20_000, max(2_000, dt * 15))
+                        guard distance <= plausibleDistance else { continue }
+                    }
                     let segmentIndex = builtSegments.count
                     builtSegments.append(TrailSegment(aIndex: aIndex, bIndex: bIndex))
                     if max(abs(a.lat), abs(b.lat)) >= 85 {

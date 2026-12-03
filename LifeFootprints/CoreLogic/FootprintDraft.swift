@@ -1,6 +1,12 @@
 import Foundation
 
-public struct FootprintDraft: Codable, Equatable, Sendable {
+public struct FootprintDraft: Equatable, Codable, Sendable {
+    public var recordingReceiptKey: String? = nil
+    public var recordingSegmentBreakReasonRaw: String? = nil
+    public var recordingQualityRaw: String? = nil
+    public var recordingConfidence: Double? = nil
+    public var systemSpeed: Double? = nil
+    public var locationSourceRaw: String? = nil
     public var latitude: Double
     public var longitude: Double
     public var timestamp: Date

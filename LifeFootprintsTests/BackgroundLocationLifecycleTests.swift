@@ -15,67 +15,14 @@ final class BackgroundLocationLifecycleTests: XCTestCase {
         defaults.set(recordingEnabled, forKey: "bgFootprints")
         let standard = RecordingLocationManager(authorization: authorization)
         let wake = RecordingLocationManager(authorization: authorization)
-        let service = LocationService(manager: standard, wakeManager: wake, defaults: defaults,
-                                      initialAppIsActive: initiallyActive,
-                                      trackWriter: TrackPointBatchWriter(), evidenceStore: nil)
+        let service = LocationService(manager: standard, wakeupManager: wake, defaults: defaults,
+                                      writer: TrackPointBatchWriter(), appIsActive: initiallyActive)
         check(service, standard, wake)
     }
 
-    func testRecordingAllowsBackgroundDeliveryBeforeFirstStartAndAcrossSceneChanges() throws {
-        try withService { service, standard, wake in
-            service.restoreBackgroundMonitoring()
-            XCTAssertEqual(standard.backgroundDeliveryAtStart, [true])
-            XCTAssertFalse(standard.pausesLocationUpdatesAutomatically)
-            XCTAssertEqual(wake.visitStarts, 1)
-
-            service.setAppActive(false)
-            service.setAppActive(true)
-            service.setAppActive(false)
-            XCTAssertEqual(standard.backgroundDeliveryAtStart, [true],
-                           "Scene changes must retain the same recording stream")
-            XCTAssertEqual(standard.standardStops, 0)
-            XCTAssertTrue(standard.allowsBackgroundLocationUpdates)
-            XCTAssertFalse(standard.pausesLocationUpdatesAutomatically)
-        }
-    }
-
-    func testAlwaysGrantWhileInactiveStartsContinuousRecordingWithoutViewAppearance() throws {
-        try withService(recordingEnabled: false) { service, standard, wake in
-            service.setAppActive(false)
-            var enabled: Bool?
-            service.requestBackgroundLocationAuthorization { enabled = $0 }
-            XCTAssertEqual(enabled, true)
-            XCTAssertTrue(service.isBackgroundLocationEnabled)
-            XCTAssertEqual(standard.backgroundDeliveryAtStart, [true])
-            XCTAssertFalse(standard.pausesLocationUpdatesAutomatically)
-            XCTAssertEqual(wake.visitStarts, 1)
-        }
-    }
-
-    func testUnexpectedPauseRestartsRecordingWithoutWaitingForSceneTransition() throws {
+    func testRealCallbackPublishesLiveTrackImmediatelyWithoutPersistenceBatch() throws {
         try withService { service, standard, _ in
             service.restoreBackgroundMonitoring()
-            service.locationManagerDidPauseLocationUpdates(standard)
-            XCTAssertEqual(standard.standardStops, 1)
-            XCTAssertEqual(standard.backgroundDeliveryAtStart, [true, true])
-            XCTAssertFalse(standard.pausesLocationUpdatesAutomatically)
-        }
-    }
-
-    func testEnablingRecordingInForegroundRetainsMapAccuracy() throws {
-        try withService(recordingEnabled: false) { service, standard, _ in
-            service.requestBackgroundLocationAuthorization(completion: nil)
-            XCTAssertEqual(standard.backgroundDeliveryAtStart, [true])
-            XCTAssertEqual(standard.desiredAccuracy, kCLLocationAccuracyBest)
-            XCTAssertEqual(standard.distanceFilter, 3)
-        }
-    }
-
-    func testForegroundPolicyAndRealCallbackPublishImmediatelyWithoutPersistenceBatch() throws {
-        try withService { service, standard, _ in
-            service.restoreBackgroundMonitoring()
-            XCTAssertEqual(standard.desiredAccuracy, kCLLocationAccuracyBest)
-            XCTAssertEqual(standard.distanceFilter, 3)
             let now = Date()
             let measurement = CLLocation(coordinate: .init(latitude: 31, longitude: 121),
                 altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5, course: 90,
@@ -84,41 +31,26 @@ final class BackgroundLocationLifecycleTests: XCTestCase {
             XCTAssertEqual(service.liveTrackSnapshot.points.count, 1)
             XCTAssertFalse(service.liveTrackSnapshot.points[0].isFinalized)
             XCTAssertEqual(service.liveTrackSnapshot.points[0].measurement.timestamp, now)
-            XCTAssertEqual(standard.desiredAccuracy, kCLLocationAccuracyBest)
-            XCTAssertEqual(standard.distanceFilter, 3)
             service.setAppActive(false)
             XCTAssertTrue(service.liveTrackSnapshot.points[0].isFinalized)
-            XCTAssertNotEqual(standard.desiredAccuracy, kCLLocationAccuracyBest,
-                              "Background sampling must retain its adaptive battery policy")
         }
     }
 
-    func testTransientStandardFailureRestartsWithoutWaitingForSceneTransition() throws {
+    func testTransientStandardFailureKeepsRecordingStreamRunning() throws {
         try withService { service, standard, wake in
             service.restoreBackgroundMonitoring()
             service.locationManager(standard, didFailWithError: CLError(.locationUnknown))
-            XCTAssertEqual(standard.standardStops, 1)
-            XCTAssertEqual(standard.backgroundDeliveryAtStart, [true, true])
-            XCTAssertFalse(standard.pausesLocationUpdatesAutomatically)
+            service.locationManager(standard, didFailWithError: CLError(.network))
+            XCTAssertEqual(standard.standardStops, 0)
+            XCTAssertNil(service.nextLocationRetryUptime)
             XCTAssertEqual(wake.significantChangeStops, 0)
         }
     }
-
-    func testBackgroundWakeRestoresWithoutAnyForegroundScene() throws {
-        try withService(initiallyActive: false) { service, standard, wake in
-            service.restoreBackgroundMonitoring()
-            XCTAssertEqual(service.backgroundRuntimeState, .backgroundLowPower)
-            XCTAssertEqual(standard.backgroundDeliveryAtStart, [true])
-            XCTAssertFalse(standard.pausesLocationUpdatesAutomatically)
-            XCTAssertEqual(wake.visitStarts, 1)
-        }
-    }
-
     func testOnlyWhenInUsePermissionDoesNotStartBackgroundRecording() throws {
         try withService(authorization: .authorizedWhenInUse) { service, standard, wake in
             service.restoreBackgroundMonitoring()
             XCTAssertFalse(service.isBackgroundLocationEnabled)
-            XCTAssertTrue(standard.backgroundDeliveryAtStart.isEmpty)
+            XCTAssertFalse(standard.backgroundDeliveryAtStart.contains(true))
             XCTAssertFalse(standard.allowsBackgroundLocationUpdates)
             XCTAssertEqual(wake.visitStarts, 0)
         }

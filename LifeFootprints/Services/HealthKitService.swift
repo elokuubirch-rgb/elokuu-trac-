@@ -106,8 +106,8 @@ enum HealthKitService {
             #if DEBUG
             PerformanceDiagnostics.count("HealthKit.routeRetry.workouts", by: retries.count)
             #endif
-            let all = Dictionary(uniqueKeysWithValues:
-                (changes.workouts + retries).map { ($0.uuid, $0) }).values.sorted {
+            let all = Dictionary((changes.workouts + retries).map { ($0.uuid, $0) },
+                                 uniquingKeysWith: { first, _ in first }).values.sorted {
                     $0.startDate < $1.startDate
                 }
             #if DEBUG
@@ -159,7 +159,8 @@ enum HealthKitService {
                 workoutDeleted: workoutDeleted,
                 routeInsertedOrUpdated: routeInsertedOrUpdated,
                 routeDeleted: routeDeleted)
-            DataRevisionStore.commit(domains, reason: "HealthKit.importChanges")
+            DataRevisionStore.commit(domains, reason: "HealthKit.importChanges",
+                                     workoutTrajectoriesOnly: true)
         }
 
         if !deletedStrings.isEmpty {

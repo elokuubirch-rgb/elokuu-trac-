@@ -31,9 +31,14 @@ enum FootprintStore {
         return await withCheckedContinuation { continuation in
             Task.detached(priority: .utility) {
                 do {
-                    try persistTrackBatchDeduplicated(drafts, in: container)
-                    DataRevisionStore.commit([.trajectory, .place, .stats],
-                                             reason: "FootprintStore.trackBatch", invalidatesDisplay: false)
+                    let inserted = try persistRecordedTrack(drafts, in: container)
+                    if inserted > 0 { DataRevisionStore.commit([.trajectory, .place, .stats],
+                                             reason: "FootprintStore.trackBatch", invalidatesDisplay: false,
+                                             changedGPSSessions: drafts.allSatisfy({ $0.source == "gps" && $0.sessionID != nil })
+                                                ? Set(drafts.compactMap(\.sessionID)) : nil,
+                                             journalBackedGPSAppend: drafts.allSatisfy {
+                                                $0.source == "gps" && $0.sessionID != nil && $0.recordingReceiptKey != nil
+                                             }) }
                     continuation.resume(returning: true)
                 } catch {
                     appLog.error("[TrackBatch] 原子保存失败: \(error.localizedDescription)")
@@ -41,6 +46,35 @@ enum FootprintStore {
                 }
             }
         }
+    }
+
+    nonisolated private static func persistRecordedTrack(
+        _ drafts: [FootprintDraft], in container: ModelContainer
+    ) throws -> Int {
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        let keys = drafts.compactMap(\.recordingReceiptKey)
+        var committed = Set<String>()
+        if !keys.isEmpty {
+            let descriptor = FetchDescriptor<RecordingCommitReceipt>(predicate: #Predicate {
+                keys.contains($0.key)
+            })
+            committed = Set(try context.fetch(descriptor).map(\.key))
+        }
+        var inserted = 0
+        var unkeyed: [FootprintDraft] = []
+        for draft in drafts {
+            guard let key = draft.recordingReceiptKey else {
+                unkeyed.append(draft)
+                continue
+            }
+            guard committed.insert(key).inserted else { continue }
+            context.insert(FootprintPoint(draft: draft))
+            inserted += 1
+        }
+        inserted += try insertDeduplicated(unkeyed, in: context)
+        if inserted > 0 { try context.save() }
+        return inserted
     }
 
     nonisolated static func importBackgroundDraft(_ draft: FootprintDraft,
@@ -74,7 +108,8 @@ enum FootprintStore {
                     return
                 }
                 DataRevisionStore.commit([.trajectory, .place, .stats],
-                                         reason: "FootprintStore.backgroundDraft", invalidatesDisplay: false)
+                                         reason: "FootprintStore.backgroundDraft", invalidatesDisplay: false,
+                                         changedGPSSessions: draft.source == "gps" ? draft.sessionID.map { Set([$0]) } : nil)
                 continuation.resume(returning: true)
             }
         }
@@ -234,14 +269,12 @@ enum FootprintStore {
         try context.save()
     }
 
-    nonisolated private static func persistTrackBatchDeduplicated(
-        _ drafts: [FootprintDraft], in container: ModelContainer
-    ) throws {
+    nonisolated private static func insertDeduplicated(
+        _ drafts: [FootprintDraft], in context: ModelContext
+    ) throws -> Int {
         guard let first = drafts.map(\.timestamp).min(),
-              let last = drafts.map(\.timestamp).max() else { return }
+              let last = drafts.map(\.timestamp).max() else { return 0 }
         let sources = Array(Set(drafts.map(\.source)))
-        let context = ModelContext(container)
-        context.autosaveEnabled = false
         let ids: [String?] = drafts.compactMap(\.captureID).map { Optional($0) }
         let needsLegacy = drafts.contains { $0.captureID == nil || $0.legacyJournalReplay == true }
         let predicate = #Predicate<FootprintPoint> {
@@ -257,6 +290,7 @@ enum FootprintStore {
                 segmentID: point.segmentID))
         })
         var captureIDs = Set(existing.compactMap(\.captureID))
+        var inserted = 0
         for draft in drafts {
             if let id = draft.captureID {
                 if draft.legacyJournalReplay == true, identities.contains(ImportPointIdentity(draft)) { continue }
@@ -265,8 +299,9 @@ enum FootprintStore {
                 guard identities.insert(ImportPointIdentity(draft)).inserted else { continue }
             }
             context.insert(FootprintPoint(draft: draft))
+            inserted += 1
         }
-        if context.hasChanges { try context.save() }
+        return inserted
     }
 
     static func stats(of points: [FootprintPoint]) -> FootprintStats {
@@ -276,17 +311,36 @@ enum FootprintStore {
         var days = Set<Int>()
         var perYearDict: [Int: Int] = [:]
         let avgMonthSec = 2_629_800.0
-        var prev: (lat: Double, lon: Double, time: Double)?
+        let samples = sorted.enumerated().compactMap { index, point -> TrajectorySample? in
+            let source: TrajectorySource
+            switch point.sourceRaw {
+            case "gps": source = .coreLocation
+            case "csv": source = .imported
+            case "health": source = .healthWorkout
+            default: return nil
+            }
+            return TrajectorySample(id: String(index), source: source,
+                sourceIdentifier: point.trajectoryID, sessionID: point.sessionID,
+                segmentID: point.segmentID, latitude: point.latitude, longitude: point.longitude,
+                timestamp: point.timestamp, horizontalAccuracy: point.horizontalAccuracy,
+                speed: point.speed)
+        }
+        let imported = samples.filter { $0.source == .imported }
+        let sessions = ImportedTrajectoryClassifier.sessions(for: imported)
+        let classified = imported.compactMap { sample -> TrajectorySample? in
+            guard let session = sessions[sample.id] else { return nil }
+            return TrajectorySample(id: sample.id, source: .imported, sessionID: session,
+                latitude: sample.latitude, longitude: sample.longitude, timestamp: sample.timestamp,
+                horizontalAccuracy: sample.horizontalAccuracy)
+        }
+        result.distanceKM = TrajectorySummary(trajectories: TrajectoryBuilder.build(
+            samples: samples.filter { $0.source != .imported } + classified)).distanceMeters / 1_000
         for p in sorted {
             let t = p.timestamp.timeIntervalSince1970
-            days.insert(Int(t / 86_400))
+            guard t.isFinite else { continue }
+            days.insert(Int(floor(t / 86_400)))
             perYearDict[Int(t / avgMonthSec / 12) + 1970, default: 0] += 1
-            if let pv = prev, t - pv.time < 43_200 {
-                result.distanceKM += GeoMath.distanceMeters(
-                    from: (pv.lat, pv.lon),
-                    to: (p.latitude, p.longitude)) / 1000
-            }
-            prev = (lat: p.latitude, lon: p.longitude, time: t)
+
         }
         result.activeDays = days.count
         result.firstDate = sorted.first?.timestamp
