@@ -12,6 +12,7 @@ public struct StationarySleepConfiguration: Equatable, Sendable {
     public var movementWindow: TimeInterval = 120
     public var rewakeBackoff: TimeInterval = 600
     public var worstMovingAccuracy: Double = 100
+    public var movementEvidenceWindow: TimeInterval = 300
     public init() {}
 }
 
@@ -24,6 +25,7 @@ public struct StationarySleepPolicy: Equatable, Codable, Sendable {
     public private(set) var stopID = 0
     public private(set) var lastWakeAt: TimeInterval?
     public private(set) var lastWakeStopID: Int?
+    public private(set) var movementEvidenceAt: TimeInterval?
     public var configuration = StationarySleepConfiguration()
 
     private enum CodingKeys: String, CodingKey {
@@ -35,6 +37,20 @@ public struct StationarySleepPolicy: Equatable, Codable, Sendable {
     }
 
     public var isSleeping: Bool { phase == .sleeping }
+
+    public func hasRecentMovementEvidence(now: TimeInterval) -> Bool {
+        guard let at = movementEvidenceAt else { return false }
+        return now >= at && now - at < configuration.movementEvidenceWindow
+    }
+
+    public mutating func noteMovementEvidence(now: TimeInterval) {
+        movementEvidenceAt = now
+        stationarySince = nil
+        if phase == .probing {
+            phase = .awake
+            probeDeadline = nil
+        }
+    }
 
     public static func radius(forAccuracy accuracy: Double,
                               configuration: StationarySleepConfiguration = .init()) -> Double {
@@ -52,7 +68,11 @@ public struct StationarySleepPolicy: Equatable, Codable, Sendable {
     public mutating func observe(stationary: Bool, moving: Bool, now: TimeInterval) {
         switch phase {
         case .awake:
-            if stationary { stationarySince = stationarySince ?? now } else { stationarySince = nil }
+            if stationary, !hasRecentMovementEvidence(now: now) {
+                stationarySince = stationarySince ?? now
+            } else {
+                stationarySince = nil
+            }
         case .probing:
             if moving { phase = .awake; probeDeadline = nil; stationarySince = nil }
         case .sleeping:
@@ -63,14 +83,19 @@ public struct StationarySleepPolicy: Equatable, Codable, Sendable {
     public func nextDeadline(appIsActive: Bool) -> TimeInterval? {
         guard !appIsActive else { return nil }
         switch phase {
-        case .awake: return stationarySince.map { $0 + configuration.stationaryDwell }
+        case .awake:
+            return stationarySince.map {
+                max($0 + configuration.stationaryDwell,
+                    movementEvidenceAt.map { $0 + configuration.movementEvidenceWindow } ?? 0)
+            }
         case .probing: return probeDeadline
         case .sleeping: return nil
         }
     }
 
     public func sleepDue(now: TimeInterval, appIsActive: Bool) -> Bool {
-        phase == .awake && nextDeadline(appIsActive: appIsActive).map { now >= $0 } == true
+        phase == .awake && !hasRecentMovementEvidence(now: now)
+            && nextDeadline(appIsActive: appIsActive).map { now >= $0 } == true
     }
 
     public func probeExpired(now: TimeInterval, appIsActive: Bool) -> Bool {
@@ -116,5 +141,6 @@ public struct StationarySleepPolicy: Equatable, Codable, Sendable {
         phase = .awake
         probeDeadline = nil
         stationarySince = nil
+        movementEvidenceAt = nil
     }
 }

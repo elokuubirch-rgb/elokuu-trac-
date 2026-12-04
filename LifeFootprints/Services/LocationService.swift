@@ -53,6 +53,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     private var sleepGeneration = 0
     private var sleepArming = false
     private var relaunchWakePending = false
+    private var lastGoodFix: (latitude: Double, longitude: Double)?
     private var geofenceHeld = true
     private static let sleepPolicyKey = "recordingSleepPolicyV1"
     private static let intentKey = "recordingIntentV1"
@@ -725,6 +726,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
                     diagnosticBatch: diagnosticBatch)
             }
         }
+        noteUndergroundMovementEvidence(in: samples)
         for sample in samples { process(sample, wantsDisplay: appIsActive && source == .standard) }
         scheduleContinuityCheck()
         recordRuntimeDiagnostic(source == .standard ? "standardReceipt" : "wakeupReceipt")
@@ -733,6 +735,27 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
                 values: ["callbackDurationSeconds": max(0, ProcessInfo.processInfo.systemUptime - receiptUptime)],
                 flags: ["recordingEnabled": isBackgroundLocationEnabled, "appIsActive": appIsActive])
         }
+    }
+
+    private func noteUndergroundMovementEvidence(in samples: [RawLocationSample]) {
+        var sawEvidence = false
+        for sample in samples {
+            guard sample.horizontalAccuracy.isFinite, sample.horizontalAccuracy >= 0 else { continue }
+            if sample.horizontalAccuracy <= configuration.displayMaxAccuracy {
+                if GeoMath.isValid(latitude: sample.latitude, longitude: sample.longitude) {
+                    lastGoodFix = (sample.latitude, sample.longitude)
+                }
+            } else if UndergroundMovementEvidence.isMovement(
+                latitude: sample.latitude, longitude: sample.longitude,
+                accuracy: sample.horizontalAccuracy,
+                goodAccuracyLimit: configuration.displayMaxAccuracy,
+                lastGoodLatitude: lastGoodFix?.latitude, lastGoodLongitude: lastGoodFix?.longitude) {
+                sawEvidence = true
+            }
+        }
+        guard sawEvidence, isBackgroundLocationEnabled, geofence != nil else { return }
+        sleepPolicy.noteMovementEvidence(now: wallClock())
+        scheduleSleepCheck()
     }
 
     func locationManager(_ manager: CLLocationManager, didVisit visit: CLVisit) {
