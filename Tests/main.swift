@@ -642,6 +642,7 @@ runLocationPipelineChecks()
 runLiveTrackChecks()
 runTrackBatchBufferChecks()
 runStationarySleepChecks()
+runMetroTripChecks()
 runImportIntegrityChecks()
 
 check(ReviewSessionLogic.clampedGroupSize(0) == 1, "回顾-组大小下限")
