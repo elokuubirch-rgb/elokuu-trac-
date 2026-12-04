@@ -98,7 +98,19 @@ final class StationarySleepWiringTests: XCTestCase {
         XCTAssertFalse(manager.pausesLocationUpdatesAutomatically)
         XCTAssertEqual(runtime.sleepWakeDiagnostics.wakeCount(.geofenceExit), 1)
         await Task.yield()
-        XCTAssertGreaterThan(geofence.disarms, 0)
+        XCTAssertEqual(geofence.disarms, 0)
+        runtime.disableBackgroundLocation()
+    }
+
+    func testDuplicateGeofenceExitIsHandledOnce() {
+        storeSleepingPolicy()
+        let manager = SleepManagerProbe()
+        let geofence = FakeStopGeofence()
+        let runtime = service(manager, geofence)
+        geofence.fireExit()
+        geofence.fireExit()
+        XCTAssertEqual(runtime.sleepWakeDiagnostics.wakeCount(.geofenceExit), 1)
+        XCTAssertEqual(manager.starts, 1)
         runtime.disableBackgroundLocation()
     }
 

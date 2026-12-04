@@ -53,6 +53,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     private var sleepGeneration = 0
     private var sleepArming = false
     private var relaunchWakePending = false
+    private var geofenceHeld = true
     private static let sleepPolicyKey = "recordingSleepPolicyV1"
     private static let intentKey = "recordingIntentV1"
     private let modernAdapter: ModernLocationAdapter
@@ -1084,11 +1085,17 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         sleepPolicy.observe(stationary: trackingState == .stationary, moving: trackingState == .moving,
                             now: wallClock())
         if sleepPolicy != before { persistSleepPolicy() }
+        if geofenceHeld, sleepPolicy.phase == .awake, trackingState == .moving, let geofence {
+            geofenceHeld = false
+            Task { await geofence.disarm() }
+        }
     }
 
     private func wakeFromSleep(_ source: SleepWakeSource) {
         if sleepArming { sleepGeneration += 1 }
-        guard let geofence, isBackgroundLocationEnabled, sleepPolicy.phase != .awake else { return }
+        guard geofence != nil, isBackgroundLocationEnabled, sleepPolicy.phase != .awake else { return }
+        if sleepPolicy.phase == .probing, let last = sleepPolicy.lastWakeAt,
+           abs(wallClock() - last) < 5 { return }
         let wasSleeping = sleepPolicy.isSleeping
         guard sleepPolicy.wake(source: source, now: wallClock()) else {
             if wasSleeping {
@@ -1101,7 +1108,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         persistSleepPolicy()
         updateSleepWakeDiagnostics { $0.recordWake(source, at: Date()) }
         diagnostics?.record("sleepWake", labels: ["event": "wake", "source": source.rawValue])
-        Task { await geofence.disarm() }
+        geofenceHeld = true
         if wasSleeping {
             let origin: LocationSampleSource = source == .visit ? .visit : .significantChange
             apply(backgroundPolicy.observe(source: origin, motion: nil, now: Date(), appIsActive: appIsActive))
@@ -1167,6 +1174,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
                 return
             }
             self.sleepPolicy.sleep()
+            self.geofenceHeld = true
             self.persistSleepPolicy()
             let now = Date()
             self.updateSleepWakeDiagnostics {
