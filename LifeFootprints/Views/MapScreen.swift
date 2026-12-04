@@ -262,6 +262,7 @@ struct MapScreen: View {
         var visible: [FootprintSnapshot] = []
         var routes: [RouteLine] = []
         var workoutRoutes: [RouteLine] = []
+        var estimatedRoutes: [EstimatedRouteLine] = []
         var dots: [FootprintDot] = []
         var liveHistoryCoordinates: [LiveTrackMeasurementKey: CoordinateValue] = [:]
     }
@@ -496,6 +497,15 @@ struct MapScreen: View {
         }
         try Task.checkCancellation()
         layers.workoutRoutes = workoutRoutes.routes
+        if showLines {
+            layers.estimatedRoutes = try MetroGapEstimator.estimate(
+                snapshots: snapshots,
+                includes: {
+                    isInWindow($0) && MapLayerSemantics.isAutoTrajectory(
+                        $0, workoutSourceVisible: showWorkouts)
+                },
+                presentationSystem: presentationSystem)
+        }
 
         var recentGPS: [FootprintSnapshot] = []
         for snapshot in snapshots.reversed() where isInWindow(snapshot)
@@ -729,6 +739,7 @@ struct MapScreen: View {
     private var dots: [FootprintDot] { scopeGeometryIsCurrent ? derivedLayers.dots : [] }
     private var routes: [RouteLine] { scopeGeometryIsCurrent ? derivedLayers.routes : [] }
     private var workoutRoutes: [RouteLine] { scopeGeometryIsCurrent ? derivedLayers.workoutRoutes : [] }
+    private var estimatedRoutes: [EstimatedRouteLine] { scopeGeometryIsCurrent ? derivedLayers.estimatedRoutes : [] }
 
     private var autoRegion: MKCoordinateRegion {
         if let region = dataRegion { return region }
@@ -809,6 +820,7 @@ struct MapScreen: View {
                 dots: dots,
                 routes: routes,
                 workoutRoutes: workoutRoutes,
+                estimatedRoutes: estimatedRoutes,
                 markers: photoScope == displayTimeScope ? clusterMarkers : [],
                 highlightedPhoto: highlightedReviewPhoto,
                 stableLocation: LocationService.shared.location?.coordinate,

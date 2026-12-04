@@ -1223,6 +1223,49 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
     }
 }
 
+final class EstimatedRoutePolyline: MKPolyline {
+    var isMetro = false
+}
+
+final class EstimatedRouteLabelAnnotation: NSObject, MKAnnotation {
+    dynamic var coordinate: CLLocationCoordinate2D
+    var title: String?
+
+    init(coordinate: CLLocationCoordinate2D) {
+        self.coordinate = coordinate
+    }
+}
+
+final class EstimatedRouteLabelView: MKAnnotationView {
+    private let label = UILabel()
+
+    override init(annotation: (any MKAnnotation)?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        canShowCallout = false
+        isUserInteractionEnabled = false
+        displayPriority = .defaultLow
+        collisionMode = .rectangle
+        label.font = .systemFont(ofSize: 11, weight: .semibold)
+        label.textColor = .white
+        label.textAlignment = .center
+        label.backgroundColor = UIColor.black.withAlphaComponent(0.62)
+        label.layer.cornerRadius = 9
+        label.layer.masksToBounds = true
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(text: String) {
+        label.text = text
+        accessibilityLabel = text
+        let size = label.sizeThatFits(CGSize(width: 260, height: 22))
+        label.frame = CGRect(x: 0, y: 0, width: ceil(size.width) + 16, height: 20)
+        bounds = label.bounds
+        centerOffset = .zero
+    }
+}
+
 struct FootprintMapView: UIViewRepresentable {
     var dayReadStartedUptime: Double? = nil
     var daySnapshotReady = false
@@ -1230,6 +1273,7 @@ struct FootprintMapView: UIViewRepresentable {
     var dots: [FootprintDot]
     var routes: [RouteLine]
     var workoutRoutes: [RouteLine]
+    var estimatedRoutes: [EstimatedRouteLine] = []
     var markers: [PhotoCluster]
     var highlightedPhoto: MapPhotoHighlight?
     var stableLocation: CLLocationCoordinate2D?
@@ -1447,6 +1491,7 @@ struct FootprintMapView: UIViewRepresentable {
             }
         }
 
+        c.updateEstimatedRoutes(on: mapView, routes: estimatedRoutes, visible: showLines)
         c.updateStableLocation(
             on: mapView, coordinate: stableLocation.map(displayedCoordinate))
         c.calibrateNativeSystem(on: mapView)
@@ -2050,6 +2095,9 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
     var routePresentationGeneration = 0
     var routePresentationTask: Task<Void, Never>?
     var dotsOverlay: FootprintDotsOverlay?
+    private var estimatedOverlays: [EstimatedRoutePolyline] = []
+    private var estimatedAnnotations: [EstimatedRouteLabelAnnotation] = []
+    private var estimatedSignature: UInt64 = 0
     var dimLayer: UIView?
     var baseTileOverlay: MKTileOverlay?
     var quietWashOverlay: QuietMapWashOverlay?
@@ -2151,6 +2199,33 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         lifecycleObservers.append(center.addObserver(
             forName: UIApplication.didBecomeActiveNotification,
             object: nil, queue: .main, using: reactivate))
+    }
+
+    func updateEstimatedRoutes(on mapView: MKMapView, routes: [EstimatedRouteLine], visible: Bool) {
+        let desired = visible ? routes : []
+        var signature: UInt64 = 14_695_981_039_346_656_037
+        for route in desired {
+            signature ^= route.fingerprint
+            signature &*= 1_099_511_628_211
+        }
+        signature ^= UInt64(desired.count)
+        guard signature != estimatedSignature else { return }
+        estimatedSignature = signature
+        if !estimatedOverlays.isEmpty { mapView.removeOverlays(estimatedOverlays) }
+        if !estimatedAnnotations.isEmpty { mapView.removeAnnotations(estimatedAnnotations) }
+        estimatedOverlays = desired.map { route in
+            var coordinates = route.coordinates
+            let polyline = EstimatedRoutePolyline(coordinates: &coordinates, count: coordinates.count)
+            polyline.isMetro = route.isMetro
+            return polyline
+        }
+        estimatedAnnotations = desired.map { route in
+            let annotation = EstimatedRouteLabelAnnotation(coordinate: route.labelCoordinate)
+            annotation.title = route.label
+            return annotation
+        }
+        if !estimatedOverlays.isEmpty { mapView.addOverlays(estimatedOverlays, level: .aboveLabels) }
+        if !estimatedAnnotations.isEmpty { mapView.addAnnotations(estimatedAnnotations) }
     }
 
     func tag(of overlay: MKOverlay) -> Int {
@@ -2408,6 +2483,15 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
                 overlay: dots, color: parent.themeColor,
                 renderActivity: renderActivity)
         }
+        if let estimated = overlay as? EstimatedRoutePolyline {
+            let renderer = MKPolylineRenderer(polyline: estimated)
+            renderer.strokeColor = parent.themeColor.withAlphaComponent(estimated.isMetro ? 0.9 : 0.6)
+            renderer.lineWidth = estimated.isMetro ? 3.5 : 2.5
+            renderer.lineCap = .butt
+            renderer.lineJoin = .round
+            renderer.lineDashPattern = estimated.isMetro ? [9, 6] : [3, 7]
+            return renderer
+        }
         if let routeGroup = overlay as? GroupedRouteOverlay {
             #if DEBUG
             PerformanceDiagnostics.count("GroupedRouteRenderer.create")
@@ -2457,6 +2541,15 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
                 ?? StableLocationAnnotationView(annotation: annotation,
                                                 reuseIdentifier: reuseID)
             view.annotation = annotation
+            return view
+        }
+        if let estimated = annotation as? EstimatedRouteLabelAnnotation {
+            let reuseID = "EstimatedRouteLabel"
+            let view = (mapView.dequeueReusableAnnotationView(withIdentifier: reuseID)
+                        as? EstimatedRouteLabelView)
+                ?? EstimatedRouteLabelView(annotation: estimated, reuseIdentifier: reuseID)
+            view.annotation = estimated
+            view.configure(text: estimated.title ?? "")
             return view
         }
         if let highlight = annotation as? ReviewPhotoHighlightAnnotation {

@@ -1,0 +1,193 @@
+import Foundation
+import CoreLocation
+
+struct EstimatedRouteLine: Identifiable {
+    let id: String
+    let coordinates: [CLLocationCoordinate2D]
+    let isMetro: Bool
+    let label: String
+    let labelCoordinate: CLLocationCoordinate2D
+    let fingerprint: UInt64
+}
+
+final class MetroNetworkStore: @unchecked Sendable {
+    static let shared = MetroNetworkStore()
+
+    private let lock = NSLock()
+    private var loaded = false
+    private var network: MetroNetwork?
+
+    func current() -> MetroNetwork? {
+        lock.lock()
+        defer { lock.unlock() }
+        if !loaded {
+            loaded = true
+            if let url = Bundle.main.url(forResource: "metro-shenzhen", withExtension: "json"),
+               let data = try? Data(contentsOf: url) {
+                network = MetroNetwork(data: data)
+            }
+        }
+        return network
+    }
+}
+
+enum MetroGapEstimator {
+    private enum Outcome {
+        case metro(MetroTrip)
+        case connector
+        case none
+    }
+
+    private struct GapKey: Hashable {
+        let start: Int64
+        let end: Int64
+    }
+
+    private final class OutcomeCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [GapKey: Outcome] = [:]
+        private let limit = 2_000
+
+        func value(for key: GapKey) -> Outcome? {
+            lock.lock()
+            defer { lock.unlock() }
+            return values[key]
+        }
+
+        func store(_ outcome: Outcome, for key: GapKey) {
+            lock.lock()
+            defer { lock.unlock() }
+            if values.count >= limit { values.removeAll(keepingCapacity: true) }
+            values[key] = outcome
+        }
+    }
+
+    private static let cache = OutcomeCache()
+    private static let maximumGapsPerPass = 200
+
+    nonisolated static func estimate(
+        snapshots: [FootprintSnapshot],
+        includes: (FootprintSnapshot) -> Bool,
+        presentationSystem: CoordinateReferenceSystem
+    ) throws -> [EstimatedRouteLine] {
+        var gaps: [(from: FootprintSnapshot, to: FootprintSnapshot)] = []
+        var previous: FootprintSnapshot?
+        for (offset, snapshot) in snapshots.enumerated() {
+            if offset.isMultiple(of: 1_024) { try Task.checkCancellation() }
+            guard includes(snapshot), !MapLayerSemantics.isIsolatedRecordingEvent(snapshot) else { continue }
+            if let previous {
+                let gap = snapshot.t.timeIntervalSince(previous.t)
+                if gap >= MetroTripInference.minimumGap, gap <= MetroTripInference.maximumGap,
+                   GeoMath.distanceMeters(from: (previous.lat, previous.lon),
+                                          to: (snapshot.lat, snapshot.lon)) > MetroTripInference.connectorMinimumDistance {
+                    gaps.append((previous, snapshot))
+                }
+            }
+            previous = snapshot
+        }
+        guard !gaps.isEmpty else { return [] }
+        var lines: [EstimatedRouteLine] = []
+        for (offset, gap) in gaps.suffix(maximumGapsPerPass).enumerated() {
+            if offset.isMultiple(of: 8) { try Task.checkCancellation() }
+            let from = MetroFix(latitude: gap.from.lat, longitude: gap.from.lon,
+                                time: gap.from.t.timeIntervalSince1970)
+            let to = MetroFix(latitude: gap.to.lat, longitude: gap.to.lon,
+                              time: gap.to.t.timeIntervalSince1970)
+            let key = GapKey(start: Int64(from.time.rounded()), end: Int64(to.time.rounded()))
+            let outcome = resolve(key: key, from: from, to: to)
+            if let line = line(for: outcome, key: key, from: from, to: to,
+                               presentationSystem: presentationSystem) {
+                lines.append(line)
+            }
+        }
+        return lines
+    }
+
+    private nonisolated static func resolve(key: GapKey, from: MetroFix, to: MetroFix) -> Outcome {
+        if let cached = cache.value(for: key) { return cached }
+        let outcome: Outcome
+        if let network = MetroNetworkStore.shared.current(),
+           let trip = MetroTripInference.infer(network: network, from: from, to: to) {
+            outcome = .metro(trip)
+        } else if MetroTripInference.isPlausibleConnector(from: from, to: to) {
+            outcome = .connector
+        } else {
+            outcome = .none
+        }
+        cache.store(outcome, for: key)
+        return outcome
+    }
+
+    private nonisolated static func line(
+        for outcome: Outcome, key: GapKey, from: MetroFix, to: MetroFix,
+        presentationSystem: CoordinateReferenceSystem
+    ) -> EstimatedRouteLine? {
+        let canonical: [MetroCoordinate]
+        let isMetro: Bool
+        let label: String
+        switch outcome {
+        case .none:
+            return nil
+        case .connector:
+            canonical = [MetroCoordinate(latitude: from.latitude, longitude: from.longitude),
+                         MetroCoordinate(latitude: to.latitude, longitude: to.longitude)]
+            isMetro = false
+            label = "估算 · \(minutes(to.time - from.time)) 分钟"
+        case .metro(let trip):
+            var merged: [MetroCoordinate] = []
+            for leg in trip.legs {
+                for coordinate in leg.coordinates where merged.last != coordinate {
+                    merged.append(coordinate)
+                }
+            }
+            canonical = [MetroCoordinate(latitude: from.latitude, longitude: from.longitude)]
+                + merged
+                + [MetroCoordinate(latitude: to.latitude, longitude: to.longitude)]
+            isMetro = true
+            label = "\(trip.lineNames.joined(separator: " → ")) · \(trip.stationsPassed) 站 · \(minutes(trip.durationSeconds)) 分钟"
+        }
+        let displayed = canonical.map { coordinate -> CLLocationCoordinate2D in
+            let value = MapCoordinatePresentation.display(
+                CoordinateValue(latitude: coordinate.latitude, longitude: coordinate.longitude),
+                targetSystem: presentationSystem)
+            return CLLocationCoordinate2D(latitude: value.latitude, longitude: value.longitude)
+        }
+        var fingerprint: UInt64 = 14_695_981_039_346_656_037
+        for component in [UInt64(bitPattern: key.start), UInt64(bitPattern: key.end),
+                          UInt64(displayed.count), isMetro ? 1 : 0, UInt64(label.hashValue.magnitude)] {
+            fingerprint ^= component
+            fingerprint &*= 1_099_511_628_211
+        }
+        return EstimatedRouteLine(
+            id: "estimated:\(key.start):\(key.end)", coordinates: displayed, isMetro: isMetro,
+            label: label, labelCoordinate: midpoint(of: displayed), fingerprint: fingerprint)
+    }
+
+    private nonisolated static func minutes(_ seconds: TimeInterval) -> Int {
+        max(1, Int((seconds / 60).rounded()))
+    }
+
+    private nonisolated static func midpoint(of coordinates: [CLLocationCoordinate2D]) -> CLLocationCoordinate2D {
+        guard coordinates.count >= 2 else { return coordinates.first ?? CLLocationCoordinate2D() }
+        var lengths: [Double] = []
+        var total = 0.0
+        for (a, b) in zip(coordinates, coordinates.dropFirst()) {
+            let length = GeoMath.distanceMeters(from: (a.latitude, a.longitude), to: (b.latitude, b.longitude))
+            lengths.append(length)
+            total += length
+        }
+        var remaining = total / 2
+        for (index, length) in lengths.enumerated() {
+            if remaining <= length, length > 0 {
+                let fraction = remaining / length
+                let a = coordinates[index]
+                let b = coordinates[index + 1]
+                return CLLocationCoordinate2D(
+                    latitude: a.latitude + (b.latitude - a.latitude) * fraction,
+                    longitude: a.longitude + (b.longitude - a.longitude) * fraction)
+            }
+            remaining -= length
+        }
+        return coordinates[coordinates.count / 2]
+    }
+}

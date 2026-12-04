@@ -241,13 +241,17 @@ struct SettingsScreen: View {
 
     @ViewBuilder
     private var mapSection: some View {
-        Section("地图") {
+        Section {
             NavigationLink {
                 MapSourceManagementView()
             } label: {
                 SettingsLabel("自定义地图源", subtitle: "添加或管理自定义地图样式",
                               value: "\(customMapSources.count) 个")
             }
+        } header: {
+            Text("地图")
+        } footer: {
+            Text("地铁线路 © OpenStreetMap 贡献者")
         }
     }
 
