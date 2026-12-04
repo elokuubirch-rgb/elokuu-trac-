@@ -56,29 +56,7 @@ import Foundation
     }
 
     static func systemSession(onDiagnostic: @escaping DiagnosticObserver) -> (@MainActor () -> Void) {
-        if #available(iOS 18.0, *) {
-            let authorization = CLServiceSession(authorization: .always)
-            let authorizationTask = Task {
-                do {
-                    for try await diagnostic in authorization.diagnostics {
-                        guard !Task.isCancelled else { return }
-                        onDiagnostic("authorizationSession", [
-                            "authorizationDenied": diagnostic.authorizationDenied,
-                            "authorizationDeniedGlobally": diagnostic.authorizationDeniedGlobally,
-                            "authorizationRestricted": diagnostic.authorizationRestricted,
-                            "insufficientlyInUse": diagnostic.insufficientlyInUse,
-                            "serviceSessionRequired": diagnostic.serviceSessionRequired,
-                            "fullAccuracyDenied": diagnostic.fullAccuracyDenied,
-                            "alwaysAuthorizationDenied": diagnostic.alwaysAuthorizationDenied,
-                            "authorizationRequestInProgress": diagnostic.authorizationRequestInProgress])
-                    }
-                } catch { if !Task.isCancelled { onDiagnostic("authorizationDiagnosticsEnded", [:]) } }
-            }
-            return {
-                authorizationTask.cancel()
-                authorization.invalidate()
-            }
-        }
+        onDiagnostic("authorizationSession", ["legacyManagerOnly": true])
         return {}
     }
 }
