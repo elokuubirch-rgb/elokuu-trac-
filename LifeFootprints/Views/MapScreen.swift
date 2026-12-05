@@ -174,6 +174,8 @@ struct MapScreen: View {
     private enum PendingLocationAction { case position, heading }
     @State private var pendingLocationAction: PendingLocationAction?
     @State private var layerMenuVisible = false
+    @State private var trackStyle = TrackStyle.load()
+    @State private var styleSheetVisible = false
     #if DEBUG
     @State private var bodyDiag = MapBodyDiag()
     #endif
@@ -837,6 +839,7 @@ struct MapScreen: View {
                 showDots: showDots,
                 showLines: showLines,
                 showWorkouts: showWorkouts,
+                trackStyle: trackStyle,
                 themeColor: UIColor(theme.color),
                 contentToken: contentToken,
                 renderedTrajectoryRevision: scopeGeometryIsCurrent ? displayedTrajectoryRevision : nil,
@@ -1062,6 +1065,12 @@ struct MapScreen: View {
         .onChange(of: currentDerivedKey) { _, key in
             scheduleDerivedRebuild(key)
         }
+        .onChange(of: trackStyle) { _, style in
+            style.save()
+        }
+        .sheet(isPresented: $styleSheetVisible) {
+            TrackStyleSheet(style: $trackStyle)
+        }
         .fullScreenCover(item: $navigation.locationReviewSession, onDismiss: restoreMapAfterLocationReview) { exploreSession in
             PhotoExploreView(session: exploreSession, theme: theme,
                              onFinishLocationReview: { navigation.finishLocationReview() })
@@ -1267,6 +1276,16 @@ struct MapScreen: View {
             layerRow("运动", selected: showWorkouts) { showWorkouts.toggle() }
             layerRow("照片", selected: showPhotos) { togglePhotos() }
             Divider().overlay(.white.opacity(0.10))
+            Button {
+                layerMenuVisible = false
+                styleSheetVisible = true
+            } label: {
+                HStack { Text("样式"); Spacer(); Image(systemName: "paintpalette") }
+                    .font(.footnote.weight(.medium))
+                    .contentShape(Rectangle())
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
             Button {
                 layerMenuVisible = false
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) {

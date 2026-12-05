@@ -415,10 +415,34 @@ final class MapRenderActivity: @unchecked Sendable {
     }
 }
 
+extension TrackRGB {
+    var uiColor: UIColor { UIColor(red: r, green: g, blue: b, alpha: 1) }
+}
+
+final class TrackStyleBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = TrackStyle()
+
+    var current: TrackStyle {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    @discardableResult
+    func set(_ style: TrackStyle) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let changed = value != style
+        value = style
+        return changed
+    }
+}
+
 final class FootprintDotsRenderer: MKOverlayRenderer {
     private let dotsOverlay: FootprintDotsOverlay
     private let renderActivity: MapRenderActivity
-    var color: UIColor
+    private let styleBox: TrackStyleBox
     private let visibilityLock = NSLock()
     private var dotsVisible = false
 
@@ -427,10 +451,10 @@ final class FootprintDotsRenderer: MKOverlayRenderer {
         return metersPerScreenPoint <= (previouslyVisible ? 3.6 : 3.0)
     }
 
-    init(overlay: FootprintDotsOverlay, color: UIColor,
+    init(overlay: FootprintDotsOverlay, styleBox: TrackStyleBox,
          renderActivity: MapRenderActivity) {
         dotsOverlay = overlay
-        self.color = color
+        self.styleBox = styleBox
         self.renderActivity = renderActivity
         super.init(overlay: overlay)
     }
@@ -439,30 +463,48 @@ final class FootprintDotsRenderer: MKOverlayRenderer {
         guard renderActivity.isActive else { return }
         let metersPerPoint = MKMetersPerMapPointAtLatitude(dotsOverlay.coordinate.latitude)
             / max(Double(zoomScale), Double.leastNonzeroMagnitude)
+        let style = styleBox.current
         visibilityLock.lock()
         dotsVisible = Self.shouldShowDots(metersPerScreenPoint: metersPerPoint,
                                          previouslyVisible: dotsVisible)
-        let visible = dotsVisible
+        let visible = dotsVisible || style.mode == .dots
         visibilityLock.unlock()
         guard visible else { return }
         let expanded = mapRect.insetBy(dx: -16 / Double(zoomScale), dy: -16 / Double(zoomScale))
+        let thinned = style.mode == .dots
+        let cell = Double(Self.thinningCellScreenPoints) / Double(zoomScale)
+        var occupied = Set<Int64>()
         var groups = Array(repeating: [CGPoint](), count: 4)
-        for index in groups.indices {
+        for index in groups.indices.reversed() {
             let candidates = dotsOverlay.mapPoints(
                 frequencyIndex: index, intersecting: expanded)
-            groups[index].reserveCapacity(candidates.count)
+            groups[index].reserveCapacity(min(candidates.count, Self.maximumDotsPerTile))
             for mapPoint in candidates where expanded.contains(mapPoint) {
+                if thinned {
+                    let column = Int64((mapPoint.x / cell).rounded(.down))
+                    let row = Int64((mapPoint.y / cell).rounded(.down))
+                    guard occupied.count < Self.maximumDotsPerTile,
+                          occupied.insert(column &* 1_000_003 &+ row).inserted else { continue }
+                }
                 groups[index].append(point(for: mapPoint))
             }
         }
         let sizes: [CGFloat] = [2.4, 2.6, 2.8, 3.0]
         let opacities: [CGFloat] = [0.62, 0.7, 0.78, 0.86]
+        let sizeScale = CGFloat(style.sizeScale)
+        let alphaScale = CGFloat(style.alphaScale)
+        let color = style.preset.lineColor.uiColor
         for index in groups.indices where !groups[index].isEmpty {
             let points = groups[index]
-            let size = sizes[index] / zoomScale
-            fill(points, radius: size, color: color.withAlphaComponent(opacities[index]), context: context)
+            let size = sizes[index] * sizeScale / zoomScale
+            fill(points, radius: size,
+                 color: color.withAlphaComponent(min(1, opacities[index] * alphaScale)),
+                 context: context)
         }
     }
+
+    static let thinningCellScreenPoints = 2.5
+    static let maximumDotsPerTile = 20_000
 
     private func fill(_ points: [CGPoint], radius: CGFloat, color: UIColor, context: CGContext) {
         context.beginPath()
@@ -1146,6 +1188,7 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
 
     private let routeGroup: GroupedRouteOverlay
     private let themeColor: UIColor
+    private let styleBox: TrackStyleBox
     private let renderActivity: MapRenderActivity
     private let pathCacheLock = NSLock()
     private var levelPaths: [PathKey: CGPath] = [:]
@@ -1153,10 +1196,11 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
     private var lastDiagnosticLevels: [Int: Double] = [:]
     #endif
 
-    init(overlay: GroupedRouteOverlay, themeColor: UIColor,
+    init(overlay: GroupedRouteOverlay, themeColor: UIColor, styleBox: TrackStyleBox,
          renderActivity: MapRenderActivity) {
         routeGroup = overlay
         self.themeColor = themeColor
+        self.styleBox = styleBox
         self.renderActivity = renderActivity
         super.init(overlay: overlay)
     }
@@ -1201,6 +1245,9 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
         let mapPadding = 16 / max(Double(zoomScale), Double.leastNonzeroMagnitude)
         let visibleRect = mapRect.insetBy(dx: -mapPadding, dy: -mapPadding)
         let routeIndices = routeGroup.routeIndices(intersecting: visibleRect)
+        let trackStyle = styleBox.current
+        let widthScale = CGFloat(trackStyle.sizeScale)
+        let alphaScale = CGFloat(trackStyle.alphaScale)
         #if DEBUG
         PerformanceDiagnostics.count("GroupedRouteRenderer.tileQuery")
         PerformanceDiagnostics.count(
@@ -1236,16 +1283,22 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
                 guard renderActivity.isActive else { return }
                 guard stroke.alpha > 0, stroke.width > 0 else { continue }
                 context.saveGState()
+                let strokeAlpha = min(1, stroke.alpha * alphaScale)
                 let color: UIColor
                 switch stroke.tone {
                 case .casing:
-                    color = UIColor.black.withAlphaComponent(stroke.alpha)
+                    color = UIColor.black.withAlphaComponent(strokeAlpha)
                 case .glow, .theme:
-                    color = TrackPalette.color(for: entry.style.accent, theme: themeColor)
-                        .withAlphaComponent(stroke.alpha)
+                    let base: UIColor
+                    switch entry.style.accent {
+                    case .theme: base = themeColor
+                    case .history: base = trackStyle.preset.lineColor.uiColor
+                    case .today: base = trackStyle.preset.today.uiColor
+                    }
+                    color = base.withAlphaComponent(strokeAlpha)
                 }
                 context.setLineWidth(
-                    (stroke.width / 2) * contentScaleFactor
+                    (stroke.width * widthScale / 2) * contentScaleFactor
                         / max(CGFloat(zoomScale), CGFloat.leastNonzeroMagnitude))
                 context.setLineCap(.round)
                 context.setLineJoin(.round)
@@ -1260,6 +1313,139 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
             "GroupedRouteRenderer.draw",
             milliseconds: (CACurrentMediaTime() - drawStarted) * 1_000)
         #endif
+    }
+}
+
+enum TrackCoverageKind: Equatable {
+    case heatmap, fog
+}
+
+final class TrackCoverageOverlay: NSObject, MKOverlay {
+    let kind: TrackCoverageKind
+    let coordinate = CLLocationCoordinate2D(latitude: 0, longitude: 0)
+    let boundingMapRect = MKMapRect.world
+    fileprivate let routes: GroupedRouteOverlay
+    fileprivate let dots: FootprintDotsOverlay
+
+    fileprivate init(kind: TrackCoverageKind, routes: GroupedRouteOverlay,
+                     dots: FootprintDotsOverlay) {
+        self.kind = kind
+        self.routes = routes
+        self.dots = dots
+        super.init()
+    }
+
+    fileprivate func polylines(in rect: MKMapRect, zoomScale: MKZoomScale,
+                               convert: (MKMapPoint) -> CGPoint) -> [[CGPoint]] {
+        routes.routeIndices(intersecting: rect).map { index in
+            routes.entries[index].geometry.level(for: zoomScale).points.map(convert)
+        }
+    }
+
+    fileprivate func dotPoints(in rect: MKMapRect, convert: (MKMapPoint) -> CGPoint) -> [CGPoint] {
+        var result: [CGPoint] = []
+        for index in 0..<4 {
+            for mapPoint in dots.mapPoints(frequencyIndex: index, intersecting: rect)
+            where rect.contains(mapPoint) {
+                result.append(convert(mapPoint))
+            }
+        }
+        return result
+    }
+}
+
+final class TrackHeatRenderer: MKOverlayRenderer {
+    private let coverage: TrackCoverageOverlay
+    private let styleBox: TrackStyleBox
+    private let renderActivity: MapRenderActivity
+    private let tableLock = NSLock()
+    private var tablePresetID = ""
+    private var table: [UInt8] = []
+
+    init(overlay: TrackCoverageOverlay, styleBox: TrackStyleBox, renderActivity: MapRenderActivity) {
+        coverage = overlay
+        self.styleBox = styleBox
+        self.renderActivity = renderActivity
+        super.init(overlay: overlay)
+    }
+
+    private func lookupTable(for preset: TrackColorPreset) -> [UInt8] {
+        tableLock.lock()
+        defer { tableLock.unlock() }
+        if tablePresetID != preset.id {
+            table = TrackHeatRaster.lookupTable(stops: preset.heatStops)
+            tablePresetID = preset.id
+        }
+        return table
+    }
+
+    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+        guard renderActivity.isActive else { return }
+        let style = styleBox.current
+        let scale = Double(max(zoomScale, CGFloat.leastNonzeroMagnitude))
+        let radius = CGFloat(8 + 20 * style.size)
+        let width = max(1, Int((mapRect.width * scale).rounded()))
+        let height = max(1, Int((mapRect.height * scale).rounded()))
+        guard width <= 1_024, height <= 1_024 else { return }
+        let padded = mapRect.insetBy(dx: -Double(radius) / scale, dy: -Double(radius) / scale)
+        let tileRect = rect(for: mapRect)
+        let toPixel: (MKMapPoint) -> CGPoint = { [self] mapPoint in
+            let p = point(for: mapPoint)
+            return CGPoint(x: (p.x - tileRect.minX) * CGFloat(scale),
+                           y: (p.y - tileRect.minY) * CGFloat(scale))
+        }
+        let pixelBounds = CGRect(x: -radius, y: -radius, width: CGFloat(width) + radius * 2,
+                                 height: CGFloat(height) + radius * 2)
+        var samples = coverage.dotPoints(in: padded, convert: toPixel)
+        let spacing = max(1, radius * 0.5)
+        for line in coverage.polylines(in: padded, zoomScale: zoomScale, convert: toPixel) {
+            guard renderActivity.isActive else { return }
+            TrackHeatRaster.samples(polyline: line, spacing: spacing, within: pixelBounds, into: &samples)
+        }
+        guard !samples.isEmpty, renderActivity.isActive,
+              let image = TrackHeatRaster.render(
+                points: samples, width: width, height: height, radius: radius,
+                table: lookupTable(for: style.preset)) else { return }
+        context.saveGState()
+        context.setAlpha(CGFloat(style.coverageAlpha))
+        context.translateBy(x: tileRect.minX, y: tileRect.maxY)
+        context.scaleBy(x: 1, y: -1)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: tileRect.width, height: tileRect.height))
+        context.restoreGState()
+    }
+}
+
+final class TrackFogRenderer: MKOverlayRenderer {
+    static let clearMeters = 60.0
+    static let minimumClearScreenPoints = 6.0
+
+    private let coverage: TrackCoverageOverlay
+    private let styleBox: TrackStyleBox
+    private let renderActivity: MapRenderActivity
+
+    init(overlay: TrackCoverageOverlay, styleBox: TrackStyleBox, renderActivity: MapRenderActivity) {
+        coverage = overlay
+        self.styleBox = styleBox
+        self.renderActivity = renderActivity
+        super.init(overlay: overlay)
+    }
+
+    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+        guard renderActivity.isActive else { return }
+        let style = styleBox.current
+        let scale = Double(max(zoomScale, CGFloat.leastNonzeroMagnitude))
+        let latitude = MKMapPoint(x: mapRect.midX, y: mapRect.midY).coordinate.latitude
+        let clearWidth = max(
+            Self.clearMeters * style.sizeScale * MKMapPointsPerMeterAtLatitude(latitude),
+            Self.minimumClearScreenPoints / scale)
+        let padded = mapRect.insetBy(dx: -clearWidth, dy: -clearWidth)
+        let convert: (MKMapPoint) -> CGPoint = { [self] in point(for: $0) }
+        let lines = coverage.polylines(in: padded, zoomScale: zoomScale, convert: convert)
+        guard renderActivity.isActive else { return }
+        let dots = coverage.dotPoints(in: padded, convert: convert)
+        let fog = style.preset.fog.uiColor.withAlphaComponent(CGFloat(style.coverageAlpha))
+        TrackFogRaster.paint(in: context, rect: rect(for: mapRect), fogColor: fog.cgColor,
+                             polylines: lines, dots: dots, clearWidth: CGFloat(clearWidth))
     }
 }
 
@@ -1329,6 +1515,7 @@ struct FootprintMapView: UIViewRepresentable {
     var showDots: Bool
     var showLines: Bool
     var showWorkouts: Bool
+    var trackStyle = TrackStyle()
     var themeColor: UIColor
     var contentToken: Int
     var renderedTrajectoryRevision: Int? = nil
@@ -1348,6 +1535,17 @@ struct FootprintMapView: UIViewRepresentable {
     var calibrationLocations: [MapLocationObservation] = []
     var calibrationEnabled = false
     var onNativeSystemChanged: (CoordinateReferenceSystem) -> Void = { _ in }
+
+    fileprivate var dotsActive: Bool { showDots && trackStyle.mode.drawsDots }
+    fileprivate var linesActive: Bool { showLines && trackStyle.mode.drawsLines }
+    fileprivate var workoutsActive: Bool { showWorkouts && trackStyle.mode.drawsLines }
+    fileprivate var coverageKind: TrackCoverageKind? {
+        switch trackStyle.mode {
+        case .heatmap: .heatmap
+        case .fog: .fog
+        case .dots, .lines: nil
+        }
+    }
 
     fileprivate var usesNativeBasemap: Bool {
         !mapType.hasPrefix("custom:") && mapType != "topographic"
@@ -1468,6 +1666,7 @@ struct FootprintMapView: UIViewRepresentable {
         }
         #endif
         c.parent = self
+        let styleChanged = c.styleBox.set(trackStyle)
         if c.lastPresentationSystem != presentationSystem {
             let previousSystem = c.lastPresentationSystem
             let center = mapView.centerCoordinate
@@ -1536,22 +1735,24 @@ struct FootprintMapView: UIViewRepresentable {
             }
         }
 
-        c.updateEstimatedRoutes(on: mapView, routes: estimatedRoutes, visible: showLines)
+        c.updateEstimatedRoutes(on: mapView, routes: estimatedRoutes, visible: linesActive)
         c.updateStableLocation(
             on: mapView, coordinate: stableLocation.map(displayedCoordinate))
         c.calibrateNativeSystem(on: mapView)
 
         if contentToken != c.lastContentToken {
             c.lastContentToken = contentToken
-            c.lastShowDots = showDots
-            c.lastShowLines = showLines
-            c.lastShowWorkouts = showWorkouts
+            c.lastShowDots = dotsActive
+            c.lastShowLines = linesActive
+            c.lastShowWorkouts = workoutsActive
+            c.lastCoverageSignature = coverageSignature
             c.lastShowPhotos = showPhotos
             let expectedToken = contentToken
             let historyCoordinates = liveHistoryCoordinates
             reconcileRoutePresentation(on: mapView, context: c) { [weak mapView, weak c] in
                 guard let mapView, let c, c.lastContentToken == expectedToken else { return }
                 replaceDotsOverlay(on: mapView, context: c)
+                replaceCoverageOverlay(on: mapView, context: c)
                 c.committedLiveHistoryCoordinates = historyCoordinates
                 c.updateLiveTrack(on: mapView)
                 replacePhotoAnnotations(on: mapView, context: c)
@@ -1573,23 +1774,29 @@ struct FootprintMapView: UIViewRepresentable {
                 }
             }
         } else {
-            if showDots != c.lastShowDots {
-                c.lastShowDots = showDots
+            if dotsActive != c.lastShowDots {
+                c.lastShowDots = dotsActive
                 replaceDotsOverlay(on: mapView, context: c)
             }
-            if showLines != c.lastShowLines {
-                c.lastShowLines = showLines
-                setHistoricalLinesVisible(showLines, on: mapView, context: c)
+            if linesActive != c.lastShowLines {
+                c.lastShowLines = linesActive
+                setHistoricalLinesVisible(linesActive, on: mapView, context: c)
             }
-            if showWorkouts != c.lastShowWorkouts {
-                c.lastShowWorkouts = showWorkouts
-                setWorkoutLinesVisible(showWorkouts, on: mapView, context: c)
+            if workoutsActive != c.lastShowWorkouts {
+                c.lastShowWorkouts = workoutsActive
+                setWorkoutLinesVisible(workoutsActive, on: mapView, context: c)
+            }
+            if coverageSignature != c.lastCoverageSignature {
+                c.lastCoverageSignature = coverageSignature
+                replaceCoverageOverlay(on: mapView, context: c)
             }
             if showPhotos != c.lastShowPhotos {
                 c.lastShowPhotos = showPhotos
                 replacePhotoAnnotations(on: mapView, context: c)
             }
         }
+
+        if styleChanged { c.restyleOverlays(on: mapView) }
 
         let mapConfigurationKey = [mapType, globeMode ? "globe" : "flat",
                                    customSource?.id.uuidString ?? "missing",
@@ -1668,7 +1875,7 @@ struct FootprintMapView: UIViewRepresentable {
             mapView.removeOverlay(old)
             c.dotsOverlay = nil
         }
-        guard showDots, !dots.isEmpty else { return }
+        guard dotsActive, !dots.isEmpty else { return }
         let overlay = FootprintDotsOverlay(dots: dots)
         c.dotsOverlay = overlay
         #if DEBUG
@@ -1676,6 +1883,34 @@ struct FootprintMapView: UIViewRepresentable {
         c.diagnosticMutationCount += 1
         #endif
         mapView.addOverlay(overlay, level: .aboveLabels)
+    }
+
+    fileprivate var coverageSignature: [Int] {
+        [coverageKind.map { $0 == .heatmap ? 1 : 2 } ?? 0,
+         showDots ? 1 : 0, showLines ? 1 : 0, showWorkouts ? 1 : 0]
+    }
+
+    private func replaceCoverageOverlay(on mapView: MKMapView, context c: MapCoordinator) {
+        if let old = c.coverageOverlay {
+            mapView.removeOverlay(old)
+            c.coverageOverlay = nil
+        }
+        guard let kind = coverageKind else { return }
+        var entries: [GroupedRouteEntry] = []
+        func append(_ lines: [RouteLine]) {
+            for route in lines {
+                entries.append(GroupedRouteEntry(
+                    state: MapRoutePresentationState(id: route.id, fingerprint: route.contentFingerprint),
+                    geometry: route.renderGeometry, style: .today))
+            }
+        }
+        if showLines { append(routes) }
+        if showWorkouts { append(workoutRoutes) }
+        let overlay = TrackCoverageOverlay(
+            kind: kind, routes: GroupedRouteOverlay(entries: entries, tag: 0),
+            dots: FootprintDotsOverlay(dots: showDots ? dots : []))
+        c.coverageOverlay = overlay
+        mapView.addOverlay(overlay, level: .aboveRoads)
     }
 
     private func replacePhotoAnnotations(on mapView: MKMapView, context c: MapCoordinator) {
@@ -1743,7 +1978,7 @@ struct FootprintMapView: UIViewRepresentable {
                 state: MapRoutePresentationState(
                     id: route.id,
                     fingerprint: presentationFingerprint(route: route, style: style)),
-                geometry: route.renderGeometry, style: style, visible: showLines))
+                geometry: route.renderGeometry, style: style, visible: linesActive))
         }
         for route in workoutRoutes {
             let base = route.isToday ? ProfessionalLineStyle.today
@@ -1754,7 +1989,7 @@ struct FootprintMapView: UIViewRepresentable {
                 state: MapRoutePresentationState(
                     id: route.id,
                     fingerprint: presentationFingerprint(route: route, style: style)),
-                geometry: route.renderGeometry, style: style, visible: showWorkouts))
+                geometry: route.renderGeometry, style: style, visible: workoutsActive))
         }
         return result
     }
@@ -2123,6 +2358,9 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
     var routePresentationGeneration = 0
     var routePresentationTask: Task<Void, Never>?
     var dotsOverlay: FootprintDotsOverlay?
+    var coverageOverlay: TrackCoverageOverlay?
+    var lastCoverageSignature: [Int] = []
+    let styleBox = TrackStyleBox()
     private var estimatedOverlays: [EstimatedRoutePolyline] = []
     private var estimatedAnnotations: [EstimatedRouteLabelAnnotation] = []
     private var estimatedSignature: UInt64 = 0
@@ -2278,7 +2516,8 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
             #endif
         }
         liveTrackPresentation?.update(snapshot, system: parent.presentationSystem,
-            color: TrackPalette.today, showDots: parent.showDots, showLines: parent.showLines,
+            color: parent.trackStyle.preset.today.uiColor,
+            showDots: parent.dotsActive, showLines: parent.linesActive,
             reduceMotion: parent.reduceMotion || UIAccessibility.isReduceMotionEnabled,
             convert: parent.displayedCoordinate)
     }
@@ -2494,6 +2733,32 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         calibrateNativeSystem(on: mapView, nativeLocation: userLocation.location)
     }
 
+    func applyEstimatedStyle(to renderer: MKPolylineRenderer, for estimated: EstimatedRoutePolyline) {
+        let track = styleBox.current
+        let style = estimated.isToday ? ProfessionalLineStyle.today
+            : ProfessionalLineStyle.history(freq: 2)
+        let base = estimated.isToday ? track.preset.today.uiColor : track.preset.lineColor.uiColor
+        renderer.strokeColor = base.withAlphaComponent(
+            min(1, style.core.alpha * (estimated.isMetro ? 1 : 0.8) * CGFloat(track.alphaScale)))
+        renderer.lineWidth = TrackPalette.screenWidth(style.core.width) * CGFloat(track.sizeScale)
+        if !estimated.isMetro {
+            renderer.lineDashPattern = [0.01, NSNumber(value: Double(renderer.lineWidth) * 2.4)]
+        }
+    }
+
+    func restyleOverlays(on mapView: MKMapView) {
+        for overlay in mapView.overlays {
+            if let estimated = overlay as? EstimatedRoutePolyline {
+                if let renderer = mapView.renderer(for: estimated) as? MKPolylineRenderer {
+                    applyEstimatedStyle(to: renderer, for: estimated)
+                }
+            } else if overlay is FootprintDotsOverlay || overlay is GroupedRouteOverlay
+                        || overlay is TrackCoverageOverlay {
+                mapView.renderer(for: overlay)?.setNeedsDisplay()
+            }
+        }
+    }
+
     func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
         if let presentation = liveTrackPresentation, overlay === presentation.overlay {
             return presentation.renderer
@@ -2506,21 +2771,23 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         }
         if let dots = overlay as? FootprintDotsOverlay {
             return FootprintDotsRenderer(
-                overlay: dots, color: TrackPalette.history,
-                renderActivity: renderActivity)
+                overlay: dots, styleBox: styleBox, renderActivity: renderActivity)
+        }
+        if let coverage = overlay as? TrackCoverageOverlay {
+            switch coverage.kind {
+            case .heatmap:
+                return TrackHeatRenderer(overlay: coverage, styleBox: styleBox,
+                                         renderActivity: renderActivity)
+            case .fog:
+                return TrackFogRenderer(overlay: coverage, styleBox: styleBox,
+                                        renderActivity: renderActivity)
+            }
         }
         if let estimated = overlay as? EstimatedRoutePolyline {
-            let style = estimated.isToday ? ProfessionalLineStyle.today
-                : ProfessionalLineStyle.history(freq: 2)
             let renderer = MKPolylineRenderer(polyline: estimated)
-            renderer.strokeColor = TrackPalette.color(for: style.accent, theme: parent.themeColor)
-                .withAlphaComponent(style.core.alpha * (estimated.isMetro ? 1 : 0.8))
-            renderer.lineWidth = TrackPalette.screenWidth(style.core.width)
             renderer.lineCap = .round
             renderer.lineJoin = .round
-            if !estimated.isMetro {
-                renderer.lineDashPattern = [0.01, NSNumber(value: Double(renderer.lineWidth) * 2.4)]
-            }
+            applyEstimatedStyle(to: renderer, for: estimated)
             return renderer
         }
         if let routeGroup = overlay as? GroupedRouteOverlay {
@@ -2528,14 +2795,14 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
             PerformanceDiagnostics.count("GroupedRouteRenderer.create")
             #endif
             let renderer = GroupedRouteRenderer(
-                overlay: routeGroup, themeColor: parent.themeColor,
+                overlay: routeGroup, themeColor: parent.themeColor, styleBox: styleBox,
                 renderActivity: renderActivity)
             if pendingRouteGroupOverlayIDs.contains(ObjectIdentifier(overlay)) {
                 renderer.alpha = 0
             } else if routeGroup.tag == 0 {
-                renderer.alpha = parent.showLines ? 1 : 0
+                renderer.alpha = parent.linesActive ? 1 : 0
             } else if routeGroup.tag == 3 {
-                renderer.alpha = parent.showWorkouts ? 1 : 0
+                renderer.alpha = parent.workoutsActive ? 1 : 0
             }
             return renderer
         }

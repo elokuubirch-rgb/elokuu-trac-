@@ -430,3 +430,20 @@
 "正在加载历史记录" = "Chargement de l’historique";
 
 "正在加载当天轨迹" = "Chargement des trajets du jour";
+
+"样式" = "Style";
+"渲染模式" = "Mode de rendu";
+"点阵" = "Points";
+"连线" = "Lignes";
+"热图" = "Carte thermique";
+"迷雾" = "Brouillard";
+"颜色" = "Couleur";
+"大小/不透明度" = "Taille / Opacité";
+"薰衣草" = "Lavande";
+"极光" = "Aurore";
+"柿子橙" = "Kaki";
+"黄金" = "Or";
+"冰川蓝" = "Bleu glacier";
+"樱花粉" = "Cerisier";
+"森林绿" = "Forêt";
+"墨黑" = "Encre";

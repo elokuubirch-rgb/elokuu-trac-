@@ -430,3 +430,20 @@
 "正在加载历史记录" = "Loading history";
 
 "正在加载当天轨迹" = "Loading this day’s routes";
+
+"样式" = "Style";
+"渲染模式" = "Render Mode";
+"点阵" = "Dots";
+"连线" = "Lines";
+"热图" = "Heatmap";
+"迷雾" = "Fog";
+"颜色" = "Color";
+"大小/不透明度" = "Size / Opacity";
+"薰衣草" = "Lavender";
+"极光" = "Aurora";
+"柿子橙" = "Persimmon";
+"黄金" = "Gold";
+"冰川蓝" = "Glacier";
+"樱花粉" = "Sakura";
+"森林绿" = "Forest";
+"墨黑" = "Ink";
