@@ -2247,13 +2247,8 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
             polyline.isToday = route.isToday
             return polyline
         }
-        estimatedAnnotations = desired.map { route in
-            let annotation = EstimatedRouteLabelAnnotation(coordinate: route.labelCoordinate)
-            annotation.title = route.label
-            return annotation
-        }
+        estimatedAnnotations = []
         if !estimatedOverlays.isEmpty { mapView.addOverlays(estimatedOverlays, level: .aboveLabels) }
-        if !estimatedAnnotations.isEmpty { mapView.addAnnotations(estimatedAnnotations) }
     }
 
     func tag(of overlay: MKOverlay) -> Int {
