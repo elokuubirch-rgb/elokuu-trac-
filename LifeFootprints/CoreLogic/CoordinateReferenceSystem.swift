@@ -56,6 +56,12 @@ public enum CoordinateTransform {
         (111.1, 18.7), (110.2, 17.9), (109.0, 18.2)
     ]
 
+    private static let hongKongMacauOutline: [(lon: Double, lat: Double)] = [
+        (113.50, 22.08), (113.62, 22.08), (113.80, 22.15), (113.82, 22.13), (114.05, 22.13),
+        (114.45, 22.14), (114.50, 22.40), (114.45, 22.58), (114.05, 22.53), (113.82, 22.42),
+        (113.62, 22.24), (113.50, 22.20)
+    ]
+
     private static func contains(_ outline: [(lon: Double, lat: Double)],
                                  latitude: Double, longitude: Double) -> Bool {
         var inside = false
@@ -78,6 +84,7 @@ public enum CoordinateTransform {
                 && latitude >= 0.8293 && latitude <= 55.8271 else { return false }
         return contains(mainlandOutline, latitude: latitude, longitude: longitude)
             || contains(hainanOutline, latitude: latitude, longitude: longitude)
+            || contains(hongKongMacauOutline, latitude: latitude, longitude: longitude)
     }
 
     public static func wgs84ToGcj02(latitude: Double,

@@ -59,8 +59,13 @@ struct ReviewTabView: View {
     @State private var moreGeneration = 0
     @State private var loadingMore = false
     @State private var openNextWhenLoaded = false
+    @State private var spares: [ReviewOverviewGroup] = []
+    @State private var seenIDs: Set<String> = []
+    @State private var visitCompleted = false
+    @State private var sideRefreshPending: Bool?
+    @State private var sideRefreshTask: Task<Void, Never>?
 
-    private static let maximumKeptGroups = 30
+    private static let spareTarget = 3
 
     private var pendingGroups: [ReviewOverviewGroup] { groups.filter { !$0.completed } }
 
@@ -323,6 +328,7 @@ struct ReviewTabView: View {
             currentGroupIndex = nil
             saveSession()
             loadPreviewImages()
+            fillSparesIfNeeded()
             if mode == requestedMode, openedGroupID == requestedGroupID { onReady?() }
         })
     }
@@ -376,8 +382,8 @@ struct ReviewTabView: View {
         openedGroupID = group.id
         onImmersiveChanged(true)
         withAnimation(.easeOut(duration: reduceMotion ? 0.14 : 0.20)) { mode = .group(group.id) }
-        preloadNextGroup(after: group.id)
-        loadMoreGroupsIfNeeded()
+        fillSparesIfNeeded()
+        preloadFirstSpare()
     }
 
     #if DEBUG
@@ -402,36 +408,38 @@ struct ReviewTabView: View {
 
     private func advanceToNextGroup() {
         if let opened = openedGroupID, let idx = groups.firstIndex(where: { $0.id == opened }) {
-            groups[idx].completed = true
-            saveSession()
+            seenIDs.formUnion(groups[idx].photoIDs)
+            groups.remove(at: idx)
         }
-        guard !openNextPendingGroup() else { return }
+        visitCompleted = true
+        saveSession()
+        guard !openRandomSpare() else { return }
         openNextWhenLoaded = true
-        if !loadingMore { loadMoreGroups() }
+        fillSparesIfNeeded()
     }
 
     @discardableResult
-    private func openNextPendingGroup() -> Bool {
-        guard case .group = mode,
-              let next = groups.first(where: { !$0.completed && !$0.photoIDs.isEmpty }) else { return false }
+    private func openRandomSpare() -> Bool {
+        guard case .group = mode, !spares.isEmpty else { return false }
+        let next = spares.removeFirst()
+        groups.insert(next, at: 0)
         present(next)
         return true
     }
 
-    private func loadMoreGroupsIfNeeded() {
-        let remaining = groups.filter { !$0.completed && $0.id != openedGroupID }.count
-        guard remaining == 0, !loadingMore, !sessionLoading else { return }
-        loadMoreGroups()
+    private func fillSparesIfNeeded() {
+        guard spares.count < Self.spareTarget, !loadingMore else { return }
+        loadSpares()
     }
 
-    private func loadMoreGroups() {
+    private func loadSpares() {
         guard let token = LocalImportCoordinator.shared.capture() else { return }
         moreGeneration += 1
         let generation = moreGeneration
         loadingMore = true
         let container = context.container
         let filter = mediaFilter
-        let exclude = Set(groups.flatMap(\.photoIDs))
+        let exclude = Set(groups.flatMap(\.photoIDs)).union(spares.flatMap(\.photoIDs)).union(seenIDs)
         let history = ReviewHistoryStore.history()
         let recentInterval = reviewRecentDedupEnabled ? ReviewHistoryStore.recentDedupInterval : nil
         let size = reviewGroupSize
@@ -444,30 +452,29 @@ struct ReviewTabView: View {
             guard generation == moreGeneration else { return }
             loadingMore = false
             guard LocalImportCoordinator.shared.isCurrent(token), let loaded else {
-                finishWaitingForMore()
+                finishWaitingForSpares()
                 return
             }
             candidateCount = loaded.candidateIDs.count
-            let known = Set(groups.map(\.id))
+            let known = Set(groups.map(\.id)).union(spares.map(\.id))
             let fresh = loaded.groups.filter { !known.contains($0.id) }
-            var kept = groups
-            while kept.count + fresh.count > Self.maximumKeptGroups,
-                  let old = kept.firstIndex(where: { $0.completed && $0.id != openedGroupID }) {
-                kept.remove(at: old)
-            }
-            groups = kept + fresh
-            currentGroupIndex = openedGroupID.flatMap { id in groups.firstIndex(where: { $0.id == id }) }
-            saveSession()
+            spares.append(contentsOf: fresh.prefix(max(0, Self.spareTarget - spares.count)))
             loadPreviewImages()
-            if let opened = openedGroupID { preloadNextGroup(after: opened) }
-            finishWaitingForMore()
+            preloadFirstSpare()
+            finishWaitingForSpares()
         })
     }
 
-    private func finishWaitingForMore() {
-        guard openNextWhenLoaded else { return }
-        openNextWhenLoaded = false
-        if !openNextPendingGroup() { returnToOverview() }
+    private func finishWaitingForSpares() {
+        if openNextWhenLoaded {
+            openNextWhenLoaded = false
+            if !openRandomSpare() { returnToOverview() }
+            return
+        }
+        if let keepCenter = sideRefreshPending {
+            sideRefreshPending = nil
+            applySideRefresh(keepCenter: keepCenter)
+        }
     }
 
     private func cancelLoadingMore() {
@@ -475,10 +482,14 @@ struct ReviewTabView: View {
         moreLoader.cancel()
         loadingMore = false
         openNextWhenLoaded = false
+        sideRefreshPending = nil
+        sideRefreshTask?.cancel()
+        sideRefreshTask = nil
+        spares.removeAll()
     }
 
-    private func preloadNextGroup(after id: String) {
-        guard let next = groups.first(where: { !$0.completed && $0.id != id }) else { return }
+    private func preloadFirstSpare() {
+        guard let next = spares.first else { return }
         let nextIDs = Array(next.photoIDs.prefix(3))
         guard !nextIDs.isEmpty else { return }
         Task.detached(priority: .utility) {
@@ -491,11 +502,60 @@ struct ReviewTabView: View {
 
     private func returnToOverview() {
         openNextWhenLoaded = false
+        let openedID = openedGroupID
+        let refreshSides = visitCompleted
+        visitCompleted = false
+        var pending = groups.filter { !$0.completed }
+        if let openedID, let index = pending.firstIndex(where: { $0.id == openedID }) {
+            pending.insert(pending.remove(at: index), at: 0)
+        }
+        let keepCenter = openedID != nil && pending.first?.id == openedID
+        groups = pending
+        currentGroupIndex = nil
+        saveSession()
         withAnimation(.easeOut(duration: reduceMotion ? 0.14 : 0.20)) { mode = .overview }
         openedGroupID = nil
         session = nil
         onImmersiveChanged(false)
-        prepareSessionIfNeeded()
+        guard refreshSides else {
+            prepareSessionIfNeeded()
+            return
+        }
+        if groups.isEmpty, !spares.isEmpty {
+            applySideRefresh(keepCenter: false)
+            return
+        }
+        sideRefreshTask?.cancel()
+        sideRefreshTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(reduceMotion ? 120 : 340))
+            guard !Task.isCancelled, case .overview = mode else { return }
+            applySideRefresh(keepCenter: keepCenter)
+        }
+    }
+
+    private func applySideRefresh(keepCenter: Bool) {
+        guard case .overview = mode else { return }
+        let keep = keepCenter ? Array(groups.prefix(1)) : []
+        let needed = 3 - keep.count
+        guard spares.count >= needed || !loadingMore else {
+            sideRefreshPending = keepCenter
+            return
+        }
+        guard !spares.isEmpty else {
+            if groups.isEmpty { prepareSessionIfNeeded() } else { sideRefreshPending = keepCenter; fillSparesIfNeeded() }
+            return
+        }
+        let fresh = Array(spares.prefix(needed))
+        spares.removeFirst(fresh.count)
+        let replaced = groups.dropFirst(keep.count)
+        let filler = Array(replaced.prefix(max(0, needed - fresh.count)))
+        let animation: Animation = reduceMotion
+            ? .easeOut(duration: 0.18)
+            : .spring(response: 0.5, dampingFraction: 0.86)
+        withAnimation(animation) { groups = keep + fresh + filler }
+        saveSession()
+        loadPreviewImages()
+        fillSparesIfNeeded()
     }
 
     private func selectFilter(_ filter: ReviewMediaFilter) {
@@ -512,12 +572,13 @@ struct ReviewTabView: View {
 
     private func loadPreviewImages() {
         guard scenePhase == .active, isActive else { return }
-        let records = PhotoStore.records(ids: pendingGroups.prefix(4).compactMap { $0.photoIDs.first }, in: context)
+        let shown = Array(pendingGroups.prefix(3)) + spares
+        let records = PhotoStore.records(ids: shown.compactMap { $0.photoIDs.first }, in: context)
         overviewLoadGeneration += 1
         let generation = overviewLoadGeneration
         let recordsByID = Dictionary(records.map { ($0.localIdentifier, $0.thumbnailPath) },
                                      uniquingKeysWith: { first, _ in first })
-        let missing: [(id: String, path: String?)] = pendingGroups.prefix(4).compactMap { group in
+        let missing: [(id: String, path: String?)] = shown.compactMap { group in
             guard let id = group.photoIDs.first, let path = recordsByID[id] else { return nil }
             return (id, path)
         }.filter { previewImages[$0.id] == nil }

@@ -1746,7 +1746,10 @@ struct FootprintMapView: UIViewRepresentable {
                 geometry: route.renderGeometry, style: style, visible: showLines))
         }
         for route in workoutRoutes {
-            let style = ProfessionalLineStyle.workoutOverview
+            let base = route.isToday ? ProfessionalLineStyle.today
+                : ProfessionalLineStyle.history(freq: 3)
+            let style = ProfessionalLineStyle(tag: 3, casing: base.casing, glow: base.glow,
+                                              core: base.core, accent: base.accent)
             result.append(DesiredRoutePresentation(
                 state: MapRoutePresentationState(
                     id: route.id,
