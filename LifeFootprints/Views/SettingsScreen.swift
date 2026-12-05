@@ -114,6 +114,9 @@ struct SettingsScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: .mapSourcesChanged)) { _ in
             customMapSources = MapSourceStore.load()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .regionDataChanged)) { _ in
+            customMapSources = MapSourceStore.load()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .localDataReset)) { _ in
             csvImport = nil
         }
@@ -254,6 +257,8 @@ struct SettingsScreen: View {
         }
     }
 
+    private var regionCityCount: Int { RegionCatalog.shared.snapshot().cities.count }
+
     @ViewBuilder
     private var mapSection: some View {
         Section {
@@ -262,6 +267,12 @@ struct SettingsScreen: View {
             } label: {
                 SettingsLabel("自定义地图源", subtitle: "添加或管理自定义地图样式",
                               value: "\(customMapSources.count) 个")
+            }
+            NavigationLink {
+                RegionDataView()
+            } label: {
+                SettingsLabel("城市数据", subtitle: "下载所在城市的地铁、隧道与路口数据",
+                              value: "\(regionCityCount) 个")
             }
         } header: {
             Text("地图")

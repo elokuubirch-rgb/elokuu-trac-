@@ -453,3 +453,9 @@
 "系统低电量模式中，已暂时回到省电" = "Low Power Mode is on. Saving battery for now.";
 "GPS 一直工作，不休眠，最高精度" = "GPS always on, no sleep, best accuracy";
 "地铁、隧道与路口数据 © OpenStreetMap 贡献者" = "Metro, tunnel and intersection data © OpenStreetMap contributors";
+"城市数据" = "City Data";
+"下载所在城市的地铁、隧道与路口数据" = "Download metro, tunnel and intersection data for your city";
+"暂无城市数据" = "No city data yet";
+"检查更新" = "Check for Updates";
+"已是最新" = "Up to date";
+"无法连接，稍后再试" = "Could not connect. Try again later.";

@@ -732,6 +732,7 @@ check(MapSourceInputParser.parse(genericIframe)?.urlTemplate ==
 runRecordedActivityContinuityChecks()
 runTrackStyleChecks()
 runMotionTunnelChecks()
+runRegionDataChecks()
 
 if failed == 0 {
     print("\n✅ ALL TESTS PASSED (\(passed) checks)")

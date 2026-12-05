@@ -26,7 +26,8 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
                                diagnostics: .shared,
                                activitySession: RecordingLocationSession(defaults: .standard, diagnostics: .shared),
                                geofence: SystemStopGeofence(),
-                               motion: .shared)
+                               motion: .shared,
+                               regionData: .shared)
     }()
 
     private let manager: LocationManaging
@@ -56,6 +57,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     private var relaunchWakePending = false
     private var lastGoodFix: (latitude: Double, longitude: Double)?
     private let motion: MotionActivityService?
+    private let regionData: RegionDataService?
     private var lastFastSpeedAt: TimeInterval?
     private var lastSleepBeganAt: TimeInterval?
     private var lastStopToleranceKey = ""
@@ -162,6 +164,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
          activitySession: RecordingLocationSession? = nil,
          geofence: StopGeofenceMonitoring? = nil,
          motion: MotionActivityService? = nil,
+         regionData: RegionDataService? = nil,
          sleepConfiguration: StationarySleepConfiguration = .init(),
          wallClock: @escaping () -> TimeInterval = { Date().timeIntervalSince1970 }) {
         self.manager = manager
@@ -181,6 +184,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         self.appIsActive = appIsActive ?? (UIApplication.shared.applicationState == .active)
         self.geofence = geofence
         self.motion = motion
+        self.regionData = regionData
         self.sleepConfiguration = sleepConfiguration
         self.wallClock = wallClock
         backgroundEnabled = defaults.bool(forKey: "bgFootprints")
@@ -268,6 +272,8 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             sleepGeneration += 1
             wakeFromSleep(.foreground)
             motion?.refresh()
+            noteRegion(latitude: latestStandardSample?.latitude ?? location?.coordinate.latitude,
+                       longitude: latestStandardSample?.longitude ?? location?.coordinate.longitude, force: true)
         }
         if changed { recording?.recordEvent(active ? .foreground : .background) }
         if !active, changed {
@@ -776,6 +782,9 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             }
         }
         noteUndergroundMovementEvidence(in: samples)
+        if source == .standard, isBackgroundLocationEnabled || appIsActive, let fix = advancingStandardFixes.last {
+            noteRegion(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude, force: false)
+        }
         for sample in samples { process(sample, wantsDisplay: appIsActive && source == .standard) }
         scheduleContinuityCheck()
         recordRuntimeDiagnostic(source == .standard ? "standardReceipt" : "wakeupReceipt")
@@ -1275,6 +1284,11 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         }
     }
 
+    private func noteRegion(latitude: Double?, longitude: Double?, force: Bool) {
+        guard let regionData, let latitude, let longitude else { return }
+        regionData.noteLocation(latitude: latitude, longitude: longitude, force: force)
+    }
+
     private func motionChanged(_ kind: MotionActivityKind) {
         backgroundPolicy.noteActivity(kind)
         guard geofence != nil, isBackgroundLocationEnabled, sleepPolicy.phase == .awake else { return }
@@ -1286,7 +1300,8 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         let now = wallClock()
         let sample = latestStandardSample
         let distance = sample.flatMap {
-            TrafficSignalStore.shared.current()?.nearestDistance(lat: $0.latitude, lon: $0.longitude)
+            RegionAssets.shared.signals.value(latitude: $0.latitude, longitude: $0.longitude, waitForRegion: false)?
+                .nearestDistance(lat: $0.latitude, lon: $0.longitude)
         }
         let decision = StopTolerancePolicy.decide(
             StopToleranceInput(now: now, intervals: motion?.intervals(now: now) ?? [],

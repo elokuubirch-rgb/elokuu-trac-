@@ -453,3 +453,9 @@
 "系统低电量模式中，已暂时回到省电" = "Mode économie d’énergie actif. Économie temporaire.";
 "GPS 一直工作，不休眠，最高精度" = "GPS toujours actif, sans veille, précision maximale";
 "地铁、隧道与路口数据 © OpenStreetMap 贡献者" = "Données métro, tunnels et carrefours © contributeurs OpenStreetMap";
+"城市数据" = "Données des villes";
+"下载所在城市的地铁、隧道与路口数据" = "Télécharger les données métro, tunnels et carrefours de votre ville";
+"暂无城市数据" = "Aucune donnée de ville";
+"检查更新" = "Rechercher des mises à jour";
+"已是最新" = "À jour";
+"无法连接，稍后再试" = "Connexion impossible. Réessayez plus tard.";

@@ -1197,6 +1197,12 @@ struct MapScreen: View {
             cancelPendingLocationAction()
             applyNavigationHighlight()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .regionDataChanged)) { _ in
+            derivedKey = DerivedKey(reloadVersion: -1, monthIndex: -1, monthCount: -1, scope: displayTimeScope,
+                                    snapshotCount: -1, showLines: showLines, showWorkouts: showWorkouts,
+                                    presentationSystem: mapPresentationSystem, roadMatchVersion: -1)
+            scheduleDerivedRebuild(currentDerivedKey)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .mapSourcesChanged)) { _ in
             let loadedSources = MapSourceStore.load()
             customMapSources = loadedSources

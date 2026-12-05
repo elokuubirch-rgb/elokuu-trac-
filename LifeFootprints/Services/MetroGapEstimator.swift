@@ -11,27 +11,6 @@ struct EstimatedRouteLine: Identifiable {
     let fingerprint: UInt64
 }
 
-final class MetroNetworkStore: @unchecked Sendable {
-    static let shared = MetroNetworkStore()
-
-    private let lock = NSLock()
-    private var loaded = false
-    private var network: MetroNetwork?
-
-    func current() -> MetroNetwork? {
-        lock.lock()
-        defer { lock.unlock() }
-        if !loaded {
-            loaded = true
-            if let url = Bundle.main.url(forResource: "metro-shenzhen", withExtension: "json"),
-               let data = try? Data(contentsOf: url) {
-                network = MetroNetwork(data: data)
-            }
-        }
-        return network
-    }
-}
-
 enum MetroGapEstimator {
     private enum Outcome {
         case metro(MetroTrip)
@@ -57,6 +36,12 @@ enum MetroGapEstimator {
             return values[key]
         }
 
+        func removeAll() {
+            lock.lock()
+            defer { lock.unlock() }
+            values.removeAll()
+        }
+
         func store(_ outcome: Outcome, for key: GapKey) {
             lock.lock()
             defer { lock.unlock() }
@@ -66,6 +51,8 @@ enum MetroGapEstimator {
     }
 
     private static let cache = OutcomeCache()
+
+    nonisolated static func clearCache() { cache.removeAll() }
     private static let maximumGapsPerPass = 400
 
     nonisolated static func estimate(
@@ -118,10 +105,10 @@ enum MetroGapEstimator {
                                             intervals: [MotionActivityInterval]) -> Outcome {
         if let cached = cache.value(for: key) { return cached }
         let outcome: Outcome
-        if let network = MetroNetworkStore.shared.current(),
+        if let network = RegionAssets.shared.metro.value(latitude: from.latitude, longitude: from.longitude),
            let trip = MetroTripInference.infer(network: network, from: from, to: to) {
             outcome = .metro(trip)
-        } else if let network = TunnelNetworkStore.shared.current(),
+        } else if let network = RegionAssets.shared.tunnels.value(latitude: from.latitude, longitude: from.longitude),
                   let crossing = TunnelGapInference.infer(
                     network: network,
                     from: GapFix(latitude: from.latitude, longitude: from.longitude, time: from.time),
