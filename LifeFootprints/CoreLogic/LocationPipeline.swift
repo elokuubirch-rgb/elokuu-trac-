@@ -515,6 +515,7 @@ public struct BackgroundTrackingPolicy: Sendable {
     private(set) var state: BackgroundTrackingState = .lowPower
     private var precisionBurstUntil: Date?
     private var travelMode: BackgroundTravelMode = .unknown
+    private var activityHint: BackgroundTravelMode?
     private var fastEvidenceCount = 0
     private var slowEvidenceCount = 0
     private var lastMotion: MotionState?
@@ -538,7 +539,16 @@ public struct BackgroundTrackingPolicy: Sendable {
             state = .stationary
         } else { state = .lowPower }
         updateTravelMode(speed: speed, motion: motion)
+        if let activityHint { travelMode = activityHint }
         return Self.directive(for: state, travelMode: travelMode)
+    }
+
+    public mutating func noteActivity(_ kind: MotionActivityKind?) {
+        switch kind {
+        case .automotive: activityHint = .automotive
+        case .walking, .running, .cycling: activityHint = .pedestrian
+        default: activityHint = nil
+        }
     }
 
     public mutating func resume(now: Date, appIsActive: Bool) -> BackgroundSamplingDirective {

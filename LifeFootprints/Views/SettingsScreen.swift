@@ -266,7 +266,7 @@ struct SettingsScreen: View {
         } header: {
             Text("地图")
         } footer: {
-            Text("地铁线路 © OpenStreetMap 贡献者")
+            Text("地铁、隧道与路口数据 © OpenStreetMap 贡献者")
         }
     }
 

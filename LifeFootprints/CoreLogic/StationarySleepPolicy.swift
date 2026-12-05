@@ -27,6 +27,7 @@ public struct StationarySleepPolicy: Equatable, Codable, Sendable {
     public private(set) var lastWakeStopID: Int?
     public private(set) var movementEvidenceAt: TimeInterval?
     public var configuration = StationarySleepConfiguration()
+    public var dwellOverride: TimeInterval?
 
     private enum CodingKeys: String, CodingKey {
         case phase, stationarySince, probeDeadline, stopID, lastWakeAt, lastWakeStopID
@@ -85,7 +86,7 @@ public struct StationarySleepPolicy: Equatable, Codable, Sendable {
         switch phase {
         case .awake:
             return stationarySince.map {
-                max($0 + configuration.stationaryDwell,
+                max($0 + (dwellOverride ?? configuration.stationaryDwell),
                     movementEvidenceAt.map { $0 + configuration.movementEvidenceWindow } ?? 0)
             }
         case .probing: return probeDeadline

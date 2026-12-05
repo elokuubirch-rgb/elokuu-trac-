@@ -1450,7 +1450,7 @@ final class TrackFogRenderer: MKOverlayRenderer {
 }
 
 final class EstimatedRoutePolyline: MKPolyline {
-    var isMetro = false
+    var isSolid = false
     var isToday = false
 }
 
@@ -2502,7 +2502,7 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         estimatedOverlays = desired.map { route in
             var coordinates = route.coordinates
             let polyline = EstimatedRoutePolyline(coordinates: &coordinates, count: coordinates.count)
-            polyline.isMetro = route.isMetro
+            polyline.isSolid = route.isSolid
             polyline.isToday = route.isToday
             return polyline
         }
@@ -2757,9 +2757,9 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
             : ProfessionalLineStyle.history(freq: 2)
         let base = estimated.isToday ? track.preset.today.uiColor : track.preset.lineColor.uiColor
         renderer.strokeColor = base.withAlphaComponent(
-            min(1, style.core.alpha * (estimated.isMetro ? 1 : 0.8) * CGFloat(track.alphaScale)))
+            min(1, style.core.alpha * (estimated.isSolid ? 1 : 0.8) * CGFloat(track.alphaScale)))
         renderer.lineWidth = TrackPalette.screenWidth(style.core.width) * CGFloat(track.sizeScale)
-        if !estimated.isMetro {
+        if !estimated.isSolid {
             renderer.lineDashPattern = [0.01, NSNumber(value: Double(renderer.lineWidth) * 2.4)]
         }
     }

@@ -416,6 +416,7 @@
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "用于读取你的锻炼路线（Apple Watch / iPhone 记录的运动），把运动轨迹融入足迹地图。";
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "允许 Trace 在你没有打开 App 时继续记录重要的位置变化，让个人足迹保持连续。";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Trace 使用你的位置在地图上显示当前位置，并记录你的个人足迹。";
+				INFOPLIST_KEY_NSMotionUsageDescription = "用来判断你在走路、骑车还是坐车，让轨迹更准。";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "用于读取照片生成足迹地图，并在你确认后从系统照片库删除所选照片。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -456,6 +457,7 @@
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "用于读取你的锻炼路线（Apple Watch / iPhone 记录的运动），把运动轨迹融入足迹地图。";
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "允许 Trace 在你没有打开 App 时继续记录重要的位置变化，让个人足迹保持连续。";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Trace 使用你的位置在地图上显示当前位置，并记录你的个人足迹。";
+				INFOPLIST_KEY_NSMotionUsageDescription = "用来判断你在走路、骑车还是坐车，让轨迹更准。";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "用于读取照片生成足迹地图，并在你确认后从系统照片库删除所选照片。";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;

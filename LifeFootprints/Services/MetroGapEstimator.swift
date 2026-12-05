@@ -4,7 +4,7 @@ import CoreLocation
 struct EstimatedRouteLine: Identifiable {
     let id: String
     let coordinates: [CLLocationCoordinate2D]
-    let isMetro: Bool
+    let isSolid: Bool
     var isToday = false
     let label: String
     let labelCoordinate: CLLocationCoordinate2D
@@ -35,6 +35,8 @@ final class MetroNetworkStore: @unchecked Sendable {
 enum MetroGapEstimator {
     private enum Outcome {
         case metro(MetroTrip)
+        case tunnel(TunnelCrossing)
+        case departure
         case connector
         case none
     }
@@ -64,7 +66,7 @@ enum MetroGapEstimator {
     }
 
     private static let cache = OutcomeCache()
-    private static let maximumGapsPerPass = 200
+    private static let maximumGapsPerPass = 400
 
     nonisolated static func estimate(
         snapshots: [FootprintSnapshot],
@@ -78,15 +80,16 @@ enum MetroGapEstimator {
             guard includes(snapshot), !MapLayerSemantics.isIsolatedRecordingEvent(snapshot) else { continue }
             if let previous {
                 let gap = snapshot.t.timeIntervalSince(previous.t)
-                if gap >= MetroTripInference.minimumGap, gap <= MetroTripInference.maximumGap,
+                if gap >= TunnelGapInference.minimumGap,
                    GeoMath.distanceMeters(from: (previous.lat, previous.lon),
-                                          to: (snapshot.lat, snapshot.lon)) > MetroTripInference.connectorMinimumDistance {
+                                          to: (snapshot.lat, snapshot.lon)) >= TunnelGapInference.minimumStraightDistance {
                     gaps.append((previous, snapshot))
                 }
             }
             previous = snapshot
         }
         guard !gaps.isEmpty else { return [] }
+        let intervals = MotionIntervalStore.shared.intervals()
         var lines: [EstimatedRouteLine] = []
         for (offset, gap) in gaps.suffix(maximumGapsPerPass).enumerated() {
             if offset.isMultiple(of: 8) { try Task.checkCancellation() }
@@ -95,7 +98,13 @@ enum MetroGapEstimator {
             let to = MetroFix(latitude: gap.to.lat, longitude: gap.to.lon,
                               time: gap.to.t.timeIntervalSince1970)
             let key = GapKey(start: Int64(from.time.rounded()), end: Int64(to.time.rounded()))
-            let outcome = resolve(key: key, from: from, to: to)
+            var outcome = resolve(key: key, from: from, to: to, intervals: intervals)
+            if case .none = outcome,
+               DepartureGapInference.infer(from: GapFix(latitude: from.latitude, longitude: from.longitude, time: from.time),
+                                           to: GapFix(latitude: to.latitude, longitude: to.longitude, time: to.time),
+                                           intervals: intervals) != nil {
+                outcome = .departure
+            }
             if let line = line(for: outcome, key: key, from: from, to: to,
                                presentationSystem: presentationSystem) {
                 lines.append(line)
@@ -104,19 +113,38 @@ enum MetroGapEstimator {
         return lines
     }
 
-    private nonisolated static func resolve(key: GapKey, from: MetroFix, to: MetroFix) -> Outcome {
+    private nonisolated static func resolve(key: GapKey, from: MetroFix, to: MetroFix,
+                                            intervals: [MotionActivityInterval]) -> Outcome {
         if let cached = cache.value(for: key) { return cached }
         let outcome: Outcome
         if let network = MetroNetworkStore.shared.current(),
            let trip = MetroTripInference.infer(network: network, from: from, to: to) {
             outcome = .metro(trip)
+        } else if let network = TunnelNetworkStore.shared.current(),
+                  let crossing = TunnelGapInference.infer(
+                    network: network,
+                    from: GapFix(latitude: from.latitude, longitude: from.longitude, time: from.time),
+                    to: GapFix(latitude: to.latitude, longitude: to.longitude, time: to.time),
+                    mode: travelMode(from: from.time, to: to.time, intervals: intervals)) {
+            outcome = .tunnel(crossing)
         } else if MetroTripInference.isPlausibleConnector(from: from, to: to) {
             outcome = .connector
         } else {
             outcome = .none
         }
+        if case .none = outcome { return outcome }
         cache.store(outcome, for: key)
         return outcome
+    }
+
+    private nonisolated static func travelMode(from: TimeInterval, to: TimeInterval,
+                                               intervals: [MotionActivityInterval]) -> GapTravelMode {
+        var seconds: [MotionActivityKind: TimeInterval] = [:]
+        for interval in intervals where interval.kind.isMovement {
+            let overlap = min(interval.end, to) - max(interval.start, from)
+            if overlap > 0 { seconds[interval.kind, default: 0] += overlap }
+        }
+        return seconds.max(by: { $0.value < $1.value }).map { GapTravelMode($0.key) } ?? .unknown
     }
 
     private nonisolated static func line(
@@ -124,15 +152,24 @@ enum MetroGapEstimator {
         presentationSystem: CoordinateReferenceSystem
     ) -> EstimatedRouteLine? {
         let canonical: [MetroCoordinate]
-        let isMetro: Bool
+        let isSolid: Bool
         let label: String
         switch outcome {
         case .none:
             return nil
+        case .departure:
+            canonical = [MetroCoordinate(latitude: from.latitude, longitude: from.longitude),
+                         MetroCoordinate(latitude: to.latitude, longitude: to.longitude)]
+            isSolid = false
+            label = ""
+        case .tunnel(let crossing):
+            canonical = crossing.coordinates
+            isSolid = true
+            label = crossing.name
         case .connector:
             canonical = [MetroCoordinate(latitude: from.latitude, longitude: from.longitude),
                          MetroCoordinate(latitude: to.latitude, longitude: to.longitude)]
-            isMetro = false
+            isSolid = false
             label = "估算 · \(minutes(to.time - from.time)) 分钟"
         case .metro(let trip):
             var merged: [MetroCoordinate] = []
@@ -144,7 +181,7 @@ enum MetroGapEstimator {
             canonical = [MetroCoordinate(latitude: from.latitude, longitude: from.longitude)]
                 + merged
                 + [MetroCoordinate(latitude: to.latitude, longitude: to.longitude)]
-            isMetro = true
+            isSolid = true
             label = "\(trip.lineNames.joined(separator: " → ")) · \(trip.stationsPassed) 站 · \(minutes(trip.durationSeconds)) 分钟"
         }
         let displayed = canonical.map { coordinate -> CLLocationCoordinate2D in
@@ -155,12 +192,12 @@ enum MetroGapEstimator {
         }
         var fingerprint: UInt64 = 14_695_981_039_346_656_037
         for component in [UInt64(bitPattern: key.start), UInt64(bitPattern: key.end),
-                          UInt64(displayed.count), isMetro ? 1 : 0, UInt64(label.hashValue.magnitude)] {
+                          UInt64(displayed.count), isSolid ? 1 : 0, UInt64(label.hashValue.magnitude)] {
             fingerprint ^= component
             fingerprint &*= 1_099_511_628_211
         }
         var line = EstimatedRouteLine(
-            id: "estimated:\(key.start):\(key.end)", coordinates: displayed, isMetro: isMetro,
+            id: "estimated:\(key.start):\(key.end)", coordinates: displayed, isSolid: isSolid,
             label: label, labelCoordinate: midpoint(of: displayed), fingerprint: fingerprint)
         line.isToday = Date(timeIntervalSince1970: TimeInterval(key.end))
             >= Calendar.current.startOfDay(for: Date())

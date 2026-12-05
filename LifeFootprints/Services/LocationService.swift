@@ -25,7 +25,8 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         return LocationService(wakeupManager: CLLocationManager(), recording: RecordingServices.coordinator,
                                diagnostics: .shared,
                                activitySession: RecordingLocationSession(defaults: .standard, diagnostics: .shared),
-                               geofence: SystemStopGeofence())
+                               geofence: SystemStopGeofence(),
+                               motion: .shared)
     }()
 
     private let manager: LocationManaging
@@ -54,6 +55,10 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     private var sleepArming = false
     private var relaunchWakePending = false
     private var lastGoodFix: (latitude: Double, longitude: Double)?
+    private let motion: MotionActivityService?
+    private var lastFastSpeedAt: TimeInterval?
+    private var lastSleepBeganAt: TimeInterval?
+    private var lastStopToleranceKey = ""
     private var geofenceHeld = true
     private static let sleepPolicyKey = "recordingSleepPolicyV1"
     private static let intentKey = "recordingIntentV1"
@@ -156,6 +161,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
          diagnostics: RecordingDiagnostics? = nil,
          activitySession: RecordingLocationSession? = nil,
          geofence: StopGeofenceMonitoring? = nil,
+         motion: MotionActivityService? = nil,
          sleepConfiguration: StationarySleepConfiguration = .init(),
          wallClock: @escaping () -> TimeInterval = { Date().timeIntervalSince1970 }) {
         self.manager = manager
@@ -174,6 +180,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             ? ModernLocationAdapter() : ModernLocationAdapter(sessionFactory: { {} }))
         self.appIsActive = appIsActive ?? (UIApplication.shared.applicationState == .active)
         self.geofence = geofence
+        self.motion = motion
         self.sleepConfiguration = sleepConfiguration
         self.wallClock = wallClock
         backgroundEnabled = defaults.bool(forKey: "bgFootprints")
@@ -216,6 +223,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         relaunchWakePending = sleepPolicy.isSleeping
         geofence?.onExit = { [weak self] in self?.wakeFromSleep(.geofenceExit) }
         geofence?.start()
+        motion?.onChange = { [weak self] kind in self?.motionChanged(kind) }
         powerStateObserver = NotificationCenter.default.addObserver(
             forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.powerStateChanged() }
@@ -259,6 +267,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             serviceDenied = false
             sleepGeneration += 1
             wakeFromSleep(.foreground)
+            motion?.refresh()
         }
         if changed { recording?.recordEvent(active ? .foreground : .background) }
         if !active, changed {
@@ -287,6 +296,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         activitySession?.reconcile(recordingEnabled: backgroundEnabled,
             authorized: authorization == .authorizedAlways && locationServicesAvailable && !serviceDenied,
             appIsActive: appIsActive)
+        motion?.reconcile(recordingEnabled: isBackgroundLocationEnabled, appIsActive: appIsActive)
         manager.showsBackgroundLocationIndicator = isBackgroundLocationEnabled
         defer {
             executionMonitor?.setEnabled(isBackgroundLocationEnabled)
@@ -694,6 +704,10 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             restoreStandardStreamIfSilent(reason: .wakeup)
         }
         lastLocationCallbackAt = Date()
+        if locations.contains(where: { $0.speed >= StopTolerancePolicy.fastSpeed && $0.horizontalAccuracy >= 0
+            && $0.horizontalAccuracy <= 50 }) {
+            lastFastSpeedAt = wallClock()
+        }
         if let previous = lastStandardMeasurementAt,
            previous.timeIntervalSince(receiptDate) > configuration.futureTimestampTolerance {
             lastStandardMeasurementAt = nil
@@ -1168,6 +1182,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         diagnostics?.record("sleepWake", labels: ["event": "wake", "source": source.rawValue])
         geofenceHeld = true
         if wasSleeping {
+            motion?.refresh(from: Date(timeIntervalSince1970: lastSleepBeganAt ?? wallClock() - 12 * 3600))
             let origin: LocationSampleSource = source == .visit ? .visit : .significantChange
             apply(backgroundPolicy.observe(source: origin, motion: nil, now: Date(), appIsActive: appIsActive))
         }
@@ -1177,6 +1192,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
 
     private func evaluateSleep() {
         guard geofence != nil, isBackgroundLocationEnabled, !sleepArming else { return }
+        refreshStopTolerance()
         guard !highPerformanceActive else {
             sleepTask?.cancel()
             sleepTask = nil
@@ -1199,6 +1215,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     private func scheduleSleepCheck() {
         sleepTask?.cancel()
         sleepTask = nil
+        refreshStopTolerance()
         guard geofence != nil, let deadline = sleepPolicy.nextDeadline(appIsActive: appIsActive) else { return }
         let delay = max(0.01, deadline - wallClock())
         sleepTask = Task { [weak self] in
@@ -1241,6 +1258,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
                 return
             }
             self.sleepPolicy.sleep()
+            self.lastSleepBeganAt = self.wallClock()
             self.geofenceHeld = true
             self.persistSleepPolicy()
             let now = Date()
@@ -1255,6 +1273,38 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             self.trackingState = .stationary
             self.recordRuntimeDiagnostic("sleep", force: true)
         }
+    }
+
+    private func motionChanged(_ kind: MotionActivityKind) {
+        backgroundPolicy.noteActivity(kind)
+        guard geofence != nil, isBackgroundLocationEnabled, sleepPolicy.phase == .awake else { return }
+        scheduleSleepCheck()
+    }
+
+    private func refreshStopTolerance() {
+        guard sleepPolicy.phase == .awake else { return }
+        let now = wallClock()
+        let sample = latestStandardSample
+        let distance = sample.flatMap {
+            TrafficSignalStore.shared.current()?.nearestDistance(lat: $0.latitude, lon: $0.longitude)
+        }
+        let decision = StopTolerancePolicy.decide(
+            StopToleranceInput(now: now, intervals: motion?.intervals(now: now) ?? [],
+                               lastFastSpeedAt: lastFastSpeedAt, accuracy: sample?.horizontalAccuracy ?? 0,
+                               signalDistance: distance),
+            normal: sleepConfiguration.stationaryDwell)
+        sleepPolicy.dwellOverride = decision.dwell == sleepConfiguration.stationaryDwell ? nil : decision.dwell
+        let key = "\(decision.dwell)|\(decision.mode.rawValue)|\(decision.reason)"
+        guard key != lastStopToleranceKey else { return }
+        let quiet = decision.mode == .none && lastStopToleranceKey.isEmpty
+        lastStopToleranceKey = key
+        guard !quiet else { return }
+        var values = ["dwellSeconds": decision.dwell]
+        if let distance { values["signalDistanceMeters"] = distance }
+        if let accuracy = sample?.horizontalAccuracy, accuracy >= 0 { values["accuracyMeters"] = accuracy }
+        diagnostics?.record("stopTolerance", values: values,
+            labels: ["mode": decision.mode.rawValue, "reason": decision.reason,
+                     "motion": motion?.currentKind.rawValue ?? "none"])
     }
 
     private func resetSleep() {
