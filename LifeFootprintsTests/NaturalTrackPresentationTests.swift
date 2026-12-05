@@ -4,10 +4,10 @@ import MapKit
 
 final class NaturalTrackPresentationTests: XCTestCase {
     func testZoomedInShowsDotsAndZoomedOutHidesDotsWithHysteresis() {
-        XCTAssertTrue(FootprintDotsRenderer.shouldShowDots(metersPerScreenPoint: 0.3, previouslyVisible: false))
-        XCTAssertFalse(FootprintDotsRenderer.shouldShowDots(metersPerScreenPoint: 1, previouslyVisible: true))
-        XCTAssertFalse(FootprintDotsRenderer.shouldShowDots(metersPerScreenPoint: 0.7, previouslyVisible: false))
-        XCTAssertTrue(FootprintDotsRenderer.shouldShowDots(metersPerScreenPoint: 0.7, previouslyVisible: true))
+        XCTAssertTrue(FootprintDotsRenderer.shouldShowDots(metersPerScreenPoint: 2, previouslyVisible: false))
+        XCTAssertFalse(FootprintDotsRenderer.shouldShowDots(metersPerScreenPoint: 4, previouslyVisible: true))
+        XCTAssertFalse(FootprintDotsRenderer.shouldShowDots(metersPerScreenPoint: 3.3, previouslyVisible: false))
+        XCTAssertTrue(FootprintDotsRenderer.shouldShowDots(metersPerScreenPoint: 3.3, previouslyVisible: true))
         XCTAssertFalse(FootprintDotsRenderer.shouldShowDots(metersPerScreenPoint: .nan, previouslyVisible: true))
     }
     func testDisplayedTrackUsesCurvesThroughMeasuredAnchors() throws {

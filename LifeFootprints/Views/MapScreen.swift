@@ -8,6 +8,7 @@ struct RouteLine: Identifiable {
     let freq: Int
     let isWorkout: Bool
     let renderGeometry: ZoomAwareRouteGeometry
+    var isToday = false
 
     let contentFingerprint: UInt64
 
@@ -616,6 +617,7 @@ struct MapScreen: View {
             buckets[key, default: 0] += 1
         }
         var lines: [RouteLine] = []
+        let startOfToday = Calendar.current.startOfDay(for: Date())
         var roadAttachedPointIDs = Set<String>()
         var currentCoordinates: [CLLocationCoordinate2D] = []
         var currentFrequencySum = 0
@@ -652,9 +654,11 @@ struct MapScreen: View {
             } else {
                 renderCoordinates = currentCoordinates
             }
-            lines.append(RouteLine(coords: renderCoordinates, freq: avg,
-                                   isWorkout: workout, stableID: stableID,
-                                   usesPersistentLODCache: usesPersistentLODCache))
+            var line = RouteLine(coords: renderCoordinates, freq: avg,
+                                 isWorkout: workout, stableID: stableID,
+                                 usesPersistentLODCache: usesPersistentLODCache)
+            line.isToday = (prev?.t ?? first.t) >= startOfToday
+            lines.append(line)
             currentCoordinates = []
             currentFrequencySum = 0
             currentPointIDs = []
@@ -718,10 +722,12 @@ struct MapScreen: View {
                 return CLLocationCoordinate2D(
                     latitude: value.latitude, longitude: value.longitude)
             }
-            return RouteLine(
+            var line = RouteLine(
                 coords: displayed, freq: 1, isWorkout: false,
                 stableID: bridge.id,
                 usesPersistentLODCache: usesPersistentLODCache)
+            line.isToday = bridge.endTime >= Calendar.current.startOfDay(for: Date())
+            return line
         }
     }
 

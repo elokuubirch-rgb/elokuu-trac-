@@ -424,7 +424,7 @@ final class FootprintDotsRenderer: MKOverlayRenderer {
 
     static func shouldShowDots(metersPerScreenPoint: Double, previouslyVisible: Bool) -> Bool {
         guard metersPerScreenPoint.isFinite, metersPerScreenPoint > 0 else { return false }
-        return metersPerScreenPoint <= (previouslyVisible ? 0.75 : 0.6)
+        return metersPerScreenPoint <= (previouslyVisible ? 3.6 : 3.0)
     }
 
     init(overlay: FootprintDotsOverlay, color: UIColor,
@@ -455,8 +455,8 @@ final class FootprintDotsRenderer: MKOverlayRenderer {
                 groups[index].append(point(for: mapPoint))
             }
         }
-        let sizes: [CGFloat] = [3.2, 3.6, 4, 4.4]
-        let opacities: [CGFloat] = [0.72, 0.78, 0.84, 0.88]
+        let sizes: [CGFloat] = [2.4, 2.6, 2.8, 3.0]
+        let opacities: [CGFloat] = [0.62, 0.7, 0.78, 0.86]
         for index in groups.indices where !groups[index].isEmpty {
             let points = groups[index]
             let size = sizes[index] / zoomScale
@@ -485,11 +485,49 @@ struct MapLineStrokeStyle: Equatable {
     }
 }
 
+enum TrackPalette {
+    static let history = UIColor(red: 0.53, green: 0.49, blue: 0.91, alpha: 1)
+    static let today = UIColor(red: 0.98, green: 0.66, blue: 0.15, alpha: 1)
+
+    static func color(for accent: ProfessionalLineStyle.Accent, theme: UIColor) -> UIColor {
+        switch accent {
+        case .theme: theme
+        case .history: history
+        case .today: today
+        }
+    }
+
+    static func screenWidth(_ width: CGFloat) -> CGFloat {
+        width / 2 * UIScreen.main.scale
+    }
+}
+
 struct ProfessionalLineStyle: Equatable {
+    enum Accent: Int, Equatable { case theme, history, today }
+
     let tag: Int
     let casing: MapLineStrokeStyle
     let glow: MapLineStrokeStyle
     let core: MapLineStrokeStyle
+    var accent: Accent = .theme
+
+    static func history(freq: Int) -> Self {
+        let width: CGFloat = [1.6, 1.9, 2.2, 2.5][max(0, min(3, freq - 1))]
+        let alpha: CGFloat = [0.55, 0.65, 0.75, 0.85][max(0, min(3, freq - 1))]
+        return Self(
+            tag: 0,
+            casing: MapLineStrokeStyle(alpha: 0, width: width, tone: .casing),
+            glow: MapLineStrokeStyle(alpha: 0.10, width: width + 3, tone: .glow),
+            core: MapLineStrokeStyle(alpha: alpha, width: width, tone: .theme),
+            accent: .history)
+    }
+
+    static let today = Self(
+        tag: 0,
+        casing: MapLineStrokeStyle(alpha: 0, width: 3, tone: .casing),
+        glow: MapLineStrokeStyle(alpha: 0.18, width: 7, tone: .glow),
+        core: MapLineStrokeStyle(alpha: 0.96, width: 3, tone: .theme),
+        accent: .today)
 
     static func make(alpha: CGFloat, width: CGFloat, tag: Int) -> Self {
         Self(
@@ -1011,7 +1049,8 @@ final class ProfessionalPolylineRenderer: MKOverlayPathRenderer {
             case .casing:
                 strokeColor = UIColor.black.withAlphaComponent(stroke.alpha)
             case .glow, .theme:
-                strokeColor = themeColor.withAlphaComponent(stroke.alpha)
+                strokeColor = TrackPalette.color(for: style.accent, theme: themeColor)
+                    .withAlphaComponent(stroke.alpha)
             }
             applyStrokeProperties(to: context, atZoomScale: zoomScale)
             strokePath(routePath, in: context)
@@ -1202,7 +1241,8 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
                 case .casing:
                     color = UIColor.black.withAlphaComponent(stroke.alpha)
                 case .glow, .theme:
-                    color = themeColor.withAlphaComponent(stroke.alpha)
+                    color = TrackPalette.color(for: entry.style.accent, theme: themeColor)
+                        .withAlphaComponent(stroke.alpha)
                 }
                 context.setLineWidth(
                     (stroke.width / 2) * contentScaleFactor
@@ -1225,6 +1265,7 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
 
 final class EstimatedRoutePolyline: MKPolyline {
     var isMetro = false
+    var isToday = false
 }
 
 final class EstimatedRouteLabelAnnotation: NSObject, MKAnnotation {
@@ -1246,11 +1287,15 @@ final class EstimatedRouteLabelView: MKAnnotationView {
         displayPriority = .defaultLow
         collisionMode = .rectangle
         label.font = .systemFont(ofSize: 11, weight: .semibold)
-        label.textColor = .white
+        label.textColor = UIColor.label.withAlphaComponent(0.82)
         label.textAlignment = .center
-        label.backgroundColor = UIColor.black.withAlphaComponent(0.62)
+        label.backgroundColor = UIColor.systemBackground.withAlphaComponent(0.88)
         label.layer.cornerRadius = 9
         label.layer.masksToBounds = true
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.12
+        layer.shadowRadius = 4
+        layer.shadowOffset = CGSize(width: 0, height: 1)
         addSubview(label)
     }
 
@@ -1691,12 +1736,9 @@ struct FootprintMapView: UIViewRepresentable {
     private func desiredRoutePresentations() -> [DesiredRoutePresentation] {
         var result: [DesiredRoutePresentation] = []
         result.reserveCapacity(routes.count + workoutRoutes.count)
-        let last = routes.count - 1
-        for (i, route) in routes.enumerated() {
-            let isLatest = (i == last) && routes.count > 1
-            let alpha = min(lineOpacity(route.freq) + (isLatest ? 0.35 : 0), 1.0)
-            let width = lineWidth(route.freq) + (isLatest ? 1.6 : 0)
-            let style = ProfessionalLineStyle.make(alpha: alpha, width: width, tag: 0)
+        for route in routes {
+            let style = route.isToday ? ProfessionalLineStyle.today
+                : ProfessionalLineStyle.history(freq: route.freq)
             result.append(DesiredRoutePresentation(
                 state: MapRoutePresentationState(
                     id: route.id,
@@ -1759,6 +1801,7 @@ struct FootprintMapView: UIViewRepresentable {
             mix(Double(stroke.alpha).bitPattern)
             mix(Double(stroke.width).bitPattern)
         }
+        mix(UInt64(style.accent.rawValue))
         mix(UInt64(bitPattern: Int64(themeColor.hash)))
         return value
     }
@@ -1904,24 +1947,6 @@ struct FootprintMapView: UIViewRepresentable {
                                            context c: MapCoordinator) {
         for overlay in mapView.overlays where c.tag(of: overlay) == 0 {
             mapView.renderer(for: overlay)?.alpha = visible ? 1 : 0
-        }
-    }
-
-    private func lineOpacity(_ freq: Int) -> CGFloat {
-        switch freq {
-        case 4: return 0.95
-        case 3: return 0.8
-        case 2: return 0.6
-        default: return 0.35
-        }
-    }
-
-    private func lineWidth(_ freq: Int) -> CGFloat {
-        switch freq {
-        case 4: return 3.2
-        case 3: return 2.6
-        case 2: return 2.2
-        default: return 1.6
         }
     }
 }
@@ -2207,6 +2232,8 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         for route in desired {
             signature ^= route.fingerprint
             signature &*= 1_099_511_628_211
+            signature ^= route.isToday ? 0x9E37_79B9 : 0
+            signature &*= 1_099_511_628_211
         }
         signature ^= UInt64(desired.count)
         guard signature != estimatedSignature else { return }
@@ -2217,6 +2244,7 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
             var coordinates = route.coordinates
             let polyline = EstimatedRoutePolyline(coordinates: &coordinates, count: coordinates.count)
             polyline.isMetro = route.isMetro
+            polyline.isToday = route.isToday
             return polyline
         }
         estimatedAnnotations = desired.map { route in
@@ -2252,7 +2280,7 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
             #endif
         }
         liveTrackPresentation?.update(snapshot, system: parent.presentationSystem,
-            color: parent.themeColor, showDots: parent.showDots, showLines: parent.showLines,
+            color: TrackPalette.today, showDots: parent.showDots, showLines: parent.showLines,
             reduceMotion: parent.reduceMotion || UIAccessibility.isReduceMotionEnabled,
             convert: parent.displayedCoordinate)
     }
@@ -2480,16 +2508,21 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         }
         if let dots = overlay as? FootprintDotsOverlay {
             return FootprintDotsRenderer(
-                overlay: dots, color: parent.themeColor,
+                overlay: dots, color: TrackPalette.history,
                 renderActivity: renderActivity)
         }
         if let estimated = overlay as? EstimatedRoutePolyline {
+            let style = estimated.isToday ? ProfessionalLineStyle.today
+                : ProfessionalLineStyle.history(freq: 2)
             let renderer = MKPolylineRenderer(polyline: estimated)
-            renderer.strokeColor = parent.themeColor.withAlphaComponent(estimated.isMetro ? 0.9 : 0.6)
-            renderer.lineWidth = estimated.isMetro ? 3.5 : 2.5
-            renderer.lineCap = .butt
+            renderer.strokeColor = TrackPalette.color(for: style.accent, theme: parent.themeColor)
+                .withAlphaComponent(style.core.alpha * (estimated.isMetro ? 1 : 0.8))
+            renderer.lineWidth = TrackPalette.screenWidth(style.core.width)
+            renderer.lineCap = .round
             renderer.lineJoin = .round
-            renderer.lineDashPattern = estimated.isMetro ? [9, 6] : [3, 7]
+            if !estimated.isMetro {
+                renderer.lineDashPattern = [0.01, NSNumber(value: Double(renderer.lineWidth) * 2.4)]
+            }
             return renderer
         }
         if let routeGroup = overlay as? GroupedRouteOverlay {

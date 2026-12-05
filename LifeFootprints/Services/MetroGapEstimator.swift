@@ -5,6 +5,7 @@ struct EstimatedRouteLine: Identifiable {
     let id: String
     let coordinates: [CLLocationCoordinate2D]
     let isMetro: Bool
+    var isToday = false
     let label: String
     let labelCoordinate: CLLocationCoordinate2D
     let fingerprint: UInt64
@@ -158,9 +159,12 @@ enum MetroGapEstimator {
             fingerprint ^= component
             fingerprint &*= 1_099_511_628_211
         }
-        return EstimatedRouteLine(
+        var line = EstimatedRouteLine(
             id: "estimated:\(key.start):\(key.end)", coordinates: displayed, isMetro: isMetro,
             label: label, labelCoordinate: midpoint(of: displayed), fingerprint: fingerprint)
+        line.isToday = Date(timeIntervalSince1970: TimeInterval(key.end))
+            >= Calendar.current.startOfDay(for: Date())
+        return line
     }
 
     private nonisolated static func minutes(_ seconds: TimeInterval) -> Int {
