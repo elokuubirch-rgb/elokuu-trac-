@@ -1172,8 +1172,8 @@ private struct PhotoSwipeCardStack: View {
         return photoCard(photo, front: true)
             .scaleEffect(cardScale)
             .offset(x: dragX, y: currentY)
-            .gesture(dragGesture)
-            .onLongPressGesture(minimumDuration: 0.28, maximumDistance: 24) {
+            .simultaneousGesture(dragGesture)
+            .onLongPressGesture(minimumDuration: 0.28, maximumDistance: 10) {
                 beginLivePhoto(for: photo, requiresHold: true, muted: false)
             } onPressingChanged: { pressing in
                 livePressHeld = pressing
@@ -1257,14 +1257,14 @@ private struct PhotoSwipeCardStack: View {
     }
 
     private var dragGesture: some Gesture {
-        DragGesture(minimumDistance: 6)
+        DragGesture(minimumDistance: 4, coordinateSpace: .global)
             .onChanged { value in
                 guard !gestureCancelledByResize else { return }
                 guard !isTransitioning else { return }
                 if livePhotoPlaying { pauseLivePhoto() }
                 if horizontalDrag == nil {
                     let t = value.translation
-                    guard abs(t.width) > 8 || abs(t.height) > 8 else { return }
+                    guard abs(t.width) > 6 || abs(t.height) > 6 else { return }
                     horizontalDrag = abs(t.width) >= abs(t.height) * 0.8
                     onUserInteractionBegan()
                 }

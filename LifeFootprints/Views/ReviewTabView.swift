@@ -55,6 +55,14 @@ struct ReviewTabView: View {
     @State private var sessionLoading = false
     @State private var sessionLoader = LatestTaskRunner<ReviewSessionLoader.Result?>()
     @State private var currentGroupIndex: Int? = nil
+    @State private var moreLoader = LatestTaskRunner<ReviewSessionLoader.Result?>()
+    @State private var moreGeneration = 0
+    @State private var loadingMore = false
+    @State private var openNextWhenLoaded = false
+
+    private static let maximumKeptGroups = 30
+
+    private var pendingGroups: [ReviewOverviewGroup] { groups.filter { !$0.completed } }
 
     private static let sessionKey = ReviewSessionPersistence.groupsKey
     private static let sessionIndexKey = ReviewSessionPersistence.currentIndexKey
@@ -136,6 +144,7 @@ struct ReviewTabView: View {
             sessionLoadGeneration += 1
             sessionLoader.cancel()
             sessionLoading = false
+            cancelLoadingMore()
             mode = .overview
             openedGroupID = nil
             currentGroupIndex = nil
@@ -149,6 +158,7 @@ struct ReviewTabView: View {
             overviewLoadGeneration += 1
             sessionLoader.cancel()
             sessionLoading = false
+            cancelLoadingMore()
             previewImages.removeAll()
         }
         .onChange(of: isActive) { _, active in
@@ -174,7 +184,7 @@ struct ReviewTabView: View {
                             if menuPresented { withAnimation(.easeOut(duration: 0.16)) { menuPresented = false } }
                         }
 
-                    ReviewGroupStack(groups: groups, images: previewImages,
+                    ReviewGroupStack(groups: pendingGroups, images: previewImages,
                                      reduceMotion: reduceMotion,
                                      onTap: openGroup)
                         .frame(width: geo.size.width,
@@ -194,7 +204,7 @@ struct ReviewTabView: View {
     }
 
     @ViewBuilder private var overviewBackground: some View {
-        let centerID = groups.indices.contains(1) ? groups[1].photoIDs.first : groups.first?.photoIDs.first
+        let centerID = pendingGroups.first?.photoIDs.first
         if let centerID, let image = previewImages[centerID] {
             Image(uiImage: image).resizable().scaledToFill().scaleEffect(1.18)
                 .blur(radius: 44, opaque: true).overlay(Color.black.opacity(0.58)).ignoresSafeArea()
@@ -254,7 +264,7 @@ struct ReviewTabView: View {
 
     private func prepareSessionIfNeeded() {
         guard scenePhase != .background else { return }
-        guard !sessionLoading else { return }
+        guard !sessionLoading, !loadingMore else { return }
         if groups.isEmpty { restoreSessionIfNeeded() }
         guard needsNewSession else { return }
         buildNewSession()
@@ -353,10 +363,12 @@ struct ReviewTabView: View {
               openedGroupID == nil,
               !group.photoIDs.isEmpty else { return }
         UISelectionFeedbackGenerator().selectionChanged()
-        if let idx = groups.firstIndex(where: { $0.id == group.id }) {
-            currentGroupIndex = idx
-            saveSession()
-        }
+        present(group)
+    }
+
+    private func present(_ group: ReviewOverviewGroup) {
+        currentGroupIndex = groups.firstIndex(where: { $0.id == group.id })
+        saveSession()
         let next = ExploreSession(level: RegionLevel.country, regionName: group.title,
                                   context: context, source: .globalReview)
         next.loadPhotos(ids: group.photoIDs, preservingOrder: true)
@@ -365,6 +377,7 @@ struct ReviewTabView: View {
         onImmersiveChanged(true)
         withAnimation(.easeOut(duration: reduceMotion ? 0.14 : 0.20)) { mode = .group(group.id) }
         preloadNextGroup(after: group.id)
+        loadMoreGroupsIfNeeded()
     }
 
     #if DEBUG
@@ -392,43 +405,81 @@ struct ReviewTabView: View {
             groups[idx].completed = true
             saveSession()
         }
-        guard let idx = currentGroupIndex, idx + 1 < groups.count else {
-            let previousGroupID = openedGroupID
-            buildNewSession {
-                guard case .group = mode, openedGroupID == previousGroupID else { return }
-                if let firstGroup = groups.first, !firstGroup.photoIDs.isEmpty {
-                    currentGroupIndex = 0
-                    saveSession()
-                    let next = ExploreSession(level: RegionLevel.country, regionName: firstGroup.title,
-                                              context: context, source: .globalReview)
-                    next.loadPhotos(ids: firstGroup.photoIDs, preservingOrder: true)
-                    session = next
-                    openedGroupID = firstGroup.id
-                    onImmersiveChanged(true)
-                    withAnimation(.easeOut(duration: reduceMotion ? 0.14 : 0.20)) { mode = .group(firstGroup.id) }
-                    preloadNextGroup(after: firstGroup.id)
-                } else {
-                    returnToOverview()
-                }
+        guard !openNextPendingGroup() else { return }
+        openNextWhenLoaded = true
+        if !loadingMore { loadMoreGroups() }
+    }
+
+    @discardableResult
+    private func openNextPendingGroup() -> Bool {
+        guard case .group = mode,
+              let next = groups.first(where: { !$0.completed && !$0.photoIDs.isEmpty }) else { return false }
+        present(next)
+        return true
+    }
+
+    private func loadMoreGroupsIfNeeded() {
+        let remaining = groups.filter { !$0.completed && $0.id != openedGroupID }.count
+        guard remaining == 0, !loadingMore, !sessionLoading else { return }
+        loadMoreGroups()
+    }
+
+    private func loadMoreGroups() {
+        guard let token = LocalImportCoordinator.shared.capture() else { return }
+        moreGeneration += 1
+        let generation = moreGeneration
+        loadingMore = true
+        let container = context.container
+        let filter = mediaFilter
+        let exclude = Set(groups.flatMap(\.photoIDs))
+        let history = ReviewHistoryStore.history()
+        let recentInterval = reviewRecentDedupEnabled ? ReviewHistoryStore.recentDedupInterval : nil
+        let size = reviewGroupSize
+        let now = Date().timeIntervalSince1970
+        moreLoader.submit(operation: {
+            try? ReviewSessionLoader.load(container: container, filter: filter,
+                history: history, excludeIDs: exclude, recentInterval: recentInterval,
+                groupSize: size, now: now)
+        }, publish: { loaded in
+            guard generation == moreGeneration else { return }
+            loadingMore = false
+            guard LocalImportCoordinator.shared.isCurrent(token), let loaded else {
+                finishWaitingForMore()
+                return
             }
-            return
-        }
-        let nextGroup = groups[idx + 1]
-        currentGroupIndex = idx + 1
-        saveSession()
-        let next = ExploreSession(level: RegionLevel.country, regionName: nextGroup.title,
-                                  context: context, source: .globalReview)
-        next.loadPhotos(ids: nextGroup.photoIDs, preservingOrder: true)
-        session = next
-        openedGroupID = nextGroup.id
-        onImmersiveChanged(true)
-        withAnimation(.easeOut(duration: reduceMotion ? 0.14 : 0.20)) { mode = .group(nextGroup.id) }
-        preloadNextGroup(after: nextGroup.id)
+            candidateCount = loaded.candidateIDs.count
+            let known = Set(groups.map(\.id))
+            let fresh = loaded.groups.filter { !known.contains($0.id) }
+            var kept = groups
+            while kept.count + fresh.count > Self.maximumKeptGroups,
+                  let old = kept.firstIndex(where: { $0.completed && $0.id != openedGroupID }) {
+                kept.remove(at: old)
+            }
+            groups = kept + fresh
+            currentGroupIndex = openedGroupID.flatMap { id in groups.firstIndex(where: { $0.id == id }) }
+            saveSession()
+            loadPreviewImages()
+            if let opened = openedGroupID { preloadNextGroup(after: opened) }
+            finishWaitingForMore()
+        })
+    }
+
+    private func finishWaitingForMore() {
+        guard openNextWhenLoaded else { return }
+        openNextWhenLoaded = false
+        if !openNextPendingGroup() { returnToOverview() }
+    }
+
+    private func cancelLoadingMore() {
+        moreGeneration += 1
+        moreLoader.cancel()
+        loadingMore = false
+        openNextWhenLoaded = false
     }
 
     private func preloadNextGroup(after id: String) {
-        guard let idx = groups.firstIndex(where: { $0.id == id }), idx + 1 < groups.count else { return }
-        let nextIDs = Array(groups[idx + 1].photoIDs.prefix(3))
+        guard let next = groups.first(where: { !$0.completed && $0.id != id }) else { return }
+        let nextIDs = Array(next.photoIDs.prefix(3))
         guard !nextIDs.isEmpty else { return }
         Task.detached(priority: .utility) {
             _ = PhotoThumbnailGenerator.metadata(localIDs: nextIDs)
@@ -439,6 +490,7 @@ struct ReviewTabView: View {
     }
 
     private func returnToOverview() {
+        openNextWhenLoaded = false
         withAnimation(.easeOut(duration: reduceMotion ? 0.14 : 0.20)) { mode = .overview }
         openedGroupID = nil
         session = nil
@@ -450,6 +502,7 @@ struct ReviewTabView: View {
         UISelectionFeedbackGenerator().selectionChanged()
         mediaFilter = filter
         menuPresented = false
+        cancelLoadingMore()
         withAnimation(.easeOut(duration: reduceMotion ? 0.14 : 0.20)) { mode = .overview }
         openedGroupID = nil
         session = nil
@@ -459,12 +512,12 @@ struct ReviewTabView: View {
 
     private func loadPreviewImages() {
         guard scenePhase == .active, isActive else { return }
-        let records = PhotoStore.records(ids: groups.compactMap { $0.photoIDs.first }, in: context)
+        let records = PhotoStore.records(ids: pendingGroups.prefix(4).compactMap { $0.photoIDs.first }, in: context)
         overviewLoadGeneration += 1
         let generation = overviewLoadGeneration
         let recordsByID = Dictionary(records.map { ($0.localIdentifier, $0.thumbnailPath) },
                                      uniquingKeysWith: { first, _ in first })
-        let missing: [(id: String, path: String?)] = groups.compactMap { group in
+        let missing: [(id: String, path: String?)] = pendingGroups.prefix(4).compactMap { group in
             guard let id = group.photoIDs.first, let path = recordsByID[id] else { return nil }
             return (id, path)
         }.filter { previewImages[$0.id] == nil }
@@ -524,8 +577,8 @@ private struct ReviewGroupStack: View {
                 .transition(.opacity)
             }
             ForEach(Array(groups.prefix(3).enumerated()), id: \.element.id) { index, group in
-                let visualPosition = CGFloat(index) - CGFloat(min(groups.count, 3) - 1) / 2
-                let isFront = abs(visualPosition) < 0.1
+                let visualPosition: CGFloat = [0, 1, -1][index]
+                let isFront = index == 0
                 Button { onTap(group) } label: { card(group) }
                     .buttonStyle(OverviewCardPressStyle())
                     .frame(width: OverviewMotion.cardSize.width, height: OverviewMotion.cardSize.height)
