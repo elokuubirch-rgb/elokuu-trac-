@@ -56,6 +56,21 @@ private struct ClusterCell {
     var nameCounts: [String: Int] = [:]
     var routeAnchors: [(latitude: Double, longitude: Double)] = []
     var hasTimeInference = false
+    var densityCells: [Int: (count: Int, latSum: Double, lonSum: Double)] = [:]
+
+    mutating func addDensity(lat: Double, lon: Double) {
+        let key = (Int((lat / 0.5).rounded(.down)) << 16) ^ Int((lon / 0.5).rounded(.down))
+        var cell = densityCells[key] ?? (0, 0, 0)
+        cell.count += 1
+        cell.latSum += lat
+        cell.lonSum += lon
+        densityCells[key] = cell
+    }
+
+    var densestCenter: (latitude: Double, longitude: Double)? {
+        guard let best = densityCells.values.max(by: { $0.count < $1.count }), best.count > 0 else { return nil }
+        return (best.latSum / Double(best.count), best.lonSum / Double(best.count))
+    }
 }
 
 struct ClusterIndex {
@@ -120,12 +135,14 @@ struct ClusterIndex {
         func add(_ cell: inout [String: ClusterCell], _ key: String, _ r: PhotoRecord,
                  lat: Double, lon: Double,
                  isCountry: Bool = false, nameForSpot: String? = nil,
-                 attachedToRoute: Bool = false, timeInferred: Bool = false) {
+                 attachedToRoute: Bool = false, timeInferred: Bool = false,
+                 tracksDensity: Bool = false) {
             var c = cell[key] ?? ClusterCell()
             c.count += 1
             c.hasTimeInference = c.hasTimeInference || timeInferred
             c.latSum += lat
             c.lonSum += lon
+            if tracksDensity { c.addDensity(lat: lat, lon: lon) }
             c.isCountry = c.isCountry || isCountry
             if attachedToRoute {
                 c.routeAnchors.append((lat, lon))
@@ -148,8 +165,8 @@ struct ClusterIndex {
             if offset.isMultiple(of: 256), !shouldContinue() { return empty }
             guard r.regionState == 1, ReviewLocationLogic.canNavigate(
                 hasLocation: r.hasLocation, latitude: r.latitude, longitude: r.longitude) else { continue }
-            let province = r.provinceName ?? r.countryName ?? "未知"
-            let isCountry = r.provinceName == nil && r.countryName != nil
+            let province = r.provinceName ?? r.cityName ?? r.countryName ?? "未知"
+            let isCountry = r.provinceName == nil && r.cityName == nil && r.countryName != nil
             var city = r.cityName ?? province
             var district = r.districtName
             if municipalities.contains(province), let c = r.cityName,
@@ -187,9 +204,10 @@ struct ClusterIndex {
             onAssociation?(r.localIdentifier, snapResult)
             let snapped = (snapResult.lat, snapResult.lon)
             let attachedToRoute = snapResult.kind != .kept
-            add(&pBuckets, province, r, lat: r.latitude, lon: r.longitude, isCountry: isCountry)
+            add(&pBuckets, province, r, lat: r.latitude, lon: r.longitude, isCountry: isCountry,
+                tracksDensity: true)
             let cityKey = "\(province)|\(city)"
-            add(&cBuckets, cityKey, r, lat: r.latitude, lon: r.longitude)
+            add(&cBuckets, cityKey, r, lat: r.latitude, lon: r.longitude, tracksDensity: true)
             let districtKey = String(format: "%.1f_%.1f",
                                      (snapped.0 * 10).rounded() / 10,
                                      (snapped.1 * 10).rounded() / 10)
@@ -229,7 +247,7 @@ struct ClusterIndex {
             buckets.map { key, cell in
                 let meanLatitude = cell.latSum / Double(max(cell.count, 1))
                 let meanLongitude = cell.lonSum / Double(max(cell.count, 1))
-                let anchor = PhotoMapLogic.routeAwareAnchor(
+                let anchor = cell.densestCenter ?? PhotoMapLogic.routeAwareAnchor(
                     meanLatitude: meanLatitude,
                     meanLongitude: meanLongitude,
                     routeAnchors: cell.routeAnchors,

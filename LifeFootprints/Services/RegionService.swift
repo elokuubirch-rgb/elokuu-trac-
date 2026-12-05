@@ -121,6 +121,11 @@ extension RegionInfo {
                       province: admin,
                       city: admin,
                       district: subLocality ?? loc)
+        } else if admin == nil, let loc = locality {
+            self.init(country: placemark?.country,
+                      province: loc,
+                      city: loc,
+                      district: subLocality ?? sub)
         } else {
             self.init(country: placemark?.country,
                       province: admin,
