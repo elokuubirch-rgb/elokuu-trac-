@@ -1891,6 +1891,10 @@ struct FootprintMapView: UIViewRepresentable {
     }
 
     private func replaceCoverageOverlay(on mapView: MKMapView, context c: MapCoordinator) {
+        c.coverageTask?.cancel()
+        c.coverageTask = nil
+        c.coverageGeneration += 1
+        let generation = c.coverageGeneration
         if let old = c.coverageOverlay {
             mapView.removeOverlay(old)
             c.coverageOverlay = nil
@@ -1906,11 +1910,23 @@ struct FootprintMapView: UIViewRepresentable {
         }
         if showLines { append(routes) }
         if showWorkouts { append(workoutRoutes) }
-        let overlay = TrackCoverageOverlay(
-            kind: kind, routes: GroupedRouteOverlay(entries: entries, tag: 0),
-            dots: FootprintDotsOverlay(dots: showDots ? dots : []))
-        c.coverageOverlay = overlay
-        mapView.addOverlay(overlay, level: .aboveRoads)
+        let dotInput = showDots ? dots : []
+        c.coverageTask = Task { @MainActor [weak mapView, weak c] in
+            let preparation = Task.detached(priority: .userInitiated) {
+                TrackCoverageOverlay(
+                    kind: kind, routes: GroupedRouteOverlay(entries: entries, tag: 0),
+                    dots: FootprintDotsOverlay(dots: dotInput))
+            }
+            let overlay = await withTaskCancellationHandler {
+                await preparation.value
+            } onCancel: {
+                preparation.cancel()
+            }
+            guard !Task.isCancelled, let mapView, let c,
+                  c.coverageGeneration == generation else { return }
+            c.coverageOverlay = overlay
+            mapView.addOverlay(overlay, level: .aboveRoads)
+        }
     }
 
     private func replacePhotoAnnotations(on mapView: MKMapView, context c: MapCoordinator) {
@@ -2359,6 +2375,8 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
     var routePresentationTask: Task<Void, Never>?
     var dotsOverlay: FootprintDotsOverlay?
     var coverageOverlay: TrackCoverageOverlay?
+    var coverageTask: Task<Void, Never>?
+    var coverageGeneration = 0
     var lastCoverageSignature: [Int] = []
     let styleBox = TrackStyleBox()
     private var estimatedOverlays: [EstimatedRoutePolyline] = []
