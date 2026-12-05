@@ -101,7 +101,7 @@ final class RegionDataService: @unchecked Sendable {
             busy = true
             lastAttempt = now
             run(location: (latitude, longitude), refreshExisting: force) { [self] _ in
-                queue.async { busy = false }
+                queue.async { self.busy = false }
             }
         }
     }
@@ -112,7 +112,7 @@ final class RegionDataService: @unchecked Sendable {
             busy = true
             let location = latitude.flatMap { lat in longitude.map { (lat, $0) } }
             run(location: location, refreshExisting: true, forceIndex: true) { [self] ok in
-                queue.async { busy = false }
+                queue.async { self.busy = false }
                 completion(ok)
             }
         }
