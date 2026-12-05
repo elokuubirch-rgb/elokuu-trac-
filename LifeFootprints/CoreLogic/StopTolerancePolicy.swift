@@ -47,12 +47,15 @@ public enum StopTolerancePolicy {
         if let vehicle { mode = vehicle.kind == .cycling ? .cycling : .automotive }
         else if let fast = input.lastFastSpeedAt, now >= fast, now - fast <= recentWindow { mode = .speed }
         guard mode != .none else { return .init(dwell: normal, mode: .none, reason: "noVehicle") }
+        let nearSignal = input.signalDistance.map {
+            $0 <= max(minimumSignalRadius, input.accuracy.isFinite ? input.accuracy : 0)
+        } ?? false
         if let current, !current.kind.isVehicle, current.kind != .unknown,
+           current.kind != .stationary || !nearSignal,
            now - current.start >= exitConfirmation {
             return .init(dwell: normal, mode: mode, reason: "gotOut")
         }
-        if let distance = input.signalDistance,
-           distance <= max(minimumSignalRadius, input.accuracy.isFinite ? input.accuracy : 0) {
+        if nearSignal {
             return .init(dwell: max(normal, signalDwell), mode: mode, reason: "signal")
         }
         if mode == .automotive, current?.kind == .automotive {

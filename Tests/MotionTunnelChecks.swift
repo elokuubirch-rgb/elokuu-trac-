@@ -78,7 +78,12 @@ func runMotionTunnelChecks() {
                  signal: 10).dwell == 600, "红灯-静止不足60秒仍按路口容忍")
     let parked = MotionActivityInterval(start: t0 + 900, end: t0 + 1000, kind: .stationary, confidence: 2)
     check(decide([MotionActivityInterval(start: t0, end: t0 + 900, kind: .automotive, confidence: 2), parked],
-                 signal: 10).dwell == 180, "红灯-停车静止满60秒回到180秒")
+                 signal: 10).dwell == 600, "红灯-路口静止仍保持600秒")
+    let walkedAway = MotionActivityInterval(start: t0 + 900, end: t0 + 1000, kind: .walking, confidence: 2)
+    check(decide([MotionActivityInterval(start: t0, end: t0 + 900, kind: .automotive, confidence: 2), walkedAway],
+                 signal: 10).dwell == 180, "红灯-下车步行满60秒回到180秒")
+    check(decide([MotionActivityInterval(start: t0, end: t0 + 900, kind: .automotive, confidence: 2), parked],
+                 signal: 500).dwell == 180, "红灯-远离路口静止满60秒回到180秒")
 
     var sleep = StationarySleepPolicy()
     sleep.observe(stationary: true, moving: false, now: 1_000)

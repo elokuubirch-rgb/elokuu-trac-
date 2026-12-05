@@ -100,6 +100,7 @@ enum MetroGapEstimator {
             let key = GapKey(start: Int64(from.time.rounded()), end: Int64(to.time.rounded()))
             var outcome = resolve(key: key, from: from, to: to, intervals: intervals)
             if case .none = outcome,
+               to.time - from.time > LocationFilterConfiguration().gapProfile(for: .standard).maximumTimeGap,
                DepartureGapInference.infer(from: GapFix(latitude: from.latitude, longitude: from.longitude, time: from.time),
                                            to: GapFix(latitude: to.latitude, longitude: to.longitude, time: to.time),
                                            intervals: intervals) != nil {
