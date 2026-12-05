@@ -422,13 +422,18 @@ enum HealthKitService {
 
     private static func fetchWorkoutChanges(store: HKHealthStore,
                                             anchor: HKQueryAnchor?) async throws -> WorkoutChanges {
-        let descriptor = HKAnchoredObjectQueryDescriptor<HKWorkout>(
-            predicates: [.workout()], anchor: anchor, limit: nil)
-        let result = try await descriptor.result(for: store)
-        return WorkoutChanges(
-            workouts: result.addedSamples,
-            deleted: result.deletedObjects,
-            newAnchor: result.newAnchor)
+        try await withCheckedThrowingContinuation { continuation in
+            let query = HKAnchoredObjectQuery(
+                type: HKObjectType.workoutType(), predicate: nil, anchor: anchor,
+                limit: HKObjectQueryNoLimit) { _, samples, deleted, newAnchor, error in
+                if let error { continuation.resume(throwing: error); return }
+                continuation.resume(returning: WorkoutChanges(
+                    workouts: (samples as? [HKWorkout]) ?? [],
+                    deleted: deleted ?? [],
+                    newAnchor: newAnchor))
+            }
+            store.execute(query)
+        }
     }
 
     private static func fetchWorkouts(store: HKHealthStore,

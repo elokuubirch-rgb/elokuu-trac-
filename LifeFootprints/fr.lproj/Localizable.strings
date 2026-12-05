@@ -447,3 +447,8 @@
 "樱花粉" = "Cerisier";
 "森林绿" = "Forêt";
 "墨黑" = "Encre";
+
+"高性能模式" = "Haute performance";
+"停下时省电休眠；打开后 GPS 一直工作，更准但更费电" = "Veille à l’arrêt. Activez pour garder le GPS actif : plus précis, plus gourmand.";
+"系统低电量模式中，已暂时回到省电" = "Mode économie d’énergie actif. Économie temporaire.";
+"GPS 一直工作，不休眠，最高精度" = "GPS toujours actif, sans veille, précision maximale";

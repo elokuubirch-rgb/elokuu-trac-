@@ -64,9 +64,12 @@ final class HealthKitSyncCoordinator {
         observers.removeAll()
         let types: [HKObjectType] = [HKObjectType.workoutType(), HKSeriesType.workoutRoute()]
         for type in types {
-            do {
-                try await store.disableBackgroundDelivery(for: type)
-            } catch {
+            let error: Error? = await withCheckedContinuation { continuation in
+                store.disableBackgroundDelivery(for: type) { _, error in
+                    continuation.resume(returning: error)
+                }
+            }
+            if let error {
                 appLog.error("[Health] 关闭后台投递失败: \(error.localizedDescription)")
             }
         }
@@ -158,9 +161,12 @@ final class HealthKitSyncCoordinator {
     private func enableBackgroundDelivery() async {
         let types: [HKObjectType] = [HKObjectType.workoutType(), HKSeriesType.workoutRoute()]
         for type in types {
-            do {
-                try await store.enableBackgroundDelivery(for: type, frequency: .immediate)
-            } catch {
+            let error: Error? = await withCheckedContinuation { continuation in
+                store.enableBackgroundDelivery(for: type, frequency: .immediate) { _, error in
+                    continuation.resume(returning: error)
+                }
+            }
+            if let error {
                 appLog.error("[Health] 后台投递启用失败: \(error.localizedDescription)")
             }
         }

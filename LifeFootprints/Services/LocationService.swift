@@ -57,6 +57,11 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     private var geofenceHeld = true
     private static let sleepPolicyKey = "recordingSleepPolicyV1"
     private static let intentKey = "recordingIntentV1"
+    static let highPerformanceKey = "recordingHighPerformanceV1"
+    private(set) var highPerformanceEnabled: Bool
+    private(set) var systemLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+    @ObservationIgnored private var powerStateObserver: NSObjectProtocol?
+    var highPerformanceActive: Bool { highPerformanceEnabled && !systemLowPowerMode }
     private let modernAdapter: ModernLocationAdapter
     private let activitySession: RecordingLocationSession?
     private var modernStreamFailed = false
@@ -172,6 +177,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         self.sleepConfiguration = sleepConfiguration
         self.wallClock = wallClock
         backgroundEnabled = defaults.bool(forKey: "bgFootprints")
+        highPerformanceEnabled = defaults.bool(forKey: Self.highPerformanceKey)
         recordingIntent = RecordingIntent(wanted: defaults.bool(forKey: "bgFootprints") || defaults.bool(forKey: Self.intentKey))
         if geofence != nil, let data = defaults.data(forKey: Self.sleepPolicyKey),
            var stored = try? JSONDecoder().decode(StationarySleepPolicy.self, from: data) {
@@ -210,6 +216,10 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         relaunchWakePending = sleepPolicy.isSleeping
         geofence?.onExit = { [weak self] in self?.wakeFromSleep(.geofenceExit) }
         geofence?.start()
+        powerStateObserver = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.powerStateChanged() }
+        }
         manager.pausesLocationUpdatesAutomatically = !isBackgroundLocationEnabled
         manager.showsBackgroundLocationIndicator = isBackgroundLocationEnabled
         configureForegroundDisplay()
@@ -376,6 +386,28 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         } else {
             disableBackgroundLocation()
         }
+    }
+
+    func setHighPerformance(_ enabled: Bool) {
+        guard enabled != highPerformanceEnabled else { return }
+        highPerformanceEnabled = enabled
+        defaults.set(enabled, forKey: Self.highPerformanceKey)
+        diagnostics?.record("recordingMode", flags: ["highPerformance": enabled,
+                                                     "systemLowPower": systemLowPowerMode])
+        if highPerformanceActive { resetSleep() }
+        reconcileRuntime()
+        evaluateSleep()
+    }
+
+    private func powerStateChanged() {
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        guard lowPower != systemLowPowerMode else { return }
+        systemLowPowerMode = lowPower
+        guard highPerformanceEnabled else { return }
+        diagnostics?.record("recordingMode", flags: ["highPerformance": true,
+                                                     "systemLowPower": lowPower])
+        reconcileRuntime()
+        evaluateSleep()
     }
 
     func requestBackgroundLocationAuthorization(completion: ((Bool) -> Void)?) {
@@ -555,8 +587,9 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             precisionBurstStopTask?.cancel()
             return
         }
-        manager.desiredAccuracy = StationarySleepPolicy.movingAccuracy(directive.desiredAccuracy,
-            configuration: sleepConfiguration)
+        manager.desiredAccuracy = highPerformanceActive ? kCLLocationAccuracyBest
+            : StationarySleepPolicy.movingAccuracy(directive.desiredAccuracy,
+                                                   configuration: sleepConfiguration)
         manager.distanceFilter = kCLDistanceFilterNone
         switch directive.travelMode {
         case .automotive: manager.activityType = .otherNavigation
@@ -570,7 +603,9 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
         applyContinuityAcquisitionSampling()
         if directive.wantsStandardUpdates { startStandardUpdates() }
         else if !appIsActive { stopStandardUpdates() }
-        if directive.state == .confirmingMovement, !appIsActive {
+        if highPerformanceActive {
+            precisionBurstStopTask?.cancel()
+        } else if directive.state == .confirmingMovement, !appIsActive {
             precisionBurstStopTask?.cancel()
             precisionBurstStopTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(120))
@@ -1142,6 +1177,15 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
 
     private func evaluateSleep() {
         guard geofence != nil, isBackgroundLocationEnabled, !sleepArming else { return }
+        guard !highPerformanceActive else {
+            sleepTask?.cancel()
+            sleepTask = nil
+            if sleepPolicy.phase != .awake {
+                resetSleep()
+                reconcileRuntime()
+            }
+            return
+        }
         let now = wallClock()
         if sleepPolicy.probeExpired(now: now, appIsActive: appIsActive) {
             beginSleep(backToSleep: true)
@@ -1166,7 +1210,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     }
 
     private func beginSleep(backToSleep: Bool) {
-        guard let geofence else { return }
+        guard let geofence, !highPerformanceActive else { return }
         guard let sample = latestStandardSample,
               Date().timeIntervalSince(sample.timestamp) <= 120 else {
             sleepPolicy.resumeAwake(now: wallClock())
@@ -1280,7 +1324,8 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             "wakeupActive": monitoringActive, "systemPaused": systemLocationPaused,
             "allowsBackgroundUpdates": manager.allowsBackgroundLocationUpdates,
             "pausesAutomatically": manager.pausesLocationUpdatesAutomatically,
-            "continuityAcquisitionActive": continuityAcquisitionActive],
+            "continuityAcquisitionActive": continuityAcquisitionActive,
+            "highPerformance": highPerformanceActive],
             labels: ["reason": reason, "motion": trackingState.rawValue,
                      "sleepPhase": sleepPolicy.phase.rawValue,
                      "samplingPolicy": "continuous-no-system-distance-v1"])

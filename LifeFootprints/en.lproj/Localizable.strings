@@ -447,3 +447,8 @@
 "樱花粉" = "Sakura";
 "森林绿" = "Forest";
 "墨黑" = "Ink";
+
+"高性能模式" = "High Performance";
+"停下时省电休眠；打开后 GPS 一直工作，更准但更费电" = "Sleeps when you stop. Turn on to keep GPS running: more accurate, more battery.";
+"系统低电量模式中，已暂时回到省电" = "Low Power Mode is on. Saving battery for now.";
+"GPS 一直工作，不休眠，最高精度" = "GPS always on, no sleep, best accuracy";

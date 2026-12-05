@@ -139,6 +139,15 @@ struct SettingsScreen: View {
             }
             .accessibilityIdentifier("background-location-toggle")
 
+            Toggle(isOn: Binding(
+                get: { locationService.highPerformanceEnabled },
+                set: { locationService.setHighPerformance($0) }
+            )) {
+                SettingsLabel("高性能模式", subtitle: highPerformanceSubtitle)
+            }
+            .disabled(!locationService.isBackgroundLocationEnabled)
+            .accessibilityIdentifier("high-performance-toggle")
+
             SettingsLabel(
                 "定位精度", subtitle: "系统位置授权状态",
                 value: LocationService.shared.hasFullAccuracy ? "精确" : "大致")
@@ -189,6 +198,12 @@ struct SettingsScreen: View {
         case .invalidSample: "无效数值样本未留存；实测轨迹仍独立处理"
         case .unavailable, .writeFailed, .identityConflict: "原始观测留存异常；请重试或先创建完整备份"
         }
+    }
+
+    private var highPerformanceSubtitle: LocalizedStringKey {
+        if !locationService.highPerformanceEnabled { return "停下时省电休眠；打开后 GPS 一直工作，更准但更费电" }
+        if locationService.systemLowPowerMode { return "系统低电量模式中，已暂时回到省电" }
+        return "GPS 一直工作，不休眠，最高精度"
     }
 
     private var backgroundRuntimeText: String {
