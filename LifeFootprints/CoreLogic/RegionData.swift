@@ -149,12 +149,13 @@ public enum RegionSchedule {
 
 public enum RegionMirrors {
     public static let repository = "elokuubirch-rgb/trace-map-data"
+    public static let branch = "data"
 
     public static func urls(path: String) -> [URL] {
         let trimmed = path.hasPrefix("/") ? String(path.dropFirst()) : path
         return [
-            "https://cdn.jsdelivr.net/gh/\(repository)@main/\(trimmed)",
-            "https://raw.githubusercontent.com/\(repository)/main/\(trimmed)"
+            "https://cdn.jsdelivr.net/gh/\(repository)@\(branch)/\(trimmed)",
+            "https://raw.githubusercontent.com/\(repository)/\(branch)/\(trimmed)"
         ].compactMap(URL.init(string:))
     }
 }

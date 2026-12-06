@@ -61,8 +61,8 @@ func runRegionDataChecks() {
           && RegionSchedule.mayAttempt(lastAttempt: now - 700, now: now), "城市数据-尝试间隔防抖")
 
     let mirrors = RegionMirrors.urls(path: "cities/shenzhen/metro.json").map(\.absoluteString)
-    check(mirrors == ["https://cdn.jsdelivr.net/gh/elokuubirch-rgb/trace-map-data@main/cities/shenzhen/metro.json",
-                      "https://raw.githubusercontent.com/elokuubirch-rgb/trace-map-data/main/cities/shenzhen/metro.json"],
+    check(mirrors == ["https://cdn.jsdelivr.net/gh/elokuubirch-rgb/trace-map-data@data/cities/shenzhen/metro.json",
+                      "https://raw.githubusercontent.com/elokuubirch-rgb/trace-map-data/data/cities/shenzhen/metro.json"],
           "城市数据-镜像顺序先jsDelivr后GitHub原始地址")
     let state = RegionLocalState(indexFetchedAt: 5, cities: ["x": local])
     check((try? JSONEncoder().encode(state)).flatMap { try? JSONDecoder().decode(RegionLocalState.self, from: $0) } == state,
