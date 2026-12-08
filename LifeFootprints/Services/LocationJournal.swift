@@ -22,7 +22,7 @@ final class LocationJournal: @unchecked Sendable {
     let url: URL
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    init(url: URL, maximumBytes: Int = 64 * 1_024 * 1_024, readOnly: Bool = false) throws {
+    init(url: URL, maximumBytes: Int = 512 * 1_024 * 1_024, readOnly: Bool = false) throws {
         self.url = url
         if !readOnly {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
@@ -74,6 +74,7 @@ final class LocationJournal: @unchecked Sendable {
                 throw Failure.unsupportedVersion
             }
             try protectFiles()
+            try? reclaimSpaceLocked()
         } catch {
             sqlite3_close_v2(db); db = nil
             throw error
@@ -288,6 +289,21 @@ final class LocationJournal: @unchecked Sendable {
                 try execute("DELETE FROM recording_outbox WHERE materialized=1 AND created_at<?",
                             [.double(cutoff.timeIntervalSince1970)])
             }
+            try reclaimSpaceLocked()
+        }
+    }
+
+    private func reclaimSpaceLocked() throws {
+        let limit = try scalar("PRAGMA max_page_count")
+        let used = try scalar("PRAGMA page_count") - scalar("PRAGMA freelist_count")
+        guard limit > 0, used * 10 > limit * 6 else { return }
+        let rawDone = try scalar("SELECT COUNT(*) FROM raw_sample WHERE materialized=1")
+        let outboxDone = try scalar("SELECT COUNT(*) FROM recording_outbox WHERE materialized=1")
+        try transaction {
+            try execute("DELETE FROM raw_sample WHERE sequence IN (SELECT sequence FROM raw_sample WHERE materialized=1 ORDER BY sequence LIMIT ?)",
+                        [.int(max(1, rawDone / 2))])
+            try execute("DELETE FROM recording_outbox WHERE rowid IN (SELECT rowid FROM recording_outbox WHERE materialized=1 ORDER BY created_at LIMIT ?)",
+                        [.int(max(1, outboxDone / 2))])
         }
     }
 
