@@ -483,3 +483,11 @@
 "隧道、地铁和出门那段，按地图补上" = "Tunnels, métro et trajet à la sortie, complétés d'après la carte";
 "恢复已删除的补全路线" = "Rétablir les itinéraires supprimés";
 "删除这段补全路线？" = "Supprimer cet itinéraire complété ?";
+"地形" = "Relief";
+"冬季" = "Hiver";
+"自然" = "Paysage";
+"素底" = "Fond neutre";
+"数据" = "Données";
+"3D" = "3D";
+"地名" = "Noms de lieux";
+"地铁、隧道与路口数据 © OpenStreetMap 贡献者\n地图瓦片 © MapTiler · © OpenStreetMap 贡献者" = "Données métro, tunnels et carrefours © contributeurs OpenStreetMap\nTuiles © MapTiler · © contributeurs OpenStreetMap";

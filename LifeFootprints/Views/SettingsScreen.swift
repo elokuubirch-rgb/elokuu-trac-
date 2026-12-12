@@ -302,7 +302,11 @@ struct SettingsScreen: View {
         } header: {
             Text("地图")
         } footer: {
-            Text("地铁、隧道与路口数据 © OpenStreetMap 贡献者")
+            if TopographicMapConfiguration.apiKey != nil {
+                Text("地铁、隧道与路口数据 © OpenStreetMap 贡献者\n地图瓦片 © MapTiler · © OpenStreetMap 贡献者")
+            } else {
+                Text("地铁、隧道与路口数据 © OpenStreetMap 贡献者")
+            }
         }
     }
 

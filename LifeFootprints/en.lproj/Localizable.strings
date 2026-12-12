@@ -483,3 +483,11 @@
 "隧道、地铁和出门那段，按地图补上" = "Tunnels, metro and the walk out, filled in from the map";
 "恢复已删除的补全路线" = "Restore deleted completed routes";
 "删除这段补全路线？" = "Delete this completed route?";
+"地形" = "Terrain";
+"冬季" = "Winter";
+"自然" = "Landscape";
+"素底" = "Backdrop";
+"数据" = "Data";
+"3D" = "3D";
+"地名" = "Place names";
+"地铁、隧道与路口数据 © OpenStreetMap 贡献者\n地图瓦片 © MapTiler · © OpenStreetMap 贡献者" = "Metro, tunnel and intersection data © OpenStreetMap contributors\nMap tiles © MapTiler · © OpenStreetMap contributors";

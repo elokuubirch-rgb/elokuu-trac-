@@ -39,12 +39,12 @@ enum MapBasePresentation {
         mapType != quietMapType
     }
 
-    static func standardConfiguration(globeMode: Bool) -> MKStandardMapConfiguration {
+    static func standardConfiguration(globeMode: Bool, showsPlaces: Bool = false) -> MKStandardMapConfiguration {
         let configuration = MKStandardMapConfiguration(
             elevationStyle: globeMode ? .realistic : .flat,
-            emphasisStyle: .muted
+            emphasisStyle: showsPlaces ? .default : .muted
         )
-        configuration.pointOfInterestFilter = .excludingAll
+        configuration.pointOfInterestFilter = showsPlaces ? .includingAll : .excludingAll
         return configuration
     }
 }
@@ -116,56 +116,6 @@ enum MapCameraCommand: Equatable {
             return la == ra
         default: return false
         }
-    }
-}
-
-final class ConfiguredTileOverlay: MKTileOverlay {
-    private let source: CustomMapSource
-    private static let session: URLSession = {
-        let configuration = URLSessionConfiguration.default
-        configuration.urlCache = URLCache(memoryCapacity: 64 * 1_024 * 1_024,
-                                          diskCapacity: 512 * 1_024 * 1_024,
-                                          diskPath: "custom-map-tiles")
-        configuration.requestCachePolicy = .returnCacheDataElseLoad
-        configuration.timeoutIntervalForRequest = 20
-        configuration.httpMaximumConnectionsPerHost = 8
-        return URLSession(configuration: configuration)
-    }()
-
-    init(source: CustomMapSource) {
-        self.source = source
-        super.init(urlTemplate: nil)
-        canReplaceMapContent = true
-        minimumZ = source.minimumZoom
-        maximumZ = source.maximumZoom
-    }
-
-    override func url(forTilePath path: MKTileOverlayPath) -> URL {
-        let y = source.scheme == .tms ? (1 << path.z) - 1 - path.y : path.y
-        let subdomains = ["a", "b", "c"]
-        let subdomain = subdomains[abs(path.x + y) % subdomains.count]
-        let retina = UIScreen.main.scale > 1 ? "@2x" : ""
-        let value = source.urlTemplate
-            .replacingOccurrences(of: "{z}", with: String(path.z))
-            .replacingOccurrences(of: "{x}", with: String(path.x))
-            .replacingOccurrences(of: "{y}", with: String(y))
-            .replacingOccurrences(of: "{s}", with: subdomain)
-            .replacingOccurrences(of: "{r}", with: retina)
-        return URL(string: value)!
-    }
-
-    override func loadTile(at path: MKTileOverlayPath,
-                           result: @escaping (Data?, (any Error)?) -> Void) {
-        let request = URLRequest(url: url(forTilePath: path),
-                                 cachePolicy: .returnCacheDataElseLoad,
-                                 timeoutInterval: 20)
-        Self.session.dataTask(with: request) { data, response, error in
-            if let http = response as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
-                result(nil, URLError(.badServerResponse))
-            } else {
-                result(data, error)
-            }
-        }.resume()
     }
 }
 
@@ -1359,6 +1309,8 @@ struct FootprintMapView: UIViewRepresentable {
     var markerToken: Int
     var mapType: String
     var globeMode: Bool
+    var elevated = false
+    var showsPlaces = false
     var customSource: CustomMapSource?
     var camera: MapCameraCommand
     var onCameraMoved: (CLLocationCoordinate2D) -> Void
@@ -1386,7 +1338,7 @@ struct FootprintMapView: UIViewRepresentable {
     }
 
     fileprivate var usesNativeBasemap: Bool {
-        !mapType.hasPrefix("custom:") && mapType != "topographic"
+        !mapType.hasPrefix("custom:") && !MapTilerStyle.isTiled(mapType)
     }
 
     fileprivate var presentationSystem: CoordinateReferenceSystem {
@@ -1639,6 +1591,7 @@ struct FootprintMapView: UIViewRepresentable {
         if styleChanged { c.restyleOverlays(on: mapView) }
 
         let mapConfigurationKey = [mapType, globeMode ? "globe" : "flat",
+                                   elevated ? "3d" : "2d", showsPlaces ? "places" : "quiet",
                                    customSource?.id.uuidString ?? "missing",
                                    customSource?.urlTemplate ?? "",
                                    presentationSystem.rawValue].joined(separator: "|")
@@ -1660,14 +1613,12 @@ struct FootprintMapView: UIViewRepresentable {
                 mapView.removeOverlay(previous)
                 c.baseTileOverlay = nil
             }
-            if mapType == "topographic", let template = TopographicMapConfiguration.tileURLTemplate {
+            if MapTilerStyle.isTiled(mapType), let apiKey = TopographicMapConfiguration.apiKey {
                 mapView.preferredConfiguration = MapBasePresentation.standardConfiguration(
                     globeMode: globeMode
                 )
-                let tiles = MKTileOverlay(urlTemplate: template)
-                tiles.canReplaceMapContent = true
-                tiles.minimumZ = 0
-                tiles.maximumZ = 20
+                let mapID = MapTilerStyle.extra(forMapType: mapType)?.mapID ?? TopographicMapConfiguration.mapID
+                let tiles = MapTilerTileOverlay(mapID: mapID, apiKey: apiKey)
                 c.baseTileOverlay = tiles
                 #if DEBUG
                 PerformanceDiagnostics.count("MapKit.overlays.add")
@@ -1687,13 +1638,15 @@ struct FootprintMapView: UIViewRepresentable {
                 #endif
                 mapView.addOverlay(tiles, level: .aboveRoads)
             } else if isSatellite {
-                mapView.preferredConfiguration = MKImageryMapConfiguration()
+                mapView.preferredConfiguration = MKImageryMapConfiguration(
+                    elevationStyle: elevated ? .realistic : .flat)
             } else {
                 mapView.preferredConfiguration = MapBasePresentation.standardConfiguration(
-                    globeMode: globeMode
+                    globeMode: globeMode || (elevated && !isQuiet),
+                    showsPlaces: showsPlaces && mapType == "standard"
                 )
             }
-            let typeName = mapType == "topographic" ? "等高线" :
+            let typeName = MapTilerStyle.isTiled(mapType) ? "等高线" :
                 (mapType.hasPrefix("custom:") ? "自定义" :
                     (isSatellite ? "卫星" : (isQuiet ? "静谧" : "标准")))
             appLog.info("[Map] 配置切换 → \(typeName)")
@@ -2625,6 +2578,9 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         if overlay is QuietMapWashOverlay {
             return QuietMapWashRenderer(overlay: overlay)
         }
+        if let tiles = overlay as? SharedTileOverlay {
+            return SharedTileRenderer(overlay: tiles)
+        }
         if let tiles = overlay as? MKTileOverlay {
             return MKTileOverlayRenderer(tileOverlay: tiles)
         }
@@ -2746,6 +2702,10 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
 
     func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
         updatePhotoMarkerSizes(on: mapView)
+        if let tiles = baseTileOverlay as? SharedTileOverlay, mapView.visibleMapRect.size.width > 0 {
+            tiles.schedulePrefetch(visibleRect: mapView.visibleMapRect,
+                                   zoomScale: mapView.bounds.width / mapView.visibleMapRect.size.width)
+        }
         let rotated = abs(mapView.camera.heading) > 1.5
         if rotated != lastReportedRotated {
             lastReportedRotated = rotated
