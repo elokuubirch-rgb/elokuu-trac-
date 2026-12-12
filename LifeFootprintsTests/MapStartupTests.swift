@@ -246,7 +246,7 @@ final class MapStartupTests: XCTestCase {
         let view = PhotoClusterAnnotationView(annotation: annotation, reuseIdentifier: "test")
         var activatedID: String?
 
-        view.configure(annotation: annotation, size: 44) { activatedID = $0.id }
+        view.configure(annotation: annotation, zoom: 12) { activatedID = $0.id }
 
         XCTAssertTrue(view.isAccessibilityElement)
         XCTAssertTrue(view.accessibilityTraits.contains(.button))

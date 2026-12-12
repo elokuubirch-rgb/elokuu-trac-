@@ -735,6 +735,7 @@ runMotionTunnelChecks()
 runRegionDataChecks()
 runStorageChecks()
 runWorkoutRouteCodecChecks()
+runPhotoMarkerChecks()
 
 if failed == 0 {
     print("\n✅ ALL TESTS PASSED (\(passed) checks)")

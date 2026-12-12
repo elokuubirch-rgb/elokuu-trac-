@@ -186,170 +186,6 @@ final class PhotoClusterAnnotation: NSObject, MKAnnotation {
     }
 }
 
-final class PhotoClusterAnnotationView: MKAnnotationView {
-    private var photoCluster: PhotoCluster?
-    private var activationHandler: ((PhotoCluster) -> Void)?
-    private var thumbnail: UIImage?
-    private var loadID = UUID()
-    private var markerSize: CGFloat = 44
-
-    static func markerSize(for span: Double) -> CGFloat {
-        let t = (log10(max(span, 0.001)) - log10(0.001)) / (log10(8) - log10(0.001))
-        return 58 - min(max(t, 0), 1) * 22
-    }
-
-    override init(annotation: (any MKAnnotation)?, reuseIdentifier: String?) {
-        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
-        backgroundColor = .clear
-        isOpaque = false
-        collisionMode = .rectangle
-        canShowCallout = false
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    override func prepareForReuse() {
-        super.prepareForReuse()
-        loadID = UUID()
-        photoCluster = nil
-        activationHandler = nil
-        thumbnail = nil
-    }
-
-    func configure(annotation: PhotoClusterAnnotation, size: CGFloat,
-                   onActivate: @escaping (PhotoCluster) -> Void) {
-        self.annotation = annotation
-        photoCluster = annotation.cluster
-        activationHandler = onActivate
-        isAccessibilityElement = true
-        accessibilityTraits = .button
-        let labelFormat = NSLocalizedString("%@，%ld 张照片", comment: "Map photo cluster accessibility label")
-        accessibilityLabel = String.localizedStringWithFormat(
-            labelFormat, annotation.cluster.name, annotation.cluster.count)
-        accessibilityValue = annotation.cluster.locationEvidence.map {
-            NSLocalizedString($0, comment: "Photo position evidence")
-        }
-        accessibilityHint = NSLocalizedString("双击打开照片组", comment: "Map photo cluster accessibility hint")
-        displayPriority = MKFeatureDisplayPriority(
-            min(1_000, 650 + Float(log10(Double(max(annotation.cluster.count, 1)))) * 110)
-        )
-        setMarkerSize(size)
-        loadThumbnail(for: annotation.cluster)
-    }
-
-    override func accessibilityActivate() -> Bool {
-        guard let photoCluster, let activationHandler else { return false }
-        activationHandler(photoCluster)
-        return true
-    }
-
-    func setMarkerSize(_ size: CGFloat) {
-        guard abs(markerSize - size) > 0.35 || bounds.isEmpty else { return }
-        markerSize = size
-        let height = size * 1.72
-        bounds = CGRect(x: 0, y: 0, width: size + 14, height: height)
-        centerOffset = CGPoint(x: 0, y: -height / 2 + 2)
-        setNeedsDisplay()
-    }
-
-    private func loadThumbnail(for cluster: PhotoCluster) {
-        thumbnail = nil
-        let requestID = UUID()
-        loadID = requestID
-        let path = cluster.thumbPath
-        let samples = cluster.sampleIds ?? []
-        Task.detached(priority: .utility) {
-            var image: UIImage?
-            if let path, let fileImage = UIImage(contentsOfFile: path) {
-                image = fileImage
-            }
-            if image == nil {
-                for id in samples {
-                    if let candidate = await PhotoThumbnailGenerator.image(localID: id) {
-                        image = candidate
-                        break
-                    }
-                }
-            }
-            #if DEBUG
-            if image == nil {
-                MapDebugLog.log("cluster 封面加载失败 id=\(cluster.id) count=\(cluster.count) thumb=\(path ?? "nil") samples=\(samples.count)")
-            }
-            #endif
-            let loadedImage = image
-            await MainActor.run { [weak self] in
-                guard let self, self.loadID == requestID else { return }
-                self.thumbnail = loadedImage
-                self.setNeedsDisplay()
-            }
-        }
-    }
-
-    override func draw(_ rect: CGRect) {
-        guard let cluster = photoCluster, let ctx = UIGraphicsGetCurrentContext() else { return }
-        let size = markerSize
-        let card = CGRect(x: (bounds.width - size) / 2, y: 4, width: size, height: size)
-        let radius = size * 0.15
-        let anchor = CGPoint(x: bounds.midX, y: bounds.maxY - 5)
-
-        ctx.saveGState()
-        let stem = UIBezierPath()
-        stem.move(to: CGPoint(x: card.midX, y: card.maxY - 1))
-        stem.addLine(to: anchor)
-        stem.lineCapStyle = .round
-        UIColor.black.withAlphaComponent(0.78).setStroke()
-        stem.lineWidth = 5
-        stem.stroke()
-        UIColor.white.withAlphaComponent(0.92).setStroke()
-        stem.lineWidth = 2
-        stem.stroke()
-
-        UIColor.systemRed.withAlphaComponent(0.22).setFill()
-        UIBezierPath(ovalIn: CGRect(x: anchor.x - 7, y: anchor.y - 7, width: 14, height: 14)).fill()
-        UIColor.black.withAlphaComponent(0.82).setFill()
-        UIBezierPath(ovalIn: CGRect(x: anchor.x - 5, y: anchor.y - 5, width: 10, height: 10)).fill()
-        UIColor.white.setFill()
-        UIBezierPath(ovalIn: CGRect(x: anchor.x - 3.5, y: anchor.y - 3.5, width: 7, height: 7)).fill()
-        UIColor.systemRed.setFill()
-        UIBezierPath(ovalIn: CGRect(x: anchor.x - 2.4, y: anchor.y - 2.4, width: 4.8, height: 4.8)).fill()
-
-        if cluster.count > 1 {
-            for offset in stride(from: 2, through: 1, by: -1) {
-                let back = card.offsetBy(dx: CGFloat(offset) * 2.5, dy: CGFloat(offset) * -2.2)
-                UIColor(white: 0.16, alpha: offset == 2 ? 0.55 : 0.75).setFill()
-                UIBezierPath(roundedRect: back, cornerRadius: radius).fill()
-            }
-        }
-        ctx.setShadow(offset: CGSize(width: 0, height: 3), blur: 7,
-                      color: UIColor.black.withAlphaComponent(0.32).cgColor)
-        UIBezierPath(roundedRect: card, cornerRadius: radius).addClip()
-        if let thumbnail {
-            let scale = max(card.width / thumbnail.size.width, card.height / thumbnail.size.height)
-            let drawSize = CGSize(width: thumbnail.size.width * scale,
-                                  height: thumbnail.size.height * scale)
-            thumbnail.draw(in: CGRect(x: card.midX - drawSize.width / 2,
-                                      y: card.midY - drawSize.height / 2,
-                                      width: drawSize.width, height: drawSize.height))
-        } else {
-            UIColor(white: 0.30, alpha: 1).setFill()
-            UIBezierPath(roundedRect: card, cornerRadius: radius).fill()
-        }
-        ctx.restoreGState()
-
-        if cluster.count > 1 {
-            let text = String(cluster.count) as NSString
-            let font = UIFont.systemFont(ofSize: max(11, size * 0.22), weight: .bold)
-            let textSize = text.size(withAttributes: [.font: font])
-            let badge = CGRect(x: card.minX + 2, y: card.maxY - textSize.height - 8,
-                               width: textSize.width + 10, height: textSize.height + 5)
-            UIColor.black.withAlphaComponent(0.62).setFill()
-            UIBezierPath(roundedRect: badge, cornerRadius: badge.height / 2).fill()
-            text.draw(at: CGPoint(x: badge.minX + 5, y: badge.minY + 2),
-                      withAttributes: [.font: font, .foregroundColor: UIColor.white])
-        }
-    }
-}
-
 final class FootprintDotsOverlay: NSObject, MKOverlay {
     private let mapPointsByFrequency: [[MKMapPoint]]
     let coordinate: CLLocationCoordinate2D
@@ -2885,7 +2721,7 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
             ?? PhotoClusterAnnotationView(annotation: photo, reuseIdentifier: reuseID)
         view.configure(
             annotation: photo,
-            size: PhotoClusterAnnotationView.markerSize(for: mapView.region.span.latitudeDelta),
+            zoom: PhotoClusterAnnotationView.zoom(for: mapView),
             onActivate: { [weak self] cluster in self?.parent.onMarkerTap(cluster) }
         )
         return view
@@ -2897,9 +2733,9 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
     }
 
     func updatePhotoMarkerSizes(on mapView: MKMapView) {
-        let size = PhotoClusterAnnotationView.markerSize(for: mapView.region.span.latitudeDelta)
+        let zoom = PhotoClusterAnnotationView.zoom(for: mapView)
         for annotation in mapView.annotations {
-            (mapView.view(for: annotation) as? PhotoClusterAnnotationView)?.setMarkerSize(size)
+            (mapView.view(for: annotation) as? PhotoClusterAnnotationView)?.updateZoom(zoom)
         }
     }
 
