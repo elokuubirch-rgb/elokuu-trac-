@@ -1020,6 +1020,7 @@ private struct DesiredRoutePresentation {
     let geometry: ZoomAwareRouteGeometry
     let style: ProfessionalLineStyle
     let visible: Bool
+    var modeSpans: [TravelSpan] = []
 }
 
 final class ProfessionalPolylineRenderer: MKOverlayPathRenderer {
@@ -1106,12 +1107,14 @@ private struct GroupedRouteEntry {
     let geometry: ZoomAwareRouteGeometry
     let style: ProfessionalLineStyle
     let boundingMapRect: MKMapRect
+    let modeSpans: [TravelSpan]
 
     init(state: MapRoutePresentationState, geometry: ZoomAwareRouteGeometry,
-         style: ProfessionalLineStyle) {
+         style: ProfessionalLineStyle, modeSpans: [TravelSpan] = []) {
         self.state = state
         self.geometry = geometry
         self.style = style
+        self.modeSpans = modeSpans
         boundingMapRect = geometry.boundingMapRect
     }
 }
@@ -1186,12 +1189,25 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
         let toleranceBits: UInt64
     }
 
+    private struct RoutePiece {
+        let path: CGPath
+        let mode: TravelMode?
+        let fraction: Double
+    }
+
+    private struct PieceKey: Hashable {
+        let routeIndex: Int
+        let toleranceBits: UInt64
+        let byMode: Bool
+    }
+
     private let routeGroup: GroupedRouteOverlay
     private let themeColor: UIColor
     private let styleBox: TrackStyleBox
     private let renderActivity: MapRenderActivity
     private let pathCacheLock = NSLock()
     private var levelPaths: [PathKey: CGPath] = [:]
+    private var levelPieces: [PieceKey: [RoutePiece]] = [:]
     #if DEBUG
     private var lastDiagnosticLevels: [Int: Double] = [:]
     #endif
@@ -1236,6 +1252,44 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
         return shared
     }
 
+    private func pieces(for level: ZoomAwareRouteGeometry.Level, routeIndex: Int,
+                        byMode: Bool) -> [RoutePiece]? {
+        let key = PieceKey(routeIndex: routeIndex,
+                           toleranceBits: level.maximumMapPointError.bitPattern, byMode: byMode)
+        pathCacheLock.lock()
+        let cached = levelPieces[key]
+        pathCacheLock.unlock()
+        if let cached { return cached }
+        let entry = routeGroup.entries[routeIndex]
+        guard level.points.count >= 2 else { return nil }
+        let xy = level.points.map { CGPoint(x: $0.x, y: $0.y) }
+        let lengths = RouteSlicer.cumulativeLengths(xy)
+        guard let total = lengths.last, total > 0 else { return nil }
+        var ranges: [(Double, Double, TravelMode?)] = []
+        if byMode {
+            ranges = entry.modeSpans.map { ($0.start, $0.end, $0.mode) }
+        } else {
+            let meters = total / MKMapPointsPerMeterAtLatitude(level.points[0].coordinate.latitude)
+            let count = min(60, max(4, Int(meters / 200)))
+            ranges = (0..<count).map { (Double($0) / Double(count), Double($0 + 1) / Double(count), nil) }
+        }
+        guard !ranges.isEmpty else { return nil }
+        let curved = entry.style.tag == 0
+        var result: [RoutePiece] = []
+        for (from, to, mode) in ranges {
+            let slice = RouteSlicer.slice(xy, lengths: lengths, from: from, to: to)
+            guard slice.count >= 2, let path = NaturalRoutePath.make(
+                points: slice.map { MKMapPoint(x: Double($0.x), y: Double($0.y)) },
+                curved: curved, convert: { self.point(for: $0) }) else { continue }
+            result.append(RoutePiece(path: path, mode: mode, fraction: (from + to) / 2))
+        }
+        guard !result.isEmpty else { return nil }
+        pathCacheLock.lock()
+        levelPieces[key] = result
+        pathCacheLock.unlock()
+        return result
+    }
+
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale,
                        in context: CGContext) {
         guard renderActivity.isActive else { return }
@@ -1248,6 +1302,9 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
         let trackStyle = styleBox.current
         let widthScale = CGFloat(trackStyle.sizeScale)
         let alphaScale = CGFloat(trackStyle.alphaScale)
+        let modeColors = trackStyle.usesModeColors
+        let hiddenModes = trackStyle.hiddenModes
+        let gradientPreset = trackStyle.preset.hasGradient
         #if DEBUG
         PerformanceDiagnostics.count("GroupedRouteRenderer.tileQuery")
         PerformanceDiagnostics.count(
@@ -1259,7 +1316,19 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
         for index in routeIndices {
             let entry = routeGroup.entries[index]
             let level = entry.geometry.level(for: zoomScale)
-            guard let routePath = path(for: level, routeIndex: index) else { continue }
+            let usesModes = (modeColors || !hiddenModes.isEmpty) && !entry.modeSpans.isEmpty
+            let usesGradient = !usesModes && gradientPreset && entry.style.accent == .history
+            let routePieces = usesModes || usesGradient
+                ? pieces(for: level, routeIndex: index, byMode: usesModes) : nil
+            let wholePath = routePieces == nil ? path(for: level, routeIndex: index) : nil
+            let drawables: [RoutePiece]
+            if let routePieces {
+                drawables = routePieces.filter { piece in piece.mode.map { !hiddenModes.contains($0) } ?? true }
+            } else if let wholePath {
+                drawables = [RoutePiece(path: wholePath, mode: nil, fraction: 0)]
+            } else {
+                continue
+            }
             #if DEBUG
             pathCacheLock.lock()
             let diagnosticLevelChanged =
@@ -1300,11 +1369,24 @@ private final class GroupedRouteRenderer: MKOverlayPathRenderer {
                 context.setLineWidth(
                     (stroke.width * widthScale / 2) * contentScaleFactor
                         / max(CGFloat(zoomScale), CGFloat.leastNonzeroMagnitude))
-                context.setLineCap(.round)
+                context.setLineCap(usesGradient ? .butt : .round)
                 context.setLineJoin(.round)
-                context.setStrokeColor(color.cgColor)
-                context.addPath(routePath)
-                context.strokePath()
+                for piece in drawables {
+                    if stroke.tone != .casing, routePieces != nil {
+                        var rgb: TrackRGB?
+                        if let mode = piece.mode, modeColors {
+                            rgb = entry.style.accent == .today
+                                ? mode.color.mixed(with: TrackRGB(1, 1, 1), 0.3) : mode.color
+                        } else if usesGradient {
+                            rgb = trackStyle.preset.gradientColor(at: piece.fraction)
+                        }
+                        context.setStrokeColor((rgb?.uiColor ?? color).withAlphaComponent(strokeAlpha).cgColor)
+                    } else {
+                        context.setStrokeColor(color.cgColor)
+                    }
+                    context.addPath(piece.path)
+                    context.strokePath()
+                }
                 context.restoreGState()
             }
         }
@@ -1452,6 +1534,7 @@ final class TrackFogRenderer: MKOverlayRenderer {
 final class EstimatedRoutePolyline: MKPolyline {
     var isSolid = false
     var isToday = false
+    var isMetro = false
 }
 
 final class EstimatedRouteLabelAnnotation: NSObject, MKAnnotation {
@@ -1994,7 +2077,8 @@ struct FootprintMapView: UIViewRepresentable {
                 state: MapRoutePresentationState(
                     id: route.id,
                     fingerprint: presentationFingerprint(route: route, style: style)),
-                geometry: route.renderGeometry, style: style, visible: linesActive))
+                geometry: route.renderGeometry, style: style, visible: linesActive,
+                modeSpans: route.modeSpans))
         }
         for route in workoutRoutes {
             let base = route.isToday ? ProfessionalLineStyle.today
@@ -2005,7 +2089,8 @@ struct FootprintMapView: UIViewRepresentable {
                 state: MapRoutePresentationState(
                     id: route.id,
                     fingerprint: presentationFingerprint(route: route, style: style)),
-                geometry: route.renderGeometry, style: style, visible: workoutsActive))
+                geometry: route.renderGeometry, style: style, visible: workoutsActive,
+                modeSpans: route.modeSpans))
         }
         return result
     }
@@ -2020,7 +2105,8 @@ struct FootprintMapView: UIViewRepresentable {
             let matching = routes.filter { $0.style.tag == tag }
             guard !matching.isEmpty else { continue }
             let entries = matching.map {
-                GroupedRouteEntry(state: $0.state, geometry: $0.geometry, style: $0.style)
+                GroupedRouteEntry(state: $0.state, geometry: $0.geometry, style: $0.style,
+                                  modeSpans: $0.modeSpans)
             }
             let visible = matching.first?.visible ?? true
             var shard = 0
@@ -2056,6 +2142,11 @@ struct FootprintMapView: UIViewRepresentable {
             mix(Double(stroke.width).bitPattern)
         }
         mix(UInt64(style.accent.rawValue))
+        for span in route.modeSpans {
+            mix(span.start.bitPattern)
+            mix(span.end.bitPattern)
+            mix(UInt64(span.mode.rawValue.utf8.reduce(0) { $0 &* 31 &+ UInt64($1) }))
+        }
         mix(UInt64(bitPattern: Int64(themeColor.hash)))
         return value
     }
@@ -2504,6 +2595,7 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
             let polyline = EstimatedRoutePolyline(coordinates: &coordinates, count: coordinates.count)
             polyline.isSolid = route.isSolid
             polyline.isToday = route.isToday
+            polyline.isMetro = route.isMetro
             return polyline
         }
         estimatedAnnotations = []
@@ -2535,7 +2627,8 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         }
         liveTrackPresentation?.update(snapshot, system: parent.presentationSystem,
             color: parent.trackStyle.preset.today.uiColor,
-            showDots: parent.dotsActive, showLines: parent.linesActive,
+            showDots: parent.dotsActive,
+            showLines: parent.linesActive || (parent.coverageKind != nil && (parent.showLines || parent.showDots)),
             reduceMotion: parent.reduceMotion || UIAccessibility.isReduceMotionEnabled,
             convert: parent.displayedCoordinate)
     }
@@ -2755,8 +2848,13 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         let track = styleBox.current
         let style = estimated.isToday ? ProfessionalLineStyle.today
             : ProfessionalLineStyle.history(freq: 2)
-        let base = estimated.isToday ? track.preset.today.uiColor : track.preset.lineColor.uiColor
-        renderer.strokeColor = base.withAlphaComponent(
+        var base = estimated.isToday ? track.preset.today.uiColor : track.preset.lineColor.uiColor
+        if estimated.isMetro, track.usesModeColors {
+            let metro = TravelMode.metro.color
+            base = (estimated.isToday ? metro.mixed(with: TrackRGB(1, 1, 1), 0.3) : metro).uiColor
+        }
+        let hidden = estimated.isMetro && track.hiddenModes.contains(.metro)
+        renderer.strokeColor = base.withAlphaComponent(hidden ? 0 :
             min(1, style.core.alpha * (estimated.isSolid ? 1 : 0.8) * CGFloat(track.alphaScale)))
         renderer.lineWidth = TrackPalette.screenWidth(style.core.width) * CGFloat(track.sizeScale)
         if !estimated.isSolid {

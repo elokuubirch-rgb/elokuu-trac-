@@ -470,3 +470,17 @@
 "手机空间快满了，记录可能存不下" = "Stockage de l’iPhone presque plein. L’enregistrement peut échouer.";
 "记录暂存快满了，会自动清理已存好的旧点" = "Tampon presque plein. Les anciens points enregistrés seront effacés.";
 "记录暂存满 60% 时，会自动删除已经存进足迹的旧点。" = "À 60 % du tampon, les anciens points déjà enregistrés sont supprimés.";
+"步行" = "Marche";
+"跑步" = "Course";
+"骑行" = "Vélo";
+"开车" = "Voiture";
+"地铁" = "Métro";
+"飞行" = "Avion";
+"按出行方式" = "Par mode de transport";
+"出行方式" = "Modes de transport";
+"配方" = "Recettes";
+"保存为配方" = "Enregistrer comme recette";
+"配方名称" = "Nom de la recette";
+"保存" = "Enregistrer";
+"还没有配方" = "Aucune recette";
+"最多保存 20 个配方" = "20 recettes maximum";

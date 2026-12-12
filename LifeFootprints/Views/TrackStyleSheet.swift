@@ -3,6 +3,9 @@ import UIKit
 
 struct TrackStyleSheet: View {
     @Binding var style: TrackStyle
+    @State private var book = TrackStyleRecipeBook.load()
+    @State private var naming = false
+    @State private var recipeName = ""
     private let haptic = UISelectionFeedbackGenerator()
     private let padSide: CGFloat = 148
     private let padSteps = 8
@@ -39,16 +42,85 @@ struct TrackStyleSheet: View {
                 }
                 .pickerStyle(.segmented)
             }
+            recipeSection
         }
         .padding(.horizontal, 20)
         .padding(.top, 24)
         .padding(.bottom, 12)
         .frame(maxHeight: .infinity, alignment: .top)
-        .presentationDetents([.height(300)])
+        .presentationDetents([.height(300), .height(560)])
         .presentationDragIndicator(.visible)
         .presentationBackground(.ultraThinMaterial)
         .presentationCornerRadius(24)
         .presentationBackgroundInteraction(.enabled)
+    }
+
+    private var recipeSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("配方").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                if book.isFull {
+                    Text("最多保存 20 个配方").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Button("保存为配方") {
+                        recipeName = ""
+                        naming = true
+                    }
+                    .font(.footnote.weight(.semibold))
+                }
+            }
+            if book.recipes.isEmpty {
+                Text("还没有配方").font(.footnote).foregroundStyle(.secondary).padding(.top, 8)
+            } else {
+                List {
+                    ForEach(book.recipes) { recipe in
+                        recipeRow(recipe)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                            .swipeActions {
+                                Button(role: .destructive) {
+                                    book.remove(id: recipe.id)
+                                    book.save()
+                                } label: { Label("删除", systemImage: "trash") }
+                            }
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .alert("保存为配方", isPresented: $naming) {
+            TextField("配方名称", text: $recipeName)
+            Button("保存") {
+                if book.add(name: recipeName, style: style) { book.save() }
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private func recipeRow(_ recipe: TrackStyleRecipe) -> some View {
+        let colors = recipe.style.preset.historyStops.map { Color(uiColor: $0.uiColor) }
+        return Button {
+            haptic.selectionChanged()
+            var next = recipe.style
+            next.hiddenModes = style.hiddenModes
+            style = next
+        } label: {
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(LinearGradient(colors: colors.count > 1 ? colors : [colors[0], colors[0]],
+                                         startPoint: .top, endPoint: .bottom))
+                    .frame(width: 18, height: 18)
+                Text(verbatim: recipe.name).font(.subheadline.weight(.medium))
+                Spacer()
+                Text(LocalizedStringKey(recipe.style.mode.title)).font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private var modeBinding: Binding<TrackRenderMode> {

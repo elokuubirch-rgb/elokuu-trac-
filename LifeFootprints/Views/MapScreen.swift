@@ -9,6 +9,7 @@ struct RouteLine: Identifiable {
     let isWorkout: Bool
     let renderGeometry: ZoomAwareRouteGeometry
     var isToday = false
+    var modeSpans: [TravelSpan] = []
 
     let contentFingerprint: UInt64
 
@@ -458,11 +459,13 @@ struct MapScreen: View {
         layers.visible = visible
         layers.region = boundsRegion(visible)
 
+        let motionIntervals = MotionIntervalStore.shared.intervals()
         let autoRoutes = makeRoutes(
             from: snapshots, workout: false,
             presentationSystem: presentationSystem,
             usesPersistentLODCache: usesPersistentLODCache,
             matchedSegments: matchedSegments,
+            motionIntervals: motionIntervals,
             includes: {
                 isInWindow($0) && MapLayerSemantics.isAutoTrajectory(
                     $0, workoutSourceVisible: showWorkouts)
@@ -473,6 +476,7 @@ struct MapScreen: View {
             presentationSystem: presentationSystem,
             usesPersistentLODCache: usesPersistentLODCache,
             matchedSegments: matchedSegments,
+            motionIntervals: motionIntervals,
             includes: {
                 isInWindow($0) && MapLayerSemantics.isWorkoutTrajectory(
                     $0, autoSourceVisible: showLines)
@@ -496,6 +500,7 @@ struct MapScreen: View {
                 attachedCoordinates: attachedCoordinates,
                 presentationSystem: presentationSystem,
                 usesPersistentLODCache: usesPersistentLODCache,
+                motionIntervals: motionIntervals,
                 includes: includesDate)
         }
         try Task.checkCancellation()
@@ -608,6 +613,7 @@ struct MapScreen: View {
         presentationSystem: CoordinateReferenceSystem,
         usesPersistentLODCache: Bool,
         matchedSegments: [String: RoadMatchedSegment],
+        motionIntervals: [MotionActivityInterval] = [],
         includes: (FootprintSnapshot) -> Bool
     ) -> RouteBuildResult {
         var buckets: [Int: Int] = [:]
@@ -624,6 +630,7 @@ struct MapScreen: View {
         var currentCoordinates: [CLLocationCoordinate2D] = []
         var currentFrequencySum = 0
         var currentPointIDs: [String] = []
+        var currentTravelPoints: [TravelPoint] = []
         var firstSnapshot: FootprintSnapshot?
         var prev: FootprintSnapshot?
 
@@ -633,6 +640,7 @@ struct MapScreen: View {
                 currentCoordinates = []
                 currentFrequencySum = 0
                 currentPointIDs = []
+                currentTravelPoints = []
                 firstSnapshot = nil
                 return
             }
@@ -660,10 +668,13 @@ struct MapScreen: View {
                                  isWorkout: workout, stableID: stableID,
                                  usesPersistentLODCache: usesPersistentLODCache)
             line.isToday = (prev?.t ?? first.t) >= startOfToday
+            line.modeSpans = TravelModeSpanCache.shared.spans(
+                routeID: stableID, points: currentTravelPoints, intervals: motionIntervals)
             lines.append(line)
             currentCoordinates = []
             currentFrequencySum = 0
             currentPointIDs = []
+            currentTravelPoints = []
             firstSnapshot = nil
         }
 
@@ -688,6 +699,8 @@ struct MapScreen: View {
             currentCoordinates.append(CLLocationCoordinate2D(
                 latitude: displayed.latitude, longitude: displayed.longitude))
             currentPointIDs.append(snapshotPointID(s))
+            currentTravelPoints.append(TravelPoint(
+                t: s.t.timeIntervalSince1970, lat: s.lat, lon: s.lon))
             currentFrequencySum += freq(of: s, buckets: buckets)
             prev = s
         }
@@ -702,6 +715,7 @@ struct MapScreen: View {
         attachedCoordinates: [String: RoadGeometryCoordinate] = [:],
         presentationSystem: CoordinateReferenceSystem,
         usesPersistentLODCache: Bool,
+        motionIntervals: [MotionActivityInterval] = [],
         includes: (Date) -> Bool
     ) -> [RouteLine] {
         bridges.compactMap { bridge in
@@ -729,6 +743,13 @@ struct MapScreen: View {
                 stableID: bridge.id,
                 usesPersistentLODCache: usesPersistentLODCache)
             line.isToday = bridge.endTime >= Calendar.current.startOfDay(for: Date())
+            line.modeSpans = TravelModeSpanCache.shared.spans(
+                routeID: bridge.id, points: [
+                    TravelPoint(t: bridge.startTime.timeIntervalSince1970,
+                                lat: bridge.from.latitude, lon: bridge.from.longitude),
+                    TravelPoint(t: bridge.endTime.timeIntervalSince1970,
+                                lat: bridge.to.latitude, lon: bridge.to.longitude)],
+                intervals: motionIntervals)
             return line
         }
     }
@@ -1282,6 +1303,14 @@ struct MapScreen: View {
             layerRow("运动", selected: showWorkouts) { showWorkouts.toggle() }
             layerRow("照片", selected: showPhotos) { togglePhotos() }
             Divider().overlay(.white.opacity(0.10))
+            Text("出行方式").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                .padding(.top, 4)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3),
+                      spacing: 6) {
+                ForEach(TravelMode.allCases, id: \.self) { mode in modeChip(mode) }
+            }
+            .padding(.bottom, 4)
+            Divider().overlay(.white.opacity(0.10))
             Button {
                 layerMenuVisible = false
                 styleSheetVisible = true
@@ -1309,6 +1338,26 @@ struct MapScreen: View {
         .frame(width: 210)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.12)))
+    }
+
+    private func modeChip(_ mode: TravelMode) -> some View {
+        let visible = !trackStyle.hiddenModes.contains(mode)
+        let color = Color(uiColor: mode.color.uiColor)
+        return Button {
+            if visible { trackStyle.hiddenModes.insert(mode) } else { trackStyle.hiddenModes.remove(mode) }
+        } label: {
+            Text(LocalizedStringKey(mode.title))
+                .font(.caption2.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .foregroundStyle(visible ? Color.primary : Color.secondary)
+                .frame(maxWidth: .infinity, minHeight: 32)
+                .background(visible ? color.opacity(0.32) : Color.white.opacity(0.06), in: Capsule())
+                .overlay(Capsule().strokeBorder(color.opacity(visible ? 0.9 : 0.2), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(LocalizedStringKey(mode.title)))
+        .accessibilityAddTraits(visible ? .isSelected : [])
     }
 
     private func layerRow(_ title: String, selected: Bool, verbatim: Bool = false,

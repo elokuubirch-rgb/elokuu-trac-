@@ -470,3 +470,17 @@
 "手机空间快满了，记录可能存不下" = "iPhone storage is nearly full. Recording may not be saved.";
 "记录暂存快满了，会自动清理已存好的旧点" = "Recording buffer is nearly full. Old saved points will be cleared.";
 "记录暂存满 60% 时，会自动删除已经存进足迹的旧点。" = "When the recording buffer is 60% full, old points already saved to footprints are removed.";
+"步行" = "Walking";
+"跑步" = "Running";
+"骑行" = "Cycling";
+"开车" = "Driving";
+"地铁" = "Metro";
+"飞行" = "Flying";
+"按出行方式" = "By Travel Mode";
+"出行方式" = "Travel Modes";
+"配方" = "Recipes";
+"保存为配方" = "Save as Recipe";
+"配方名称" = "Recipe name";
+"保存" = "Save";
+"还没有配方" = "No recipes yet";
+"最多保存 20 个配方" = "Up to 20 recipes";
