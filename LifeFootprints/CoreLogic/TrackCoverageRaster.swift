@@ -118,27 +118,36 @@ public enum TrackHeatRaster {
 }
 
 public enum TrackFogRaster {
+    public static let featherFraction: CGFloat = 0.35
+    public static let featherSteps = 5
+
     public static func paint(in context: CGContext, rect: CGRect, fogColor: CGColor,
                              polylines: [[CGPoint]], dots: [CGPoint], clearWidth: CGFloat) {
         context.saveGState()
         context.setFillColor(fogColor)
         context.fill(rect)
-        context.setBlendMode(.clear)
-        context.setLineWidth(clearWidth)
+        context.setBlendMode(.destinationOut)
         context.setLineCap(.round)
         context.setLineJoin(.round)
-        for line in polylines where line.count > 1 {
-            context.beginPath()
-            context.addLines(between: line)
-            context.strokePath()
+        let linePath = CGMutablePath()
+        for line in polylines where line.count > 1 { linePath.addLines(between: line) }
+        let steps = featherSteps
+        for step in 1...steps {
+            let width = clearWidth * (1 - featherFraction * CGFloat(step - 1) / CGFloat(steps - 1))
+            let alpha = 1 / CGFloat(steps - step + 1)
+            context.setAlpha(alpha)
+            context.setLineWidth(width)
+            if !linePath.isEmpty {
+                context.addPath(linePath)
+                context.strokePath()
+            }
+            let radius = width / 2
+            for point in dots {
+                context.addEllipse(in: CGRect(x: point.x - radius, y: point.y - radius,
+                                              width: width, height: width))
+            }
+            context.fillPath()
         }
-        let radius = clearWidth / 2
-        context.beginPath()
-        for point in dots {
-            context.addEllipse(in: CGRect(x: point.x - radius, y: point.y - radius,
-                                          width: clearWidth, height: clearWidth))
-        }
-        context.fillPath()
         context.restoreGState()
     }
 }

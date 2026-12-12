@@ -45,9 +45,24 @@ public struct TrackColorPreset: Equatable, Sendable {
     public let today: TrackRGB
     public let fog: TrackRGB
 
-    public var lineColor: TrackRGB { historyStops[historyStops.count / 2] }
+    public static let byModeID = "bymode"
+
+    public var isByMode: Bool { id == Self.byModeID }
+    public var hasGradient: Bool { historyStops.count > 1 && !isByMode }
+
+    public var lineColor: TrackRGB {
+        isByMode ? Self.lavender.lineColor : historyStops[historyStops.count / 2]
+    }
+
+    public func gradientColor(at fraction: Double) -> TrackRGB {
+        guard historyStops.count > 1 else { return lineColor }
+        let position = min(1, max(0, fraction.isFinite ? fraction : 0)) * Double(historyStops.count - 1)
+        let lower = min(historyStops.count - 2, Int(position))
+        return historyStops[lower].mixed(with: historyStops[lower + 1], position - Double(lower))
+    }
 
     public var heatStops: [TrackRGB] {
+        if isByMode { return Self.lavender.heatStops }
         guard historyStops.count == 1, let base = historyStops.first else { return historyStops }
         return [base.mixed(with: TrackRGB(0, 0, 0), 0.45), base,
                 base.mixed(with: TrackRGB(1, 1, 1), 0.6)]
@@ -86,8 +101,13 @@ public struct TrackColorPreset: Equatable, Sendable {
         historyStops: [TrackRGB(hex: 0x1C1C22)],
         today: TrackRGB(hex: 0xE5484D), fog: TrackRGB(hex: 0x000000))
 
+    public static let byMode = TrackColorPreset(
+        id: byModeID, name: "按出行方式",
+        historyStops: TravelMode.allCases.map(\.color),
+        today: TrackRGB(0.98, 0.66, 0.15), fog: TrackRGB(0.16, 0.14, 0.30))
+
     public static let all: [TrackColorPreset] = [
-        lavender, aurora, persimmon, gold, glacier, sakura, forest, ink
+        lavender, aurora, persimmon, gold, glacier, sakura, forest, ink, byMode
     ]
 
     public static func preset(id: String) -> TrackColorPreset {
@@ -104,10 +124,13 @@ public struct TrackStyle: Codable, Equatable, Sendable {
     public var presetID: String = TrackColorPreset.lavender.id
     public private(set) var size = TrackStyle.defaultSize
     public private(set) var opacity = TrackStyle.defaultOpacity
+    public var hiddenModes: Set<TravelMode> = []
 
     public init() {}
 
-    public init(mode: TrackRenderMode, presetID: String, size: Double, opacity: Double) {
+    public init(mode: TrackRenderMode, presetID: String, size: Double, opacity: Double,
+                hiddenModes: Set<TravelMode> = []) {
+        self.hiddenModes = hiddenModes
         self.mode = mode
         self.presetID = presetID
         self.size = Self.clamp(size)
@@ -121,10 +144,12 @@ public struct TrackStyle: Codable, Equatable, Sendable {
             presetID: try c.decodeIfPresent(String.self, forKey: .presetID)
                 ?? TrackColorPreset.lavender.id,
             size: try c.decodeIfPresent(Double.self, forKey: .size) ?? Self.defaultSize,
-            opacity: try c.decodeIfPresent(Double.self, forKey: .opacity) ?? Self.defaultOpacity)
+            opacity: try c.decodeIfPresent(Double.self, forKey: .opacity) ?? Self.defaultOpacity,
+            hiddenModes: try c.decodeIfPresent(Set<TravelMode>.self, forKey: .hiddenModes) ?? [])
     }
 
     public var preset: TrackColorPreset { TrackColorPreset.preset(id: presetID) }
+    public var usesModeColors: Bool { preset.isByMode }
     public var sizeScale: Double { 0.4 + 1.2 * size }
     public var alphaScale: Double { 0.2 + 1.6 * opacity }
     public var coverageAlpha: Double { 0.2 + 0.8 * opacity }

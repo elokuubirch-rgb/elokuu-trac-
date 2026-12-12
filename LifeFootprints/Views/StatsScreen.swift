@@ -10,6 +10,8 @@ struct StatsScreen: View {
     @State private var hasSummary = false
     @State private var statsRefreshing = true
     @State private var recordingHealth = RecordingHealthStore.shared
+    @State private var travelTotals: TravelTotals?
+    @State private var travelGeneration = -1
     @State private var persistentLoadGeneration = 0
     @State private var clustersGeneration = 0
     @State private var appliedClusterKey: StatsClusterCacheKey?
@@ -54,6 +56,7 @@ struct StatsScreen: View {
                     }
                     .cardStyle()
                     yearlyCard
+                    travelCard
                     clustersCard
                     if let first = stats.firstDate, let last = stats.lastDate {
                         HStack {
@@ -120,6 +123,8 @@ struct StatsScreen: View {
             snapshots = []
             cachedStats = FootprintStats()
             cachedClusters = []
+            travelTotals = nil
+            travelGeneration = -1
             hasSummary = true
             statsRefreshing = false
             appliedClusterKey = nil
@@ -199,6 +204,64 @@ struct StatsScreen: View {
             statsRefreshing = false
         }
         scheduleClustersRebuild()
+        scheduleTravelTotals()
+    }
+
+    private func scheduleTravelTotals() {
+        let generation = SnapshotCache.pointSnapshotGeneration
+        guard generation > 0, generation != travelGeneration else { return }
+        travelGeneration = generation
+        let source = SnapshotCache.pointSnapshots
+        Task {
+            let totals = await Task.detached(priority: .utility) {
+                TravelModeClassifier.totals(
+                    snapshots: source, intervals: MotionIntervalStore.shared.intervals())
+            }.value
+            guard generation == travelGeneration else { return }
+            travelTotals = totals
+        }
+    }
+
+    private func travelDuration(_ seconds: Double) -> String {
+        let formatter = DateComponentsFormatter()
+        formatter.allowedUnits = seconds >= 3_600 ? [.hour, .minute] : [.minute]
+        formatter.unitsStyle = .abbreviated
+        formatter.zeroFormattingBehavior = .dropAll
+        return formatter.string(from: max(60, seconds.rounded())) ?? ""
+    }
+
+    private var travelCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("出行方式").font(.headline)
+            let rows = TravelMode.allCases.filter { (travelTotals?.meters[$0] ?? 0) > 0 }
+            if rows.isEmpty {
+                Text("暂无数据")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else if let totals = travelTotals {
+                let maxSeconds = rows.map { totals.seconds[$0] ?? 0 }.max() ?? 1
+                ForEach(rows, id: \.self) { mode in
+                    let seconds = totals.seconds[mode] ?? 0
+                    let kilometers = (totals.meters[mode] ?? 0) / 1_000
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(LocalizedStringKey(mode.title)).font(.system(size: 14, weight: .semibold))
+                            Spacer()
+                            Text("\(travelDuration(seconds)) · \(String(format: "%.1f KM", kilometers))")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                        }
+                        GeometryReader { proxy in
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(Color(uiColor: mode.color.uiColor))
+                                .frame(width: max(4, proxy.size.width * CGFloat(seconds / max(1, maxSeconds))))
+                        }
+                        .frame(height: 6)
+                    }
+                }
+            }
+        }
+        .cardStyle()
     }
 
     private func loadPersistentSnapshot() {

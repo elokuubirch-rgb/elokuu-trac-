@@ -491,3 +491,17 @@
 "3D" = "3D";
 "地名" = "Place names";
 "地铁、隧道与路口数据 © OpenStreetMap 贡献者\n地图瓦片 © MapTiler · © OpenStreetMap 贡献者" = "Metro, tunnel and intersection data © OpenStreetMap contributors\nMap tiles © MapTiler · © OpenStreetMap contributors";
+"步行" = "Walking";
+"跑步" = "Running";
+"骑行" = "Cycling";
+"开车" = "Driving";
+"地铁" = "Metro";
+"飞行" = "Flying";
+"按出行方式" = "By Travel Mode";
+"出行方式" = "Travel Modes";
+"配方" = "Recipes";
+"保存为配方" = "Save as Recipe";
+"配方名称" = "Recipe name";
+"保存" = "Save";
+"还没有配方" = "No recipes yet";
+"最多保存 20 个配方" = "Up to 20 recipes";

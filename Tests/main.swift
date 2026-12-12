@@ -731,6 +731,7 @@ check(MapSourceInputParser.parse(genericIframe)?.urlTemplate ==
 
 runRecordedActivityContinuityChecks()
 runTrackStyleChecks()
+runTravelModeChecks()
 runMotionTunnelChecks()
 runRegionDataChecks()
 runStorageChecks()
