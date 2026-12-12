@@ -264,6 +264,14 @@ final class RecordingRecoveryCoordinator: @unchecked Sendable {
 
     func recover() async throws { try await perform { try self.recoverOnQueue() } }
 
+    func recoverForLaunch() async throws {
+        try await perform {
+            do { try self.recoverOnQueue() }
+            catch LocationJournal.Failure.resetPending { throw LocationJournal.Failure.resetPending }
+            catch { self.failed(error) }
+        }
+    }
+
     func healthSnapshot() async throws -> RecordingHealthSnapshot {
         try await perform {
             self.health.durations = self.checkpoint?.durations?.summary

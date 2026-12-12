@@ -105,7 +105,7 @@ struct LifeFootprintsApp: App {
                 return
             }
             #endif
-            if try await RecordingServices.coordinator?.resetIsPending() == true {
+            if (try? await RecordingServices.coordinator?.resetIsPending()) == true {
                 try await DataManagementService.resetAllLocalData(in: container.mainContext)
             }
             if UserDefaults.standard.bool(forKey: RecordingServices.restoreResetPendingKey) {
@@ -116,7 +116,7 @@ struct LifeFootprintsApp: App {
             ReviewHistoryStore.configure(container: container)
             ObservationEvidenceStore.shared.configure(container: container)
             TrackPointBatchWriter.shared.configure(container: container)
-            try await RecordingServices.coordinator?.recover()
+            try await RecordingServices.coordinator?.recoverForLaunch()
             #if DEBUG
             if ProcessInfo.processInfo.environment["FP_UI_TEST"] != "1" {
                 PhotoIndexSyncService.configure(container: container)

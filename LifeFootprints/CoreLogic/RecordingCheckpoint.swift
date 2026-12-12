@@ -63,4 +63,39 @@ public struct RecordingEnvelope: Codable, Sendable {
         self.runID = runID
         self.configuration = configuration
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case eventKind, sample, receivedAt, receivedUptime, runID, configuration, defaultConfiguration
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        eventKind = try container.decodeIfPresent(RecordingEventKind.self, forKey: .eventKind)
+        sample = try container.decode(RawLocationSample.self, forKey: .sample)
+        receivedAt = try container.decode(Date.self, forKey: .receivedAt)
+        receivedUptime = try container.decode(TimeInterval.self, forKey: .receivedUptime)
+        runID = try container.decode(UUID.self, forKey: .runID)
+        if let full = try container.decodeIfPresent(LocationFilterConfiguration.self, forKey: .configuration) {
+            configuration = full
+        } else if try container.decodeIfPresent(Bool.self, forKey: .defaultConfiguration) == true {
+            configuration = LocationFilterConfiguration()
+        } else {
+            throw DecodingError.keyNotFound(CodingKeys.configuration, .init(
+                codingPath: container.codingPath, debugDescription: "missing configuration"))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(eventKind, forKey: .eventKind)
+        try container.encode(sample, forKey: .sample)
+        try container.encode(receivedAt, forKey: .receivedAt)
+        try container.encode(receivedUptime, forKey: .receivedUptime)
+        try container.encode(runID, forKey: .runID)
+        if configuration == LocationFilterConfiguration() {
+            try container.encode(true, forKey: .defaultConfiguration)
+        } else {
+            try container.encode(configuration, forKey: .configuration)
+        }
+    }
 }

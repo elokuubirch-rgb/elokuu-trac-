@@ -177,6 +177,7 @@ struct MainTabView: View {
             }
             .tint(AppTheme(rawValue: themeRaw)?.color ?? .red)
             .preferredColorScheme(.dark)
+            .overlay(alignment: .top) { RecordingStorageBanner() }
             .onAppear(perform: applyTestHooks)
             .onReceive(NotificationCenter.default.publisher(for: .mapSnapshotReady)) { _ in
                 guard !didScheduleLegacyRouteMigration else { return }

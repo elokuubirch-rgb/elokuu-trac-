@@ -286,6 +286,8 @@ final class LocationJournal: @unchecked Sendable {
             try transaction {
                 try execute("DELETE FROM raw_sample WHERE materialized=1 AND received_at<?",
                             [.double(cutoff.timeIntervalSince1970)])
+                try execute("DELETE FROM raw_sample WHERE materialized=1 AND decision LIKE 'rejected%' AND received_at<?",
+                            [.double(Date().timeIntervalSince1970 - 3_600)])
                 try execute("DELETE FROM recording_outbox WHERE materialized=1 AND created_at<?",
                             [.double(cutoff.timeIntervalSince1970)])
             }

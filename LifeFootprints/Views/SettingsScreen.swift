@@ -329,6 +329,11 @@ struct SettingsScreen: View {
     @ViewBuilder
     private var cacheSection: some View {
         Section("缓存") {
+            NavigationLink { StorageUsageView() } label: {
+                SettingsLabel("存储空间", subtitle: "查看各部分占用，快满时提醒")
+            }
+            .accessibilityIdentifier("storage-usage-link")
+
             SettingsLabel(
                 "轨迹缓存",
                 subtitle: trajectoryCacheSubtitle,
