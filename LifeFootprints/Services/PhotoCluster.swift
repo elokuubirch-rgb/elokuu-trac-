@@ -31,6 +31,7 @@ struct PhotoCluster: Identifiable {
     let thumbPath: String?
     let sampleIds: [String]?
     var locationEvidence: String? = nil
+    var includesToday = false
 
     var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: lat, longitude: lon) }
 
@@ -41,6 +42,7 @@ struct PhotoCluster: Identifiable {
             && isCountryLevel == other.isCountryLevel
             && thumbPath == other.thumbPath
             && locationEvidence == other.locationEvidence
+            && includesToday == other.includesToday
     }
 }
 
@@ -56,6 +58,7 @@ private struct ClusterCell {
     var nameCounts: [String: Int] = [:]
     var routeAnchors: [(latitude: Double, longitude: Double)] = []
     var hasTimeInference = false
+    var includesToday = false
     var densityCells: [Int: (count: Int, latSum: Double, lonSum: Double)] = [:]
 
     mutating func addDensity(lat: Double, lon: Double) {
@@ -124,6 +127,7 @@ struct ClusterIndex {
         var sBuckets: [String: ClusterCell] = [:]
         var siBuckets: [String: ClusterCell] = [:]
         var trailQueryContext = TrailSnapQueryContext()
+        let todayStart = Calendar.current.startOfDay(for: Date())
         #if DEBUG
         var photoMatchingMilliseconds = 0.0
         var temporalQueryCount = 0
@@ -140,6 +144,7 @@ struct ClusterIndex {
             var c = cell[key] ?? ClusterCell()
             c.count += 1
             c.hasTimeInference = c.hasTimeInference || timeInferred
+            c.includesToday = c.includesToday || r.timestamp >= todayStart
             c.latSum += lat
             c.lonSum += lon
             if tracksDensity { c.addDensity(lat: lat, lon: lon) }
@@ -264,7 +269,8 @@ struct ClusterIndex {
                     thumbPath: cell.thumb,
                     sampleIds: cell.samples.isEmpty ? nil : cell.samples,
                     locationEvidence: cell.hasTimeInference ? "时间推断" :
-                        (cell.routeAnchors.isEmpty ? nil : "轨迹参考"))
+                        (cell.routeAnchors.isEmpty ? nil : "轨迹参考"),
+                    includesToday: cell.includesToday)
             }
         }
 
