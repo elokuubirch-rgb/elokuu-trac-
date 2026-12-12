@@ -3,16 +3,17 @@ import HealthKit
 import CoreLocation
 import SwiftData
 
-@MainActor
 enum HealthKitService {
 
     static var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
 
+    @MainActor
     static func resetLocalSyncState() {
         HealthKitAnchorStore.reset()
         HealthKitSyncStatusStore.reset()
     }
 
+    @MainActor
     static func enableAutomaticSync(container: ModelContainer) async -> Bool {
         guard isAvailable else {
             HealthKitSyncStatusStore.setEnabled(false)
@@ -20,23 +21,30 @@ enum HealthKitService {
             return false
         }
         let store = HKHealthStore()
-        do {
-            try await store.requestAuthorization(toShare: [], read: [
-                HKObjectType.workoutType(),
-                HKSeriesType.workoutRoute(),
-            ])
-            HealthKitSyncStatusStore.setEnabled(true)
-            HealthKitSyncCoordinator.shared.activate(container: container)
-            appLog.info("[Health] 自动同步授权流程完成")
-            return true
-        } catch {
+        if let error = await requestAuthorization(store) {
             HealthKitSyncStatusStore.setEnabled(false)
             HealthKitSyncStatusStore.markFailed(error.localizedDescription)
             appLog.error("[Health] 授权失败: \(error.localizedDescription)")
             return false
         }
+        HealthKitSyncStatusStore.setEnabled(true)
+        HealthKitSyncCoordinator.shared.activate(container: container)
+        appLog.info("[Health] 自动同步授权流程完成")
+        return true
     }
 
+    private static func requestAuthorization(_ store: HKHealthStore) async -> Error? {
+        await withCheckedContinuation { continuation in
+            store.requestAuthorization(toShare: [], read: [
+                HKObjectType.workoutType(),
+                HKSeriesType.workoutRoute(),
+            ]) { _, error in
+                continuation.resume(returning: error)
+            }
+        }
+    }
+
+    @MainActor
     static func requestAndImport(container: ModelContainer,
                                  enableAutomaticSync: Bool,
                                  progress: @escaping @Sendable (String) -> Void) async -> Int {
@@ -45,12 +53,7 @@ enum HealthKitService {
             return 0
         }
         let store = HKHealthStore()
-        do {
-            try await store.requestAuthorization(toShare: [], read: [
-                HKObjectType.workoutType(),
-                HKSeriesType.workoutRoute(),
-            ])
-        } catch {
+        if let error = await requestAuthorization(store) {
             appLog.error("[Health] 授权失败: \(error.localizedDescription)")
             HealthKitSyncStatusStore.setEnabled(false)
             HealthKitSyncStatusStore.markFailed(error.localizedDescription)
@@ -65,44 +68,44 @@ enum HealthKitService {
     }
 
     static func performFullSync(store: HKHealthStore, container: ModelContainer,
-                                progress: @escaping @Sendable (String) -> Void) async -> Int {
+                                progress: @escaping @Sendable (String) -> Void) -> Int {
         do {
-            let workouts = try await fetchWorkouts(store: store)
+            let workouts = try fetchWorkouts(store: store)
             appLog.info("[Health] 全量锻炼记录 \(workouts.count) 条")
-            guard let added = await importChanges(
+            guard let added = importChanges(
                 workouts: workouts, deletedWorkoutIDs: [], store: store,
                 container: container, progress: progress) else {
-                HealthKitSyncStatusStore.markFailed("本地健康数据保存失败")
+                markFailedOnMain("本地健康数据保存失败")
                 return 0
             }
-            HealthKitSyncStatusStore.markSucceeded()
+            markSucceededOnMain()
             return added
         } catch {
             appLog.error("[Health] 全量查询失败: \(error.localizedDescription)")
-            HealthKitSyncStatusStore.markFailed(error.localizedDescription)
+            markFailedOnMain(error.localizedDescription)
             return 0
         }
     }
 
     static func performIncrementalSync(store: HKHealthStore, container: ModelContainer,
                                        forcePendingRetry: Bool,
-                                       progress: @escaping @Sendable (String) -> Void) async -> Int {
+                                       progress: @escaping @Sendable (String) -> Void) -> Int {
         let previousAnchor = HealthKitAnchorStore.load()
         do {
             #if DEBUG
-            let changes = try await PerformanceDiagnostics.measureAsync(
+            let changes = try PerformanceDiagnostics.measure(
                 "HealthKit.anchoredSync") {
-                    try await fetchWorkoutChanges(store: store, anchor: previousAnchor)
+                    try fetchWorkoutChanges(store: store, anchor: previousAnchor)
                 }
             #else
-            let changes = try await fetchWorkoutChanges(store: store, anchor: previousAnchor)
+            let changes = try fetchWorkoutChanges(store: store, anchor: previousAnchor)
             #endif
             let pendingIDs = pendingWorkoutIDs(
                 in: container, forceRetry: forcePendingRetry)
             let changedIDs = Set(changes.workouts.map(\.uuid))
             let retryIDs = pendingIDs.subtracting(changedIDs)
             let retries = retryIDs.isEmpty
-                ? [] : try await fetchWorkouts(store: store, ids: retryIDs)
+                ? [] : try fetchWorkouts(store: store, ids: retryIDs)
             #if DEBUG
             PerformanceDiagnostics.count("HealthKit.routeRetry.workouts", by: retries.count)
             #endif
@@ -121,32 +124,44 @@ enum HealthKitService {
             #endif
             if all.isEmpty, changes.deleted.isEmpty {
                 if let newAnchor = changes.newAnchor { HealthKitAnchorStore.save(newAnchor) }
-                HealthKitSyncStatusStore.markSucceeded()
+                markSucceededOnMain()
                 appLog.info("[Health] 增量同步完成：无数据变化")
                 return 0
             }
-            guard let added = await importChanges(
+            guard let added = importChanges(
                 workouts: all, deletedWorkoutIDs: Set(changes.deleted.map(\.uuid)),
                 store: store, container: container, progress: progress) else {
-                HealthKitSyncStatusStore.markFailed("本地健康数据保存失败")
+                markFailedOnMain("本地健康数据保存失败")
                 return 0
             }
             if let newAnchor = changes.newAnchor { HealthKitAnchorStore.save(newAnchor) }
-            HealthKitSyncStatusStore.markSucceeded()
+            markSucceededOnMain()
             appLog.info("[Health] 增量同步：变化 \(changes.workouts.count)，重试 \(retries.count)，删除 \(changes.deleted.count)")
             return added
         } catch {
             appLog.error("[Health] 增量查询失败: \(error.localizedDescription)")
-            HealthKitSyncStatusStore.markFailed(error.localizedDescription)
+            markFailedOnMain(error.localizedDescription)
             return 0
         }
     }
 
-    nonisolated private static func importChanges(
+    private static func markSucceededOnMain() {
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { HealthKitSyncStatusStore.markSucceeded() }
+        }
+    }
+
+    private static func markFailedOnMain(_ message: String) {
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { HealthKitSyncStatusStore.markFailed(message) }
+        }
+    }
+
+    private static func importChanges(
         workouts: [HKWorkout], deletedWorkoutIDs: Set<UUID>,
         store: HKHealthStore, container: ModelContainer,
         progress: @escaping @Sendable (String) -> Void
-    ) async -> Int? {
+    ) -> Int? {
         let deletedStrings = Set(deletedWorkoutIDs.map(\.uuidString))
         var workoutInsertedOrUpdated = false
         var workoutDeleted = false
@@ -234,7 +249,7 @@ enum HealthKitService {
             let routesToFetch = window.filter {
                 !availableWorkoutIDs.contains($0.uuid.uuidString)
             }
-            let routeOutcomes = await fetchRouteOutcomes(
+            let routeOutcomes = fetchRouteOutcomes(
                 workouts: routesToFetch, store: store)
             #if DEBUG
             if !routesToFetch.isEmpty {
@@ -442,32 +457,32 @@ enum HealthKitService {
     }
 
     private static func fetchWorkoutChanges(store: HKHealthStore,
-                                            anchor: HKQueryAnchor?) async throws -> WorkoutChanges {
-        try await withCheckedThrowingContinuation { continuation in
+                                            anchor: HKQueryAnchor?) throws -> WorkoutChanges {
+        try BlockingCall.run { finish in
             let query = HKAnchoredObjectQuery(
                 type: HKObjectType.workoutType(), predicate: nil, anchor: anchor,
                 limit: HKObjectQueryNoLimit) { _, samples, deleted, newAnchor, error in
-                if let error { continuation.resume(throwing: error); return }
-                continuation.resume(returning: WorkoutChanges(
+                if let error { finish(.failure(error)); return }
+                finish(.success(WorkoutChanges(
                     workouts: (samples as? [HKWorkout]) ?? [],
                     deleted: deleted ?? [],
-                    newAnchor: newAnchor))
+                    newAnchor: newAnchor)))
             }
             store.execute(query)
         }
     }
 
     private static func fetchWorkouts(store: HKHealthStore,
-                                      ids: Set<UUID>? = nil) async throws -> [HKWorkout] {
-        try await withCheckedThrowingContinuation { continuation in
+                                      ids: Set<UUID>? = nil) throws -> [HKWorkout] {
+        try BlockingCall.run { finish in
             let predicate = ids.map { HKQuery.predicateForObjects(with: $0) }
             let query = HKSampleQuery(
                 sampleType: HKObjectType.workoutType(),
                 predicate: predicate,
                 limit: HKObjectQueryNoLimit,
                 sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]) { _, samples, error in
-                if let error { continuation.resume(throwing: error); return }
-                continuation.resume(returning: (samples as? [HKWorkout]) ?? [])
+                if let error { finish(.failure(error)); return }
+                finish(.success((samples as? [HKWorkout]) ?? []))
             }
             store.execute(query)
         }
@@ -500,99 +515,129 @@ enum HealthKitService {
         case failure(String)
     }
 
-    nonisolated private static func fetchRouteOutcomes(
-        workouts: [HKWorkout], store: HKHealthStore
-    ) async -> [String: RouteFetchOutcome] {
-        await withTaskGroup(of: (String, RouteFetchOutcome).self) { group in
-            for workout in workouts {
-                group.addTask {
-                    let workoutID = workout.uuid.uuidString
-                    do {
-                        return (workoutID, .success(
-                            try await fetchRoutes(workout: workout, store: store)))
-                    } catch {
-                        return (workoutID, .failure(error.localizedDescription))
-                    }
-                }
-            }
-            var outcomes: [String: RouteFetchOutcome] = [:]
-            outcomes.reserveCapacity(workouts.count)
-            for await (workoutID, outcome) in group {
-                outcomes[workoutID] = outcome
-            }
+    private final class OutcomeBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var outcomes: [String: RouteFetchOutcome] = [:]
+
+        func set(_ id: String, _ outcome: RouteFetchOutcome) {
+            lock.lock()
+            outcomes[id] = outcome
+            lock.unlock()
+        }
+
+        func all() -> [String: RouteFetchOutcome] {
+            lock.lock()
+            defer { lock.unlock() }
             return outcomes
         }
     }
 
-    nonisolated private static func fetchRoutes(
-        workout: HKWorkout, store: HKHealthStore
-    ) async throws -> [RoutePayload] {
-        let routes: [HKWorkoutRoute] = try await withCheckedThrowingContinuation { continuation in
-            let query = HKSampleQuery(
-                sampleType: HKSeriesType.workoutRoute(),
-                predicate: HKQuery.predicateForObjects(from: workout),
-                limit: HKObjectQueryNoLimit,
-                sortDescriptors: nil) { _, samples, error in
-                if let error { continuation.resume(throwing: error); return }
-                continuation.resume(returning: (samples as? [HKWorkoutRoute]) ?? [])
+    private static func fetchRouteOutcomes(
+        workouts: [HKWorkout], store: HKHealthStore
+    ) -> [String: RouteFetchOutcome] {
+        let group = DispatchGroup()
+        let box = OutcomeBox()
+        for workout in workouts {
+            let workoutID = workout.uuid.uuidString
+            group.enter()
+            fetchRoutes(workout: workout, store: store) { result in
+                switch result {
+                case .success(let payloads): box.set(workoutID, .success(payloads))
+                case .failure(let error): box.set(workoutID, .failure(error.localizedDescription))
+                }
+                group.leave()
             }
-            store.execute(query)
         }
-        var result: [RoutePayload] = []
-        for route in routes {
-            let locations = try await fetchLocations(route: route, store: store)
-            result.append(RoutePayload(
-                routeID: route.uuid.uuidString,
-                sourceIdentifier: route.sourceRevision.source.bundleIdentifier,
-                sourceName: route.sourceRevision.source.name,
-                deviceIdentifier: route.device?.localIdentifier,
-                locations: locations))
-        }
-        return result
+        group.wait()
+        return box.all()
     }
 
-    nonisolated private static func fetchLocations(
-        route: HKWorkoutRoute, store: HKHealthStore
-    ) async throws -> [CLLocation] {
-        try await withCheckedThrowingContinuation { continuation in
-            final class Box: @unchecked Sendable {
-                private let lock = NSLock()
-                var points: [CLLocation] = []
-                var resumed = false
+    private static func fetchRoutes(
+        workout: HKWorkout, store: HKHealthStore,
+        completion: @escaping (Result<[RoutePayload], Error>) -> Void
+    ) {
+        let query = HKSampleQuery(
+            sampleType: HKSeriesType.workoutRoute(),
+            predicate: HKQuery.predicateForObjects(from: workout),
+            limit: HKObjectQueryNoLimit,
+            sortDescriptors: nil) { _, samples, error in
+            if let error { completion(.failure(error)); return }
+            let routes = (samples as? [HKWorkoutRoute]) ?? []
+            fetchPayloads(routes: routes, index: 0, accumulated: [],
+                          store: store, completion: completion)
+        }
+        store.execute(query)
+    }
 
-                func append(_ locations: [CLLocation], done: Bool,
-                            error: Error?) -> Result<[CLLocation], Error>? {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    points.append(contentsOf: locations)
-                    guard (done || error != nil), !resumed else { return nil }
-                    resumed = true
-                    if let error { return .failure(error) }
-                    return .success(points)
-                }
+    private static func fetchPayloads(
+        routes: [HKWorkoutRoute], index: Int, accumulated: [RoutePayload],
+        store: HKHealthStore,
+        completion: @escaping (Result<[RoutePayload], Error>) -> Void
+    ) {
+        guard index < routes.count else {
+            completion(.success(accumulated))
+            return
+        }
+        let route = routes[index]
+        fetchLocations(route: route, store: store) { result in
+            switch result {
+            case .failure(let error):
+                completion(.failure(error))
+            case .success(let locations):
+                let payload = RoutePayload(
+                    routeID: route.uuid.uuidString,
+                    sourceIdentifier: route.sourceRevision.source.bundleIdentifier,
+                    sourceName: route.sourceRevision.source.name,
+                    deviceIdentifier: route.device?.localIdentifier,
+                    locations: locations)
+                fetchPayloads(routes: routes, index: index + 1,
+                              accumulated: accumulated + [payload],
+                              store: store, completion: completion)
             }
-            let box = Box()
-            let routeQuery = HKWorkoutRouteQuery(route: route) { _, locations, done, error in
-                if let result = box.append(locations ?? [], done: done, error: error) {
-                    continuation.resume(with: result)
-                }
-            }
-            store.execute(routeQuery)
         }
     }
 
-    nonisolated private static func validMetric(_ value: Double) -> Double? {
+    private static func fetchLocations(
+        route: HKWorkoutRoute, store: HKHealthStore,
+        completion: @escaping (Result<[CLLocation], Error>) -> Void
+    ) {
+        final class Box: @unchecked Sendable {
+            private let lock = NSLock()
+            var points: [CLLocation] = []
+            var resumed = false
+
+            func append(_ locations: [CLLocation], done: Bool,
+                        error: Error?) -> Result<[CLLocation], Error>? {
+                lock.lock()
+                defer { lock.unlock() }
+                points.append(contentsOf: locations)
+                guard (done || error != nil), !resumed else { return nil }
+                resumed = true
+                if let error { return .failure(error) }
+                return .success(points)
+            }
+        }
+        let box = Box()
+        let routeQuery = HKWorkoutRouteQuery(route: route) { _, locations, done, error in
+            if let result = box.append(locations ?? [], done: done, error: error) {
+                completion(result)
+            }
+        }
+        store.execute(routeQuery)
+    }
+
+    private static func validMetric(_ value: Double) -> Double? {
         value >= 0 && value.isFinite ? value : nil
     }
 
-    nonisolated private static func workoutLabel(_ workout: HKWorkout) -> String {
+    private static func workoutLabel(_ workout: HKWorkout) -> String {
         let name = workoutTypeName(workout)
         let df = DateFormatter()
         df.dateFormat = "MM-dd"
         return "\(name) \(df.string(from: workout.startDate))"
     }
 
-    nonisolated private static func workoutTypeName(_ workout: HKWorkout) -> String {
+    private static func workoutTypeName(_ workout: HKWorkout) -> String {
         let name: String
         switch workout.workoutActivityType {
         case .running: name = "跑步"
