@@ -209,6 +209,22 @@ struct BackupWorkoutPoint: Codable {
         course = point.course
         sourceIdentifier = point.sourceIdentifier
     }
+
+    init(workoutID: String, routeID: String, point: RoutePointValue, sourceIdentifier: String?) {
+        self.workoutID = workoutID
+        self.routeID = routeID
+        segmentIndex = point.segmentIndex
+        pointIndex = point.pointIndex
+        latitude = point.latitude
+        longitude = point.longitude
+        altitude = point.altitude
+        timestamp = point.timestamp
+        horizontalAccuracy = point.horizontalAccuracy
+        verticalAccuracy = point.verticalAccuracy
+        speed = point.speed
+        course = point.course
+        self.sourceIdentifier = sourceIdentifier
+    }
 }
 
 struct TraceBackupPreferences: Codable {

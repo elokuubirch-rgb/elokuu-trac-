@@ -62,28 +62,59 @@ enum FootprintExportService {
                                             formatter: ISO8601DateFormatter) throws {
         let context = ModelContext(container)
         context.autosaveEnabled = false
-        let request = FetchDescriptor<WorkoutRoutePoint>(sortBy: [
-            SortDescriptor(\.timestamp), SortDescriptor(\.workoutID),
-            SortDescriptor(\.latitude), SortDescriptor(\.longitude)
-        ])
-        try context.enumerate(request, batchSize: pageSize) { point in
-            try Task.checkCancellation()
-            try autoreleasepool {
-                try row([
-                    "workout_route", number(point.latitude), number(point.longitude), "wgs84",
-                    formatter.string(from: point.timestamp), point.sourceIdentifier ?? "health",
-                    "", "", "",
-                    point.workoutID, point.routeID ?? "",
-                    point.segmentIndex.map(String.init) ?? "",
-                    point.pointIndex.map(String.init) ?? "", number(point.altitude),
-                    point.horizontalAccuracy.map(number) ?? "",
-                    point.verticalAccuracy.map(number) ?? "",
-                    point.speed.map(number) ?? "", point.course.map(number) ?? "",
-                    "wgs84", number(point.latitude), number(point.longitude), "",
-                    "", "", "", "", "", ""
-                ], to: handle)
+        try DatabaseHeavyWorkGate.withExclusiveAccess("FootprintExport.workoutRoutes") {
+            let infos = WorkoutRouteStore.trackInfos(in: context).sorted {
+                ($0.startTime, $0.routeID) < ($1.startTime, $1.routeID)
+            }
+            let trackedRoutes = Set(infos.map(\.routeID))
+            let request = FetchDescriptor<WorkoutRoutePoint>(sortBy: [
+                SortDescriptor(\.timestamp), SortDescriptor(\.workoutID),
+                SortDescriptor(\.latitude), SortDescriptor(\.longitude)
+            ])
+            try context.enumerate(request, batchSize: pageSize) { point in
+                try Task.checkCancellation()
+                if let routeID = point.routeID, trackedRoutes.contains(routeID) { return }
+                try autoreleasepool {
+                    try workoutRouteRow(
+                        workoutID: point.workoutID, routeID: point.routeID,
+                        value: WorkoutRouteStore.value(from: point),
+                        sourceIdentifier: point.sourceIdentifier, formatter: formatter, to: handle)
+                }
+            }
+            for info in infos {
+                try Task.checkCancellation()
+                try autoreleasepool {
+                    guard let track = WorkoutRouteStore.track(routeID: info.routeID, in: context),
+                          let points = WorkoutRouteStore.decode(track) else {
+                        throw CocoaError(.coderReadCorrupt)
+                    }
+                    let source = try WorkoutRouteStore.routeSourceIdentifier(info.routeID, in: context)
+                    for value in WorkoutRouteStore.chronological(points) {
+                        try workoutRouteRow(
+                            workoutID: info.workoutID, routeID: info.routeID, value: value,
+                            sourceIdentifier: source, formatter: formatter, to: handle)
+                    }
+                }
             }
         }
+    }
+
+    private static func workoutRouteRow(workoutID: String, routeID: String?, value: RoutePointValue,
+                                        sourceIdentifier: String?, formatter: ISO8601DateFormatter,
+                                        to handle: FileHandle) throws {
+        try row([
+            "workout_route", number(value.latitude), number(value.longitude), "wgs84",
+            formatter.string(from: value.timestamp), sourceIdentifier ?? "health",
+            "", "", "",
+            workoutID, routeID ?? "",
+            value.segmentIndex.map(String.init) ?? "",
+            value.pointIndex.map(String.init) ?? "", number(value.altitude),
+            value.horizontalAccuracy.map(number) ?? "",
+            value.verticalAccuracy.map(number) ?? "",
+            value.speed.map(number) ?? "", value.course.map(number) ?? "",
+            "wgs84", number(value.latitude), number(value.longitude), "",
+            "", "", "", "", "", ""
+        ], to: handle)
     }
 
     private static func row(_ columns: [String], to handle: FileHandle) throws {

@@ -184,6 +184,9 @@ enum HealthKitService {
                                                    where: pointPredicate)
                         routeDeleted = true
                     }
+                    if try WorkoutRouteStore.deleteTracks(workoutID: targetID, in: deletionContext) {
+                        routeDeleted = true
+                    }
                     if try deletionContext.fetchCount(FetchDescriptor(
                         predicate: routePredicate)) > 0 {
                         try deletionContext.delete(model: WorkoutRouteRecord.self,
@@ -361,17 +364,35 @@ enum HealthKitService {
                         orderByIndex[index] = order
                     }
                 }
-                for (index, location) in ordered.enumerated() {
-                    let order = orderByIndex[index]
-                    context.insert(WorkoutRoutePoint(
-                        workoutID: workoutID, latitude: location.coordinate.latitude,
+                let routePoints = ordered.enumerated().map { index, location in
+                    RoutePointValue(
+                        latitude: location.coordinate.latitude,
                         longitude: location.coordinate.longitude, altitude: location.altitude,
-                        timestamp: location.timestamp, routeID: route.routeID,
-                        segmentIndex: order?.segmentIndex, pointIndex: order?.pointIndex,
+                        timestamp: location.timestamp,
                         horizontalAccuracy: validMetric(location.horizontalAccuracy),
                         verticalAccuracy: validMetric(location.verticalAccuracy),
                         speed: validMetric(location.speed), course: validMetric(location.course),
-                        sourceIdentifier: route.sourceIdentifier))
+                        segmentIndex: orderByIndex[index]?.segmentIndex,
+                        pointIndex: orderByIndex[index]?.pointIndex)
+                }
+                if WorkoutRouteStore.supportsTracks(context),
+                   let track = WorkoutRouteStore.makeTrack(
+                    routeID: route.routeID, workoutID: workoutID, points: routePoints),
+                   WorkoutRouteStore.verify(routePoints, against: track.payload) {
+                    context.insert(track)
+                } else {
+                    for (index, location) in ordered.enumerated() {
+                        let order = orderByIndex[index]
+                        context.insert(WorkoutRoutePoint(
+                            workoutID: workoutID, latitude: location.coordinate.latitude,
+                            longitude: location.coordinate.longitude, altitude: location.altitude,
+                            timestamp: location.timestamp, routeID: route.routeID,
+                            segmentIndex: order?.segmentIndex, pointIndex: order?.pointIndex,
+                            horizontalAccuracy: validMetric(location.horizontalAccuracy),
+                            verticalAccuracy: validMetric(location.verticalAccuracy),
+                            speed: validMetric(location.speed), course: validMetric(location.course),
+                            sourceIdentifier: route.sourceIdentifier))
+                    }
                 }
                 for pair in zip(ordered, ordered.dropFirst()) {
                     elevationGain += max(0, pair.1.altitude - pair.0.altitude)

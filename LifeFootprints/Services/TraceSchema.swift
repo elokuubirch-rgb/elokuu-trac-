@@ -71,23 +71,29 @@ enum TraceSchemaV5: VersionedSchema {
     static var models: [any PersistentModel.Type] { TraceSchemaV4.models + [DayUserRecord.self] }
 }
 
+enum TraceSchemaV6: VersionedSchema {
+    static var versionIdentifier: Schema.Version { .init(6, 0, 0) }
+    static var models: [any PersistentModel.Type] { TraceSchemaV5.models + [WorkoutRouteTrack.self] }
+}
+
 enum TraceSchemaMigrationPlan: SchemaMigrationPlan {
     static var schemas: [any VersionedSchema.Type] {
         [TraceSchemaV0.self, TraceSchemaV1.self, TraceSchemaV2.self, TraceSchemaV3.self,
-         TraceSchemaV4.self, TraceSchemaV5.self]
+         TraceSchemaV4.self, TraceSchemaV5.self, TraceSchemaV6.self]
     }
     static var stages: [MigrationStage] {
         [.lightweight(fromVersion: TraceSchemaV0.self, toVersion: TraceSchemaV1.self),
          .lightweight(fromVersion: TraceSchemaV1.self, toVersion: TraceSchemaV2.self),
          .lightweight(fromVersion: TraceSchemaV2.self, toVersion: TraceSchemaV3.self),
          .lightweight(fromVersion: TraceSchemaV3.self, toVersion: TraceSchemaV4.self),
-         .lightweight(fromVersion: TraceSchemaV4.self, toVersion: TraceSchemaV5.self)]
+         .lightweight(fromVersion: TraceSchemaV4.self, toVersion: TraceSchemaV5.self),
+         .lightweight(fromVersion: TraceSchemaV5.self, toVersion: TraceSchemaV6.self)]
     }
 }
 
 enum TraceModelContainer {
     static func make(configuration: ModelConfiguration) throws -> ModelContainer {
-        let schema = Schema(versionedSchema: TraceSchemaV5.self)
+        let schema = Schema(versionedSchema: TraceSchemaV6.self)
         do {
             return try ModelContainer(for: schema, migrationPlan: TraceSchemaMigrationPlan.self,
                                       configurations: [configuration])
