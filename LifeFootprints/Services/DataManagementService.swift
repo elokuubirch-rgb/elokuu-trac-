@@ -43,6 +43,9 @@ enum DataManagementService {
         let names = Set(container.schema.entities.map(\.name))
         try await Task.detached(priority: .userInitiated) {
             try deleteInBatches(WorkoutRoutePoint.self, container: container)
+            if names.contains("WorkoutRouteTrack") {
+                try deleteInBatches(WorkoutRouteTrack.self, container: container)
+            }
             try deleteInBatches(FootprintPoint.self, container: container)
             try deleteInBatches(RecordingCommitReceipt.self, container: container)
             if names.contains("LocationObservation") {
@@ -67,6 +70,9 @@ enum DataManagementService {
                     try context.delete(model: LocationProcessingDecision.self)
                     try context.delete(model: LocationObservation.self)
                     try context.delete(model: ObservationCapacityLedger.self)
+                }
+                if context.container.schema.entities.contains(where: { $0.name == "WorkoutRouteTrack" }) {
+                    try context.delete(model: WorkoutRouteTrack.self)
                 }
                 try context.delete(model: WorkoutRoutePoint.self)
                 try context.delete(model: WorkoutRouteRecord.self)

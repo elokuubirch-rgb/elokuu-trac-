@@ -733,6 +733,7 @@ runRecordedActivityContinuityChecks()
 runTrackStyleChecks()
 runMotionTunnelChecks()
 runRegionDataChecks()
+runWorkoutRouteCodecChecks()
 
 if failed == 0 {
     print("\n✅ ALL TESTS PASSED (\(passed) checks)")

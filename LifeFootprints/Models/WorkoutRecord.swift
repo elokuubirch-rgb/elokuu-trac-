@@ -106,3 +106,34 @@ final class WorkoutRoutePoint {
         self.sourceIdentifier = sourceIdentifier
     }
 }
+
+@Model
+final class WorkoutRouteTrack {
+    @Attribute(.unique) var routeID: String
+    var workoutID: String
+    var pointCount: Int
+    var startTime: Date
+    var endTime: Date
+    var minLat: Double
+    var maxLat: Double
+    var minLon: Double
+    var maxLon: Double
+    @Attribute(.externalStorage) var payload: Data
+    var formatVersion: Int
+
+    init(routeID: String, workoutID: String, pointCount: Int, startTime: Date, endTime: Date,
+         minLat: Double, maxLat: Double, minLon: Double, maxLon: Double,
+         payload: Data, formatVersion: Int) {
+        self.routeID = routeID
+        self.workoutID = workoutID
+        self.pointCount = pointCount
+        self.startTime = startTime
+        self.endTime = endTime
+        self.minLat = minLat
+        self.maxLat = maxLat
+        self.minLon = minLon
+        self.maxLon = maxLon
+        self.payload = payload
+        self.formatVersion = formatVersion
+    }
+}

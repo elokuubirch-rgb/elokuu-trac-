@@ -184,6 +184,7 @@ struct MainTabView: View {
                 let container = context.container
                 Task.detached(priority: .utility) {
                     _ = LegacyRouteMigration.runIfNeeded(container: container)
+                    WorkoutRouteCompaction.runIfNeeded(container: container)
                 }
             }
             .task {
@@ -341,6 +342,7 @@ struct MainTabView: View {
         .onChange(of: scenePhase) { _, phase in
             LocationService.shared.setAppActive(phase == .active)
             if phase != .active { ReviewHistoryStore.flushNow() }
+            if phase == .background { WorkoutRouteCompaction.requestStop() }
             if phase == .active { PhotoIndexSyncService.shared?.refreshAutomaticSync() }
         }
         .onChange(of: navigation.selectedTab) { oldTab, newTab in

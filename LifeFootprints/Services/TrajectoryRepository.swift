@@ -180,14 +180,19 @@ struct TrajectoryRepository {
         let routeStarts = try inventory.fetch(FetchDescriptor<WorkoutRoutePoint>(
             predicate: #Predicate { $0.pointIndex == 0 }))
         let recordedRouteIDs = Set(routeRecords.map(\.routeID))
-        let unrecordedWorkoutIDs = Set(routeStarts.compactMap { row -> String? in
+        let trackInfos = WorkoutRouteStore.trackInfos(in: inventory)
+        var unrecordedWorkoutIDs = Set(routeStarts.compactMap { row -> String? in
             guard let routeID = row.routeID, !recordedRouteIDs.contains(routeID) else {
                 return nil
             }
             return row.workoutID
         })
+        unrecordedWorkoutIDs.formUnion(trackInfos.compactMap {
+            recordedRouteIDs.contains($0.routeID) ? nil : $0.workoutID
+        })
         let currentWorkoutIDs = Set(routeRecords.map(\.workoutID))
             .union(routeStarts.map(\.workoutID))
+            .union(trackInfos.map(\.workoutID))
         var changedWorkoutIDs = Set(routeRecords.compactMap {
             $0.createdAt > stale.createdAt ? $0.workoutID : nil
         })
@@ -222,7 +227,7 @@ struct TrajectoryRepository {
         }
         let healthTrajectories = unchangedHealth + rebuiltHealth
         let currentHealthPointCount = try inventory.fetchCount(
-            FetchDescriptor<WorkoutRoutePoint>())
+            FetchDescriptor<WorkoutRoutePoint>()) + trackInfos.reduce(0) { $0 + $1.pointCount }
         let materializedHealthPointCount = healthTrajectories.reduce(0) { total, trajectory in
             total + trajectory.segments.reduce(0) { $0 + $1.points.count }
         }
@@ -373,6 +378,8 @@ struct TrajectoryRepository {
             workoutIDs == nil || workoutIDs?.contains(row.workoutID) == true
                 ? row.routeID : nil
         })
+        let trackedRouteIDs = Set(WorkoutRouteStore.trackInfos(in: inventoryContext, workoutIDs: workoutIDs).map(\.routeID))
+        routeIDSet.formUnion(trackedRouteIDs)
         let routeIDs = routeIDSet.sorted()
         var rowCount = 0
         for routeID in routeIDs {
@@ -380,6 +387,21 @@ struct TrajectoryRepository {
             try autoreleasepool {
                 let context = ModelContext(container)
                 context.autosaveEnabled = false
+                if trackedRouteIDs.contains(routeID),
+                   let track = WorkoutRouteStore.track(routeID: routeID, in: context),
+                   let points = WorkoutRouteStore.decode(track) {
+                    for point in WorkoutRouteStore.chronological(points) {
+                        if rowCount.isMultiple(of: TrajectoryReadPagingPolicy.batchSize) { try Task.checkCancellation() }
+                        accumulator.append(WorkoutRoutePointValue(
+                            workoutID: track.workoutID, routeID: routeID,
+                            latitude: point.latitude, longitude: point.longitude,
+                            altitude: point.altitude, timestamp: point.timestamp,
+                            horizontalAccuracy: point.horizontalAccuracy,
+                            speed: point.speed, course: point.course), globalIndex: rowCount)
+                        rowCount += 1
+                    }
+                    return
+                }
                 let targetRouteID = routeID
                 let descriptor = FetchDescriptor<WorkoutRoutePoint>(
                     predicate: #Predicate { $0.routeID == targetRouteID },
@@ -497,11 +519,14 @@ struct TrajectoryRepository {
         var result: [FootprintSnapshot] = []
         var metadataPool = FootprintSnapshotMetadataPool()
         let context = ModelContext(container)
+        let trackInfos = WorkoutRouteStore.trackInfos(in: context)
+        let trackedRouteIDs = Set(trackInfos.map(\.routeID))
         let descriptor = FetchDescriptor<WorkoutRoutePoint>(
             sortBy: [SortDescriptor(\.timestamp)])
         try context.enumerate(
             descriptor, batchSize: TrajectoryReadPagingPolicy.batchSize
         ) { row in
+            if let routeID = row.routeID, trackedRouteIDs.contains(routeID) { return }
             if result.count.isMultiple(of: TrajectoryReadPagingPolicy.batchSize) { try Task.checkCancellation() }
             let metadata = metadataPool.metadata(
                 source: FootprintSource.health.rawValue,
@@ -513,7 +538,26 @@ struct TrajectoryRepository {
                 lat: row.latitude, lon: row.longitude, t: row.timestamp,
                 metadata: metadata))
         }
-        return result
+        guard !trackInfos.isEmpty else { return result }
+        for info in trackInfos {
+            try Task.checkCancellation()
+            try autoreleasepool {
+                guard let track = WorkoutRouteStore.track(routeID: info.routeID, in: context),
+                      let points = WorkoutRouteStore.decode(track) else { return }
+                for point in points {
+                    let metadata = metadataPool.metadata(
+                        source: FootprintSource.health.rawValue,
+                        trajectoryID: "health:\(info.workoutID)", sessionID: info.workoutID,
+                        segmentID: "\(info.routeID):\(point.segmentIndex ?? 0)",
+                        isSuppressedDuplicate: false, suppressedBySource: nil,
+                        connectionEligible: point.horizontalAccuracy.map { $0.isFinite && $0 >= 0 && $0 <= TrackConnectionPolicy.maximumConnectionAccuracy } ?? true)
+                    result.append(FootprintSnapshot(
+                        lat: point.latitude, lon: point.longitude, t: point.timestamp,
+                        metadata: metadata))
+                }
+            }
+        }
+        return result.sorted { $0.t < $1.t }
     }
 
     private static func value(from row: WorkoutRoutePoint) -> WorkoutRoutePointValue {
@@ -579,6 +623,7 @@ struct TrajectoryRepository {
                 workoutIDs.insert(row.workoutID)
                 try Task.checkCancellation()
             }
+        workoutIDs.formUnion(WorkoutRouteStore.trackInfos(in: context, overlapping: interval).map(\.workoutID))
         let activity = Dictionary(workouts.map { ($0.healthKitUUID, $0.workoutType) }, uniquingKeysWith: { first, _ in first })
         let health = workoutIDs.isEmpty ? [] : try loadWorkoutTrajectories(
             activityByWorkout: activity, workoutIDs: workoutIDs).trajectories

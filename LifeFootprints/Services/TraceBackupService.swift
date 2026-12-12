@@ -139,11 +139,18 @@ enum TraceBackupService {
                 ]) { route in try writer.append(BackupWorkoutRoute(route)) }
             }
             try writeSection(.workoutPoints, to: handle, encoder: encoder, sections: &sections) { writer in
-                try writePages(from: container, sortBy: [
-                    SortDescriptor(\WorkoutRoutePoint.workoutID),
-                    SortDescriptor(\WorkoutRoutePoint.timestamp),
-                    SortDescriptor(\WorkoutRoutePoint.pointIndex)
-                ]) { point in try writer.append(BackupWorkoutPoint(point)) }
+                try DatabaseHeavyWorkGate.withExclusiveAccess("TraceBackup.workoutPoints") {
+                    let trackedRoutes = Set(WorkoutRouteStore.trackInfos(in: ModelContext(container)).map(\.routeID))
+                    try writePages(from: container, sortBy: [
+                        SortDescriptor(\WorkoutRoutePoint.workoutID),
+                        SortDescriptor(\WorkoutRoutePoint.timestamp),
+                        SortDescriptor(\WorkoutRoutePoint.pointIndex)
+                    ]) { point in
+                        if let routeID = point.routeID, trackedRoutes.contains(routeID) { return }
+                        try writer.append(BackupWorkoutPoint(point))
+                    }
+                    try WorkoutRouteStore.backupPoints(container: container) { try writer.append($0) }
+                }
             }
             try writeSection(.hiddenPhotos, to: handle, encoder: encoder, sections: &sections) { writer in
                 for id in Set(defaults.stringArray(forKey: "hiddenPhotoLocalIdentifiers") ?? []).sorted() {
