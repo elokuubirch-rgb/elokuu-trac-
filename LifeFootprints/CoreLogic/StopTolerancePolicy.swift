@@ -25,6 +25,7 @@ public struct StopToleranceDecision: Equatable, Sendable {
     public let dwell: TimeInterval
     public let mode: StopTravelMode
     public let reason: String
+    public var exitedAt: TimeInterval?
 }
 
 public enum StopTolerancePolicy {
@@ -36,6 +37,14 @@ public enum StopTolerancePolicy {
     public static let liveSlack: TimeInterval = 30
     public static let fastSpeed = 5.0
     public static let minimumSignalRadius = 40.0
+
+    public static func sleepDwell(_ decision: StopToleranceDecision, stationarySince: TimeInterval?,
+                                  normal: TimeInterval = normalDwell) -> TimeInterval? {
+        if let exitedAt = decision.exitedAt, let stationarySince {
+            return max(1, exitedAt - stationarySince + normal)
+        }
+        return decision.dwell == normal ? nil : decision.dwell
+    }
 
     public static func decide(_ input: StopToleranceInput, normal: TimeInterval = normalDwell) -> StopToleranceDecision {
         let now = input.now
@@ -53,7 +62,7 @@ public enum StopTolerancePolicy {
         if let current, !current.kind.isVehicle, current.kind != .unknown,
            current.kind != .stationary || !nearSignal,
            now - current.start >= exitConfirmation {
-            return .init(dwell: normal, mode: mode, reason: "gotOut")
+            return .init(dwell: normal, mode: mode, reason: "gotOut", exitedAt: current.start)
         }
         if nearSignal {
             return .init(dwell: max(normal, signalDwell), mode: mode, reason: "signal")

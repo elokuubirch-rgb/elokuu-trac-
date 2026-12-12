@@ -122,6 +122,7 @@ struct MainTabView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var navigation: AppNavigationCoordinator
     @State private var chromeHidden = false
+    @State private var motionPrompt = MotionPermissionPrompt.shared
     @State private var launchDataReady = !SnapshotCache.pointSnapshots.isEmpty
     @State private var minimumLogoElapsed = false
     @State private var reviewImmersive = false
@@ -178,6 +179,10 @@ struct MainTabView: View {
             .tint(AppTheme(rawValue: themeRaw)?.color ?? .red)
             .preferredColorScheme(.dark)
             .overlay(alignment: .top) { RecordingStorageBanner() }
+            .sheet(isPresented: $motionPrompt.isPresenting) {
+                MotionPermissionCard(onContinue: { motionPrompt.proceed() },
+                                     onLater: { motionPrompt.postpone() })
+            }
             .onAppear(perform: applyTestHooks)
             .onReceive(NotificationCenter.default.publisher(for: .mapSnapshotReady)) { _ in
                 guard !didScheduleLegacyRouteMigration else { return }

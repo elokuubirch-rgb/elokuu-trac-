@@ -1450,6 +1450,7 @@ final class TrackFogRenderer: MKOverlayRenderer {
 }
 
 final class EstimatedRoutePolyline: MKPolyline {
+    var gapKey: ConnectorGapKey?
     var isSolid = false
     var isToday = false
 }
@@ -1527,6 +1528,7 @@ struct FootprintMapView: UIViewRepresentable {
     var onCameraMoved: (CLLocationCoordinate2D) -> Void
     var onRegionChanged: (MKCoordinateRegion) -> Void
     var onTap: (CLLocationCoordinate2D) -> Void
+    var onConnectorLongPress: (ConnectorGapKey) -> Void = { _ in }
     var onMarkerTap: (PhotoCluster) -> Void
     var onHighlightedPhotoTap: (String) -> Void
     var onDoubleTap: () -> Void
@@ -1626,7 +1628,9 @@ struct FootprintMapView: UIViewRepresentable {
                                          action: #selector(MapCoordinator.noteUserGesture(_:)))
         let pinch = UIPinchGestureRecognizer(target: context.coordinator,
                                              action: #selector(MapCoordinator.noteUserGesture(_:)))
-        for g in [single, chromeShortcut, pan, pinch] {
+        let longPress = UILongPressGestureRecognizer(target: context.coordinator,
+                                                     action: #selector(MapCoordinator.handleConnectorLongPress(_:)))
+        for g in [single, chromeShortcut, pan, pinch, longPress] {
             g.delegate = context.coordinator
             mapView.addGestureRecognizer(g)
         }
@@ -2502,6 +2506,7 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
         estimatedOverlays = desired.map { route in
             var coordinates = route.coordinates
             let polyline = EstimatedRoutePolyline(coordinates: &coordinates, count: coordinates.count)
+            polyline.gapKey = route.gapKey
             polyline.isSolid = route.isSolid
             polyline.isToday = route.isToday
             return polyline
@@ -2949,6 +2954,34 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
             }
         default: break
         }
+    }
+
+    @objc func handleConnectorLongPress(_ g: UILongPressGestureRecognizer) {
+        guard g.state == .began, let mapView = g.view as? MKMapView else { return }
+        let point = g.location(in: mapView)
+        var best: (key: ConnectorGapKey, distance: CGFloat)?
+        for overlay in estimatedOverlays {
+            guard let key = overlay.gapKey else { continue }
+            let raw = overlay.points()
+            let points = (0..<overlay.pointCount).map {
+                mapView.convert(raw[$0].coordinate, toPointTo: mapView)
+            }
+            for (a, b) in zip(points, points.dropFirst()) {
+                let distance = Self.distance(from: point, toSegment: a, b)
+                if distance <= 30, distance < (best?.distance ?? .infinity) { best = (key, distance) }
+            }
+        }
+        guard let best else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        parent.onConnectorLongPress(best.key)
+    }
+
+    private static func distance(from p: CGPoint, toSegment a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let lengthSquared = dx * dx + dy * dy
+        let t = lengthSquared > 0 ? min(1, max(0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSquared)) : 0
+        return hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t))
     }
 
     @objc func handleChromeShortcut(_ g: UITapGestureRecognizer) {

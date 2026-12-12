@@ -1308,7 +1308,8 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
                                lastFastSpeedAt: lastFastSpeedAt, accuracy: sample?.horizontalAccuracy ?? 0,
                                signalDistance: distance),
             normal: sleepConfiguration.stationaryDwell)
-        sleepPolicy.dwellOverride = decision.dwell == sleepConfiguration.stationaryDwell ? nil : decision.dwell
+        sleepPolicy.dwellOverride = StopTolerancePolicy.sleepDwell(
+            decision, stationarySince: sleepPolicy.stationarySince, normal: sleepConfiguration.stationaryDwell)
         let key = "\(decision.dwell)|\(decision.mode.rawValue)|\(decision.reason)"
         guard key != lastStopToleranceKey else { return }
         let quiet = decision.mode == .none && lastStopToleranceKey.isEmpty

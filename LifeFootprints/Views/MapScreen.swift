@@ -176,6 +176,7 @@ struct MapScreen: View {
     @State private var layerMenuVisible = false
     @State private var trackStyle = TrackStyle.load()
     @State private var styleSheetVisible = false
+    @State private var pendingConnector: ConnectorGapKey?
     #if DEBUG
     @State private var bodyDiag = MapBodyDiag()
     #endif
@@ -257,6 +258,7 @@ struct MapScreen: View {
         var showWorkouts: Bool
         var presentationSystem: CoordinateReferenceSystem
         var roadMatchVersion: Int
+        var completionVersion = 0
     }
 
     struct DerivedLayers {
@@ -293,7 +295,8 @@ struct MapScreen: View {
                    snapshotCount: pointSnapshots.count,
                    showLines: showLines, showWorkouts: showWorkouts,
                    presentationSystem: mapPresentationSystem,
-                   roadMatchVersion: roadMatchVersion)
+                   roadMatchVersion: roadMatchVersion,
+                   completionVersion: RouteCompletionStore.shared.version)
     }
 
     private func scheduleDerivedRebuild(_ key: DerivedKey) {
@@ -311,6 +314,7 @@ struct MapScreen: View {
         let matchedSegments = roadMatchedSegments
         let activityRoadBridges = activityRoadBridges
         let usesPersistentLODCache = !usesLaunchPreview
+        let completion = RouteCompletionStore.shared.settings
         #if DEBUG
         let startedAt = CACurrentMediaTime()
         #endif
@@ -325,7 +329,8 @@ struct MapScreen: View {
                         presentationSystem: presentationSystem,
                         usesPersistentLODCache: usesPersistentLODCache,
                         matchedSegments: matchedSegments,
-                        activityRoadBridges: activityRoadBridges)
+                        activityRoadBridges: activityRoadBridges,
+                        completion: completion)
                 }
             #else
             let layers = try Self.computeDerivedLayers(
@@ -334,7 +339,8 @@ struct MapScreen: View {
                 presentationSystem: presentationSystem,
                 usesPersistentLODCache: usesPersistentLODCache,
                 matchedSegments: matchedSegments,
-                activityRoadBridges: activityRoadBridges)
+                activityRoadBridges: activityRoadBridges,
+                completion: completion)
             #endif
             return layers
         }, publish: { layers in
@@ -419,7 +425,8 @@ struct MapScreen: View {
                                                          presentationSystem: CoordinateReferenceSystem,
                                                          usesPersistentLODCache: Bool,
                                                          matchedSegments: [String: RoadMatchedSegment],
-                                                         activityRoadBridges: [ActivityRoadBridge] = []) throws -> DerivedLayers {
+                                                         activityRoadBridges: [ActivityRoadBridge] = [],
+                                                         completion: RouteCompletionSettings = RouteCompletionSettings()) throws -> DerivedLayers {
         try Task.checkCancellation()
         var layers = DerivedLayers()
         layers.presentationSystem = presentationSystem
@@ -458,11 +465,25 @@ struct MapScreen: View {
         layers.visible = visible
         layers.region = boundsRegion(visible)
 
+        if showLines {
+            layers.estimatedRoutes = try MetroGapEstimator.estimate(
+                snapshots: snapshots,
+                includes: {
+                    isInWindow($0) && MapLayerSemantics.isAutoTrajectory(
+                        $0, workoutSourceVisible: showWorkouts)
+                },
+                presentationSystem: presentationSystem,
+                completion: completion)
+        }
+        let solidGaps = Set(layers.estimatedRoutes.filter(\.isSolid).map(\.gapKey))
+        try Task.checkCancellation()
+
         let autoRoutes = makeRoutes(
             from: snapshots, workout: false,
             presentationSystem: presentationSystem,
             usesPersistentLODCache: usesPersistentLODCache,
             matchedSegments: matchedSegments,
+            splitAt: solidGaps,
             includes: {
                 isInWindow($0) && MapLayerSemantics.isAutoTrajectory(
                     $0, workoutSourceVisible: showWorkouts)
@@ -500,15 +521,6 @@ struct MapScreen: View {
         }
         try Task.checkCancellation()
         layers.workoutRoutes = workoutRoutes.routes
-        if showLines {
-            layers.estimatedRoutes = try MetroGapEstimator.estimate(
-                snapshots: snapshots,
-                includes: {
-                    isInWindow($0) && MapLayerSemantics.isAutoTrajectory(
-                        $0, workoutSourceVisible: showWorkouts)
-                },
-                presentationSystem: presentationSystem)
-        }
 
         var recentGPS: [FootprintSnapshot] = []
         for snapshot in snapshots.reversed() where isInWindow(snapshot)
@@ -608,6 +620,7 @@ struct MapScreen: View {
         presentationSystem: CoordinateReferenceSystem,
         usesPersistentLODCache: Bool,
         matchedSegments: [String: RoadMatchedSegment],
+        splitAt: Set<ConnectorGapKey> = [],
         includes: (FootprintSnapshot) -> Bool
     ) -> RouteBuildResult {
         var buckets: [Int: Int] = [:]
@@ -676,6 +689,8 @@ struct MapScreen: View {
                 let crossedDomainBoundary = MapLayerSemantics.crossesTrajectoryBoundary(p, s)
                 let legacyNeedsInference = !MapLayerSemantics.hasExplicitTrajectoryBoundary(p, s)
                 let unsafeGap = gap <= 0 || (!workout && (gap > 5 * 60 || dist > 5_000))
+                    || ConnectorGapFilter.splits(splitAt, from: p.t.timeIntervalSince1970,
+                                                 to: s.t.timeIntervalSince1970)
                 if crossedDomainBoundary || unsafeGap || (legacyNeedsInference
                     && (gap > 45 * 60 || dist > 3000)) {
                     flush()
@@ -851,6 +866,7 @@ struct MapScreen: View {
                 onCameraMoved: handleCameraMoved,
                 onRegionChanged: handleRegionChanged,
                 onTap: handleMapTap,
+                onConnectorLongPress: { pendingConnector = $0 },
                 onMarkerTap: handleMarkerTap,
                 onHighlightedPhotoTap: { assetID in
                     openExplore(ids: [assetID], clusterID: "review-photo:\(assetID)", startAt: 0)
@@ -1067,6 +1083,15 @@ struct MapScreen: View {
         }
         .onChange(of: trackStyle) { _, style in
             style.save()
+        }
+        .confirmationDialog("删除这段补全路线？", isPresented: Binding(
+            get: { pendingConnector != nil }, set: { if !$0 { pendingConnector = nil } }),
+            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let key = pendingConnector { RouteCompletionStore.shared.hide(key) }
+                pendingConnector = nil
+            }
+            Button("取消", role: .cancel) { pendingConnector = nil }
         }
         .sheet(isPresented: $styleSheetVisible) {
             TrackStyleSheet(style: $trackStyle)

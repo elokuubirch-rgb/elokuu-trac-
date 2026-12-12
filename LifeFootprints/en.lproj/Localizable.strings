@@ -470,3 +470,16 @@
 "手机空间快满了，记录可能存不下" = "iPhone storage is nearly full. Recording may not be saved.";
 "记录暂存快满了，会自动清理已存好的旧点" = "Recording buffer is nearly full. Old saved points will be cleared.";
 "记录暂存满 60% 时，会自动删除已经存进足迹的旧点。" = "When the recording buffer is 60% full, old points already saved to footprints are removed.";
+"运动与健身" = "Motion & Fitness";
+"用来分清走路、骑车和坐车" = "Tells walking, cycling and riding apart";
+"已允许" = "Allowed";
+"未允许" = "Not allowed";
+"未询问" = "Not asked";
+"让轨迹更准" = "Make tracks more accurate";
+"Trace 用手机的运动检测分清走路、骑车和坐车。这样等红灯不断线，下车走路也能补上。不会上传。" = "Trace uses your phone's motion detection to tell walking, cycling and riding apart. Waiting at a red light won't break the line, and the walk after getting out is filled in. Nothing is uploaded.";
+"继续" = "Continue";
+"以后再说" = "Not now";
+"自动补全路线" = "Auto-complete routes";
+"隧道、地铁和出门那段，按地图补上" = "Tunnels, metro and the walk out, filled in from the map";
+"恢复已删除的补全路线" = "Restore deleted completed routes";
+"删除这段补全路线？" = "Delete this completed route?";

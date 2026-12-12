@@ -1,5 +1,7 @@
 import CoreMotion
 import Foundation
+import Observation
+import UIKit
 
 final class MotionIntervalStore: @unchecked Sendable {
     static let shared = MotionIntervalStore(url: FileManager.default
@@ -40,6 +42,56 @@ final class MotionIntervalStore: @unchecked Sendable {
     }
 }
 
+enum MotionPermissionState: Sendable {
+    case allowed, denied, notAsked
+
+    static var current: MotionPermissionState {
+        switch CMMotionActivityManager.authorizationStatus() {
+        case .authorized: .allowed
+        case .notDetermined: .notAsked
+        default: .denied
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class MotionPermissionPrompt {
+    static let shared = MotionPermissionPrompt()
+    static let deferredKey = "motionPermissionDeferred"
+
+    var isPresenting = false
+    private(set) var statusVersion = 0
+
+    var isDeferred: Bool { UserDefaults.standard.bool(forKey: Self.deferredKey) }
+
+    func present() { isPresenting = true }
+
+    func postpone() {
+        UserDefaults.standard.set(true, forKey: Self.deferredKey)
+        isPresenting = false
+    }
+
+    func proceed() {
+        UserDefaults.standard.set(false, forKey: Self.deferredKey)
+        isPresenting = false
+        MotionActivityService.shared.requestSystemPermission()
+    }
+
+    func statusChanged() { statusVersion += 1 }
+
+    func openFromSettings() {
+        switch MotionPermissionState.current {
+        case .notAsked:
+            present()
+        case .denied:
+            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+        case .allowed:
+            break
+        }
+    }
+}
+
 @MainActor
 final class MotionActivityService {
     static let shared = MotionActivityService()
@@ -48,6 +100,8 @@ final class MotionActivityService {
     private let store: MotionIntervalStore
     private var liveUpdates = false
     private var permissionRequested = false
+    private var lastRecordingEnabled = false
+    private var lastAppIsActive = false
     private(set) var currentKind: MotionActivityKind = .unknown
     private(set) var currentConfidence = 0
     var onChange: ((MotionActivityKind) -> Void)?
@@ -62,18 +116,30 @@ final class MotionActivityService {
 
     func reconcile(recordingEnabled: Bool, appIsActive: Bool) {
         guard CMMotionActivityManager.isActivityAvailable() else { return }
+        lastRecordingEnabled = recordingEnabled
+        lastAppIsActive = appIsActive
         switch CMMotionActivityManager.authorizationStatus() {
         case .notDetermined:
             guard recordingEnabled, appIsActive, !permissionRequested else { return }
-            permissionRequested = true
-            let now = Date()
-            manager.queryActivityStarting(from: now.addingTimeInterval(-60), to: now, to: .main) { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.reconcile(recordingEnabled: recordingEnabled, appIsActive: appIsActive) }
-            }
+            let prompt = MotionPermissionPrompt.shared
+            if !prompt.isDeferred, !prompt.isPresenting { prompt.present() }
         case .authorized:
             if recordingEnabled { startLiveUpdates() } else { stopLiveUpdates() }
         default:
             stopLiveUpdates()
+        }
+    }
+
+    func requestSystemPermission() {
+        guard CMMotionActivityManager.isActivityAvailable(), !permissionRequested else { return }
+        permissionRequested = true
+        let now = Date()
+        manager.queryActivityStarting(from: now.addingTimeInterval(-60), to: now, to: .main) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                MotionPermissionPrompt.shared.statusChanged()
+                self.reconcile(recordingEnabled: self.lastRecordingEnabled, appIsActive: self.lastAppIsActive)
+            }
         }
     }
 

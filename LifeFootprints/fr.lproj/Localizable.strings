@@ -470,3 +470,16 @@
 "手机空间快满了，记录可能存不下" = "Stockage de l’iPhone presque plein. L’enregistrement peut échouer.";
 "记录暂存快满了，会自动清理已存好的旧点" = "Tampon presque plein. Les anciens points enregistrés seront effacés.";
 "记录暂存满 60% 时，会自动删除已经存进足迹的旧点。" = "À 60 % du tampon, les anciens points déjà enregistrés sont supprimés.";
+"运动与健身" = "Mouvement et forme";
+"用来分清走路、骑车和坐车" = "Distingue marche, vélo et trajet en véhicule";
+"已允许" = "Autorisé";
+"未允许" = "Non autorisé";
+"未询问" = "Non demandé";
+"让轨迹更准" = "Des traces plus précises";
+"Trace 用手机的运动检测分清走路、骑车和坐车。这样等红灯不断线，下车走路也能补上。不会上传。" = "Trace utilise la détection de mouvement du téléphone pour distinguer marche, vélo et trajet en véhicule. Attendre à un feu rouge ne coupe plus la ligne et la marche après être descendu est complétée. Rien n'est envoyé.";
+"继续" = "Continuer";
+"以后再说" = "Plus tard";
+"自动补全路线" = "Compléter les itinéraires";
+"隧道、地铁和出门那段，按地图补上" = "Tunnels, métro et trajet à la sortie, complétés d'après la carte";
+"恢复已删除的补全路线" = "Rétablir les itinéraires supprimés";
+"删除这段补全路线？" = "Supprimer cet itinéraire complété ?";

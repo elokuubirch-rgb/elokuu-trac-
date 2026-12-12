@@ -9,6 +9,12 @@ struct EstimatedRouteLine: Identifiable {
     let label: String
     let labelCoordinate: CLLocationCoordinate2D
     let fingerprint: UInt64
+    let gapKey: ConnectorGapKey
+}
+
+struct RouteCompletionSettings: Sendable {
+    var enabled = true
+    var hidden: Set<ConnectorGapKey> = []
 }
 
 enum MetroGapEstimator {
@@ -58,8 +64,10 @@ enum MetroGapEstimator {
     nonisolated static func estimate(
         snapshots: [FootprintSnapshot],
         includes: (FootprintSnapshot) -> Bool,
-        presentationSystem: CoordinateReferenceSystem
+        presentationSystem: CoordinateReferenceSystem,
+        completion: RouteCompletionSettings = RouteCompletionSettings()
     ) throws -> [EstimatedRouteLine] {
+        guard completion.enabled else { return [] }
         var gaps: [(from: FootprintSnapshot, to: FootprintSnapshot)] = []
         var previous: FootprintSnapshot?
         for (offset, snapshot) in snapshots.enumerated() {
@@ -98,7 +106,7 @@ enum MetroGapEstimator {
                 lines.append(line)
             }
         }
-        return lines
+        return ConnectorGapFilter.visible(lines, hidden: completion.hidden, enabled: true, key: \.gapKey)
     }
 
     private nonisolated static func resolve(key: GapKey, from: MetroFix, to: MetroFix,
@@ -186,7 +194,8 @@ enum MetroGapEstimator {
         }
         var line = EstimatedRouteLine(
             id: "estimated:\(key.start):\(key.end)", coordinates: displayed, isSolid: isSolid,
-            label: label, labelCoordinate: midpoint(of: displayed), fingerprint: fingerprint)
+            label: label, labelCoordinate: midpoint(of: displayed), fingerprint: fingerprint,
+            gapKey: ConnectorGapKey(start: key.start, end: key.end))
         line.isToday = Date(timeIntervalSince1970: TimeInterval(key.end))
             >= Calendar.current.startOfDay(for: Date())
         return line

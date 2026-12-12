@@ -99,6 +99,7 @@ public enum TunnelGapInference {
     public static let detourAllowance = 300.0
     public static let minimumStraightDistance = 40.0
     public static let minimumTunnelPortion = 30.0
+    public static let vehicleSpeed = 8.0
 
     public static func radius(for accuracy: Double) -> Double {
         max(minimumRadius, (accuracy.isFinite && accuracy > 0 ? accuracy : 0) * accuracyFactor)
@@ -120,9 +121,10 @@ public enum TunnelGapInference {
         let pointB = frame.point(latitude: to.latitude, longitude: to.longitude)
         let degreesLatitude = max(radiusA, radiusB) / 110_540
         let degreesLongitude = max(radiusA, radiusB) / (111_320 * max(0.2, cos(origin * .pi / 180)))
+        let vehicle = mode == .automotive || straight / duration > vehicleSpeed
         var best: (cost: Double, crossing: TunnelCrossing)?
         for tunnel in network.tunnels {
-            guard near(tunnel, from, degreesLatitude, degreesLongitude),
+            guard tunnel.isRoad || !vehicle, near(tunnel, from, degreesLatitude, degreesLongitude),
                   near(tunnel, to, degreesLatitude, degreesLongitude) else { continue }
             var orientations = [tunnel.coordinates]
             if !tunnel.oneway { orientations.append(tunnel.coordinates.reversed()) }

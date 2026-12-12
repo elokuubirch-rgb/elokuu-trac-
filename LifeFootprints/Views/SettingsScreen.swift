@@ -27,6 +27,8 @@ struct SettingsScreen: View {
     @State private var exportTask: Task<Void, Never>?
     @State private var customMapSources: [CustomMapSource] = []
     @State private var locationService = LocationService.shared
+    @State private var routeCompletion = RouteCompletionStore.shared
+    @State private var motionPrompt = MotionPermissionPrompt.shared
     @State private var trajectoryCacheSnapshot =
         TrajectoryCacheDiskSnapshot(bytes: 0, budgetState: .normal)
 
@@ -155,6 +157,12 @@ struct SettingsScreen: View {
                 "定位精度", subtitle: "系统位置授权状态",
                 value: LocationService.shared.hasFullAccuracy ? "精确" : "大致")
 
+            Button { motionPrompt.openFromSettings() } label: {
+                SettingsLabel("运动与健身", subtitle: "用来分清走路、骑车和坐车", value: motionPermissionText)
+            }
+            .foregroundStyle(.primary)
+            .accessibilityIdentifier("motion-permission-row")
+
             SettingsLabel("运行状态", value: backgroundRuntimeText)
 
             SettingsLabel("后台刷新", value: backgroundRefreshText)
@@ -207,6 +215,15 @@ struct SettingsScreen: View {
         if !locationService.highPerformanceEnabled { return "停下时省电休眠；打开后 GPS 一直工作，更准但更费电" }
         if locationService.systemLowPowerMode { return "系统低电量模式中，已暂时回到省电" }
         return "GPS 一直工作，不休眠，最高精度"
+    }
+
+    private var motionPermissionText: String {
+        _ = motionPrompt.statusVersion
+        switch MotionPermissionState.current {
+        case .allowed: return String(localized: "已允许")
+        case .denied: return String(localized: "未允许")
+        case .notAsked: return String(localized: "未询问")
+        }
     }
 
     private var backgroundRuntimeText: String {
@@ -273,6 +290,14 @@ struct SettingsScreen: View {
             } label: {
                 SettingsLabel("城市数据", subtitle: "下载所在城市的地铁、隧道与路口数据",
                               value: "\(regionCityCount) 个")
+            }
+            Toggle(isOn: $routeCompletion.enabled) {
+                SettingsLabel("自动补全路线", subtitle: "隧道、地铁和出门那段，按地图补上")
+            }
+            .accessibilityIdentifier("route-completion-toggle")
+            if routeCompletion.hiddenCount > 0 {
+                Button("恢复已删除的补全路线") { routeCompletion.restoreAll() }
+                    .accessibilityIdentifier("route-completion-restore")
             }
         } header: {
             Text("地图")
