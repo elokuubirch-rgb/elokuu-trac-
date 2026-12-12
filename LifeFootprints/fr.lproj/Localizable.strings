@@ -470,3 +470,11 @@
 "手机空间快满了，记录可能存不下" = "Stockage de l’iPhone presque plein. L’enregistrement peut échouer.";
 "记录暂存快满了，会自动清理已存好的旧点" = "Tampon presque plein. Les anciens points enregistrés seront effacés.";
 "记录暂存满 60% 时，会自动删除已经存进足迹的旧点。" = "À 60 % du tampon, les anciens points déjà enregistrés sont supprimés.";
+"地形" = "Relief";
+"冬季" = "Hiver";
+"自然" = "Paysage";
+"素底" = "Fond neutre";
+"数据" = "Données";
+"3D" = "3D";
+"地名" = "Noms de lieux";
+"地铁、隧道与路口数据 © OpenStreetMap 贡献者\n地图瓦片 © MapTiler · © OpenStreetMap 贡献者" = "Données métro, tunnels et carrefours © contributeurs OpenStreetMap\nTuiles © MapTiler · © contributeurs OpenStreetMap";

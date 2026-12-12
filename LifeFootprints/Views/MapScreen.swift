@@ -162,6 +162,8 @@ struct MapScreen: View {
     @Binding var chromeHidden: Bool
     @Bindable var navigation: AppNavigationCoordinator
     @AppStorage("mapType") private var mapTypeRaw = "standard"
+    @AppStorage("map3D") private var map3D = false
+    @AppStorage("mapPlaceLabels") private var mapPlaceLabels = true
     @State private var customMapSources: [CustomMapSource] = []
     private var nativeMapSystem: CoordinateReferenceSystem { navigation.nativeMapSystem }
     @State private var cameraPitch: Double = 0
@@ -846,6 +848,8 @@ struct MapScreen: View {
                 markerToken: displayedMarkerToken,
                 mapType: mapTypeRaw,
                 globeMode: false,
+                elevated: map3D && MapTilerStyle.usesAppleBase(mapTypeRaw),
+                showsPlaces: mapPlaceLabels,
                 customSource: activeCustomSource,
                 camera: cameraCommand,
                 onCameraMoved: handleCameraMoved,
@@ -1100,7 +1104,7 @@ struct MapScreen: View {
             }
             let loadedSources = MapSourceStore.load()
             customMapSources = loadedSources
-            if mapTypeRaw == "topographic", TopographicMapConfiguration.tileURLTemplate == nil {
+            if MapTilerStyle.isTiled(mapTypeRaw), TopographicMapConfiguration.apiKey == nil {
                 mapTypeRaw = "standard"
             } else if let selectedID = selectedCustomMapID,
                       !loadedSources.contains(where: { $0.id == selectedID }) {
@@ -1264,14 +1268,26 @@ struct MapScreen: View {
                 mapTypeRaw = MapBasePresentation.quietMapType
             }
             layerRow("卫星", selected: mapTypeRaw == "satellite") { mapTypeRaw = "satellite" }
-            if TopographicMapConfiguration.tileURLTemplate != nil {
+            if TopographicMapConfiguration.apiKey != nil {
                 layerRow("户外", selected: mapTypeRaw == "topographic") { mapTypeRaw = "topographic" }
+                ForEach(MapTilerStyle.extras, id: \.mapType) { style in
+                    layerRow(style.title, selected: mapTypeRaw == style.mapType) { mapTypeRaw = style.mapType }
+                }
             }
             ForEach(customMapSources) { source in
                 layerRow(source.name, selected: mapTypeRaw == "custom:\(source.id.uuidString)",
                          verbatim: true) {
                     mapTypeRaw = "custom:\(source.id.uuidString)"
                 }
+            }
+            if MapTilerStyle.usesAppleBase(mapTypeRaw) {
+                layerRow("3D", selected: map3D) {
+                    map3D.toggle()
+                    setPitch(map3D ? 55 : 0, animated: true)
+                }
+            }
+            if mapTypeRaw == "standard" {
+                layerRow("地名", selected: mapPlaceLabels) { mapPlaceLabels.toggle() }
             }
             Divider().overlay(.white.opacity(0.10))
             Text("显示内容").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
@@ -1474,6 +1490,7 @@ struct MapScreen: View {
     }
 
     private var activeMapAttribution: String? {
+        if MapTilerStyle.isTiled(mapTypeRaw) { return "© MapTiler · © OpenStreetMap contributors" }
         return activeCustomSource?.attribution
     }
 

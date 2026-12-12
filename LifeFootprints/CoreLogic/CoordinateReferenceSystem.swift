@@ -178,7 +178,7 @@ public enum MapCoordinatePresentation {
         if mapType.hasPrefix("custom:") {
             return customSourceSystem == .gcj02 ? .gcj02 : .wgs84
         }
-        if mapType == "topographic" { return .wgs84 }
+        if MapTilerStyle.isTiled(mapType) { return .wgs84 }
         return nativeSystem == .gcj02 ? .gcj02 : .wgs84
     }
 
