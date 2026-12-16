@@ -65,6 +65,13 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
     private static let sleepPolicyKey = "recordingSleepPolicyV1"
     private static let intentKey = "recordingIntentV1"
     static let highPerformanceKey = "recordingHighPerformanceV1"
+    static let islandIndicatorKey = "recordingIslandIndicatorV1"
+    private var showsIslandIndicator: Bool { defaults.bool(forKey: Self.islandIndicatorKey) }
+
+    func setIslandIndicator(_ enabled: Bool) {
+        defaults.set(enabled, forKey: Self.islandIndicatorKey)
+        manager.showsBackgroundLocationIndicator = isBackgroundLocationEnabled && enabled
+    }
     private(set) var highPerformanceEnabled: Bool
     private(set) var systemLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
     @ObservationIgnored private var powerStateObserver: NSObjectProtocol?
@@ -233,7 +240,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             MainActor.assumeIsolated { self?.powerStateChanged() }
         }
         manager.pausesLocationUpdatesAutomatically = !isBackgroundLocationEnabled
-        manager.showsBackgroundLocationIndicator = isBackgroundLocationEnabled
+        manager.showsBackgroundLocationIndicator = isBackgroundLocationEnabled && showsIslandIndicator
         configureForegroundDisplay()
         for key in ["bgLastLat", "bgLastLon", "bgLastTime", "bgLastSpeed",
                     "bgLastAltitude", "bgLastAccuracy"] {
@@ -303,7 +310,7 @@ final class LocationService: NSObject, @preconcurrency CLLocationManagerDelegate
             authorized: authorization == .authorizedAlways && locationServicesAvailable && !serviceDenied,
             appIsActive: appIsActive)
         motion?.reconcile(recordingEnabled: isBackgroundLocationEnabled, appIsActive: appIsActive)
-        manager.showsBackgroundLocationIndicator = isBackgroundLocationEnabled
+        manager.showsBackgroundLocationIndicator = isBackgroundLocationEnabled && showsIslandIndicator
         defer {
             executionMonitor?.setEnabled(isBackgroundLocationEnabled)
             recordRuntimeDiagnostic("reconcile")

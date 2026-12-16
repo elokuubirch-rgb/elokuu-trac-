@@ -8,6 +8,7 @@ struct SettingsScreen: View {
     @AppStorage("theme") private var themeRaw = AppTheme.crimson.rawValue
     @AppStorage("appLanguage") private var appLanguageRaw = AppLanguage.simplifiedChinese.rawValue
     @AppStorage("reviewRecentDedupEnabled") private var reviewRecentDedupEnabled = true
+    @AppStorage(LocationService.islandIndicatorKey) private var islandIndicator = false
     @AppStorage(HealthKitSyncCoordinator.automaticSyncEnabledKey)
     private var healthAutomaticSync = false
 
@@ -152,6 +153,14 @@ struct SettingsScreen: View {
             }
             .disabled(!locationService.isBackgroundLocationEnabled)
             .accessibilityIdentifier("high-performance-toggle")
+
+            Toggle(isOn: Binding(
+                get: { islandIndicator },
+                set: { islandIndicator = $0; locationService.setIslandIndicator($0) }
+            )) {
+                SettingsLabel("灵动岛显示定位", subtitle: "关闭后后台记录照常，只是不显示蓝色标记")
+            }
+            .accessibilityIdentifier("island-indicator-toggle")
 
             SettingsLabel(
                 "定位精度", subtitle: "系统位置授权状态",

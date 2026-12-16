@@ -505,3 +505,6 @@
 "保存" = "Enregistrer";
 "还没有配方" = "Aucune recette";
 "最多保存 20 个配方" = "20 recettes maximum";
+
+"灵动岛显示定位" = "Afficher dans la Dynamic Island";
+"关闭后后台记录照常，只是不显示蓝色标记" = "Désactivé, l’enregistrement continue sans l’indicateur bleu";

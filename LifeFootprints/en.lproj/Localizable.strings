@@ -505,3 +505,6 @@
 "保存" = "Save";
 "还没有配方" = "No recipes yet";
 "最多保存 20 个配方" = "Up to 20 recipes";
+
+"灵动岛显示定位" = "Show in Dynamic Island";
+"关闭后后台记录照常，只是不显示蓝色标记" = "When off, background recording continues without the blue indicator";
