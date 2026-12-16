@@ -85,20 +85,15 @@ final class ConfiguredTileOverlay: SharedTileOverlay {
 }
 
 final class SharedTileRenderer: MKTileOverlayRenderer {
-    private let shared: SharedTileOverlay
-
-    init(overlay: SharedTileOverlay) {
-        shared = overlay
-        super.init(tileOverlay: overlay)
-    }
+    private var shared: SharedTileOverlay? { overlay as? SharedTileOverlay }
 
     override func canDraw(_ mapRect: MKMapRect, zoomScale: MKZoomScale) -> Bool {
-        _ = super.canDraw(mapRect, zoomScale: zoomScale)
-        return true
+        let ready = super.canDraw(mapRect, zoomScale: zoomScale)
+        return shared == nil ? ready : true
     }
 
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
-        if super.canDraw(mapRect, zoomScale: zoomScale) {
+        guard let shared, !super.canDraw(mapRect, zoomScale: zoomScale) else {
             super.draw(mapRect, zoomScale: zoomScale, in: context)
             return
         }

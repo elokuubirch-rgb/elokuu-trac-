@@ -17,8 +17,18 @@ enum WorkoutRouteCompaction {
     private final class StopFlag: @unchecked Sendable {
         private let lock = NSLock()
         private var value = false
+        private var running = false
         func set() { lock.withLock { value = true } }
         func get() -> Bool { lock.withLock { value } }
+        func begin() -> Bool {
+            lock.withLock {
+                guard !running else { return false }
+                running = true
+                value = false
+                return true
+            }
+        }
+        func end() { lock.withLock { running = false } }
     }
 
     private static let stopFlag = StopFlag()
@@ -27,10 +37,24 @@ enum WorkoutRouteCompaction {
 
     private static var shouldStop: Bool { stopFlag.get() }
 
+    static func schedule(container: ModelContainer, after delay: TimeInterval = 20) {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) {
+            runIfNeeded(container: container)
+        }
+    }
+
     @discardableResult
     static func runIfNeeded(container: ModelContainer,
                             defaults: UserDefaults = .standard,
                             pauseBetweenRoutes: TimeInterval = 0.05) -> Outcome {
+        guard stopFlag.begin() else { return Outcome() }
+        defer { stopFlag.end() }
+        return runLocked(container: container, defaults: defaults, pauseBetweenRoutes: pauseBetweenRoutes)
+    }
+
+    private static func runLocked(container: ModelContainer,
+                                  defaults: UserDefaults,
+                                  pauseBetweenRoutes: TimeInterval) -> Outcome {
         var outcome = Outcome()
         let inventory = ModelContext(container)
         inventory.autosaveEnabled = false
@@ -60,7 +84,10 @@ enum WorkoutRouteCompaction {
             if pauseBetweenRoutes > 0 { Thread.sleep(forTimeInterval: pauseBetweenRoutes) }
         }
 
-        if outcome.pointsRemoved > 0 { defaults.set(true, forKey: vacuumPendingKey) }
+        if outcome.pointsRemoved > 0 {
+            pruneHistory(container: container)
+            defaults.set(true, forKey: vacuumPendingKey)
+        }
         persist(outcome, defaults: defaults)
         RecordingDiagnostics.shared.record(
             "routeCompaction",
@@ -71,6 +98,21 @@ enum WorkoutRouteCompaction {
                      "remainingRoutes": Double(max(0, outcome.remainingRoutes))],
             flags: ["stoppedEarly": outcome.stoppedEarly])
         return outcome
+    }
+
+    private static func pruneHistory(container: ModelContainer) {
+        guard #available(iOS 18.0, macOS 15.0, *) else { return }
+        DatabaseHeavyWorkGate.withExclusiveAccess("WorkoutRouteCompaction.history") {
+            let context = ModelContext(container)
+            let cutoff = Date()
+            var descriptor = HistoryDescriptor<DefaultHistoryTransaction>()
+            descriptor.predicate = #Predicate { $0.timestamp < cutoff }
+            do {
+                try context.deleteHistory(descriptor)
+            } catch {
+                appLog.error("[Store] 清理变更历史失败: \(error.localizedDescription)")
+            }
+        }
     }
 
     private enum RouteResult {

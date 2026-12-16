@@ -2677,7 +2677,7 @@ final class MapCoordinator: NSObject, MKMapViewDelegate {
             return QuietMapWashRenderer(overlay: overlay)
         }
         if let tiles = overlay as? SharedTileOverlay {
-            return SharedTileRenderer(overlay: tiles)
+            return SharedTileRenderer(tileOverlay: tiles)
         }
         if let tiles = overlay as? MKTileOverlay {
             return MKTileOverlayRenderer(tileOverlay: tiles)

@@ -344,12 +344,16 @@ struct MainTabView: View {
             #endif
             LocationService.shared.restoreBackgroundMonitoring()
             LocationService.shared.setAppActive(scenePhase == .active)
+            WorkoutRouteCompaction.schedule(container: context.container, after: 30)
         }
         .onChange(of: scenePhase) { _, phase in
             LocationService.shared.setAppActive(phase == .active)
             if phase != .active { ReviewHistoryStore.flushNow() }
             if phase == .background { WorkoutRouteCompaction.requestStop() }
-            if phase == .active { PhotoIndexSyncService.shared?.refreshAutomaticSync() }
+            if phase == .active {
+                PhotoIndexSyncService.shared?.refreshAutomaticSync()
+                WorkoutRouteCompaction.schedule(container: context.container)
+            }
         }
         .onChange(of: navigation.selectedTab) { oldTab, newTab in
             #if DEBUG
