@@ -26,6 +26,23 @@ final class LiveTrackMapTests: XCTestCase {
             onMarkerTap: { _ in }, onHighlightedPhotoTap: { _ in }, onDoubleTap: {})
     }
 
+    func testSwitchingTileLayersCreatesRenderersForEachOverlay() {
+        let coordinator = MapCoordinator(parent(snapshot(0)))
+        let map = MKMapView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+        let custom = CustomMapSource(name: "Offline test", urlTemplate: "https://example.invalid/{z}/{x}/{y}",
+                                     attribution: "Test")
+        let overlays: [SharedTileOverlay] = [
+            MapTilerTileOverlay(mapID: "outdoor-v4", apiKey: "test"),
+            ConfiguredTileOverlay(source: custom),
+            MapTilerTileOverlay(mapID: "topo-v2", apiKey: "test")
+        ]
+        for overlay in overlays {
+            let renderer = coordinator.mapView(map, rendererFor: overlay)
+            XCTAssertTrue(renderer is SharedTileRenderer)
+            XCTAssertTrue(renderer.overlay === overlay)
+        }
+    }
+
     func testNativeOverlayAndRendererIdentitySurviveNewPointsAndSameCountCorrections() throws {
         let first = snapshot(1)
         let coordinator = MapCoordinator(parent(first))

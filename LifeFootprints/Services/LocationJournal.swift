@@ -75,6 +75,10 @@ final class LocationJournal: @unchecked Sendable {
             }
             try protectFiles()
             try? reclaimSpaceLocked()
+            try execute("""
+                CREATE INDEX IF NOT EXISTS raw_legacy_time ON raw_sample(epoch, \(Self.legacyTime))
+                WHERE \(Self.legacyRows)
+                """)
         } catch {
             sqlite3_close_v2(db); db = nil
             throw error
@@ -136,6 +140,49 @@ final class LocationJournal: @unchecked Sendable {
         }
     }
 
+    private struct Measurement: Encodable {
+        let latitude, longitude: Double
+        let timestamp: Date
+        let altitude, speed, course, horizontalAccuracy, verticalAccuracy: Double
+        let source: LocationSampleSource
+
+        init(_ sample: RawLocationSample) {
+            latitude = sample.latitude
+            longitude = sample.longitude
+            timestamp = sample.timestamp
+            altitude = sample.altitude
+            speed = sample.speed
+            course = sample.course
+            horizontalAccuracy = sample.horizontalAccuracy
+            verticalAccuracy = sample.verticalAccuracy
+            source = sample.source
+        }
+
+        func key() throws -> String {
+            let digest = SHA256.hash(data: try RecordingCodec.encode(self))
+            return "v2:" + Data(digest).base64EncodedString()
+        }
+    }
+
+    private static let legacyRows = "length(measurement_key) = 64 AND json_valid(CAST(payload AS TEXT))"
+    private static let legacyTime = "json_extract(CAST(payload AS TEXT), '$.sample.timestamp')"
+
+    private func containsLegacyMeasurement(_ sample: RawLocationSample, key: String, epoch: UUID) throws -> Bool {
+        let time = sample.timestamp.timeIntervalSinceReferenceDate
+        let statement = try prepare("""
+            SELECT payload FROM raw_sample WHERE epoch=? AND \(Self.legacyRows)
+            AND \(Self.legacyTime) BETWEEN ? AND ?
+            """, [.text(epoch.uuidString), .double(time - 0.001), .double(time + 0.001)])
+        defer { sqlite3_finalize(statement) }
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { return false }
+            guard result == SQLITE_ROW else { throw error(result) }
+            if let record = try? RecordingCodec.decode(RecordingEnvelope.self, from: data(statement, 0)),
+               try Measurement(record.sample).key() == key { return true }
+        }
+    }
+
     @discardableResult
     func append(_ envelopes: [RecordingEnvelope], epoch: UUID) throws -> Int {
         try lock.withLock {
@@ -146,16 +193,13 @@ final class LocationJournal: @unchecked Sendable {
                 var count = 0
                 for envelope in envelopes {
                     let sample = envelope.sample
-                    let identity = RawLocationSample(latitude: sample.latitude, longitude: sample.longitude,
-                        timestamp: sample.timestamp, altitude: sample.altitude, speed: sample.speed,
-                        course: sample.course, horizontalAccuracy: sample.horizontalAccuracy,
-                        verticalAccuracy: sample.verticalAccuracy, source: sample.source)
-                    let key = SHA256.hash(data: try RecordingCodec.encode(identity))
-                        .map { String(format: "%02x", $0) }.joined()
+                    let key = try Measurement(sample).key()
+                    if try containsLegacyMeasurement(sample, key: key, epoch: epoch) { continue }
+                    let sampleID = sample.sampleID ?? sample.observationID
                     try execute("""
                         INSERT OR IGNORE INTO raw_sample(epoch,measurement_key,sample_id,received_at,payload)
                         VALUES(?,?,?,?,?)
-                        """, [.text(epoch.uuidString), .text(key), .text(sample.sampleID!.uuidString),
+                        """, [.text(epoch.uuidString), .text(key), .text(sampleID.uuidString),
                               .double(envelope.receivedAt.timeIntervalSince1970),
                               .blob(try RecordingCodec.encode(envelope))])
                     count += Int(sqlite3_changes(db))

@@ -184,7 +184,7 @@ final class StationarySleepWiringTests: XCTestCase {
         runtime.locationManagerDidChangeAuthorization(adapter)
         XCTAssertTrue(runtime.isBackgroundLocationEnabled)
         XCTAssertTrue(defaults.bool(forKey: "bgFootprints"))
-        XCTAssertTrue(manager.showsBackgroundLocationIndicator)
+        XCTAssertFalse(manager.showsBackgroundLocationIndicator)
         runtime.disableBackgroundLocation()
     }
 

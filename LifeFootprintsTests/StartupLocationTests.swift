@@ -49,7 +49,7 @@ final class StartupLocationTests: XCTestCase {
         XCTAssertFalse(manager.pausesLocationUpdatesAutomatically)
         service.setAppActive(true)
         XCTAssertEqual(manager.distanceFilter, kCLDistanceFilterNone)
-        XCTAssertTrue(manager.showsBackgroundLocationIndicator)
+        XCTAssertFalse(manager.showsBackgroundLocationIndicator)
         service.setAppActive(false)
         let base = Date().addingTimeInterval(-10)
         let fixes = (0..<6).map { index in

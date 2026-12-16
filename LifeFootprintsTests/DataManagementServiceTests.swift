@@ -24,10 +24,14 @@ final class DataManagementServiceTests: XCTestCase {
 
     func testResetDeletesEveryLocalModelAndReviewState() async throws {
         let configuration = ModelConfiguration(isStoredInMemoryOnly: true)
-        let container = try ModelContainer(
-            for: FootprintPoint.self, PhotoRecord.self, WorkoutRecord.self,
-            WorkoutRouteRecord.self, WorkoutRoutePoint.self,
-            configurations: configuration)
+        let container = try TraceModelContainer.make(configuration: configuration)
+        let suite = "review-reset-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        ReviewHistoryStore.configure(container: container, defaults: defaults)
+        defer {
+            ReviewHistoryStore.configure(container: nil)
+            defaults.removePersistentDomain(forName: suite)
+        }
         let context = ModelContext(container)
         let now = Date(timeIntervalSince1970: 1_700_000_000)
 
@@ -45,7 +49,9 @@ final class DataManagementServiceTests: XCTestCase {
                                          routeID: "reset-route"))
         try context.save()
 
-        ReviewHistoryStore.recordReviewed(photoIDs: ["reset-photo"], at: now)
+        XCTAssertTrue(ReviewHistoryStore.recordReviewed(photoIDs: ["reset-photo"], at: now))
+        XCTAssertEqual(ReviewHistoryStore.history()["reset-photo"]?.reviewCount, 1)
+        XCTAssertTrue(ReviewHistoryStore.recordReviewed(photoIDs: ["queued-photo"], at: now))
         UserDefaults.standard.set(Data([1]), forKey: ReviewSessionPersistence.groupsKey)
         UserDefaults.standard.set(["reset-photo"], forKey: "hiddenPhotoLocalIdentifiers")
         SnapshotCache.pointSnapshots = [FootprintSnapshot(
@@ -59,6 +65,9 @@ final class DataManagementServiceTests: XCTestCase {
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<WorkoutRouteRecord>()), 0)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<WorkoutRoutePoint>()), 0)
         XCTAssertTrue(ReviewHistoryStore.history().isEmpty)
+        XCTAssertNil(ReviewHistoryStore.lastFailure)
+        XCTAssertTrue(try ReviewHistoryPersistence.snapshot(in: container, defaults: defaults).isEmpty)
+        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<ReviewHistoryRecord>()), 0)
         XCTAssertNil(UserDefaults.standard.data(forKey: ReviewSessionPersistence.groupsKey))
         XCTAssertNil(UserDefaults.standard.array(forKey: "hiddenPhotoLocalIdentifiers"))
         XCTAssertTrue(SnapshotCache.pointSnapshots.isEmpty)

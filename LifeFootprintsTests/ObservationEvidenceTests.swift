@@ -200,13 +200,25 @@ final class ObservationEvidenceTests: XCTestCase {
             store.record(pipeline.process(raw, now: raw.timestamp, wantsDisplay: false, wantsTrack: true), for: raw)
         }
         store.recordFinalized(pipeline.flushTrack())
+        let edit = DayRecordValue(id: UUID().uuidString, start: base, end: rejected.timestamp,
+                                  createdAt: rejected.timestamp, content: .edit(TrackUserEdit(
+                                    action: .hide, targetIDs: ["observation:\(first.observationID.uuidString)"])))
+        let source = ModelContext(container)
+        source.insert(try DayUserRecord(edit))
+        try source.save()
         let directory = try directory()
         let url = try TraceBackupService.create(from: container, defaults: try defaults(), directory: directory)
         let manifest = try TraceBackupValidation.validate(url)
-        XCTAssertEqual(manifest.schemaVersion, 3)
-        XCTAssertEqual(manifest.sections.suffix(2).map(\.recordCount), [2, 2])
+        XCTAssertEqual(manifest.schemaVersion, 4)
+        func count(_ section: TraceBackupService.SectionID) -> Int? {
+            manifest.sections.first { $0.name == section.name }?.recordCount
+        }
+        XCTAssertEqual(count(.observations), 2)
+        XCTAssertEqual(count(.processingDecisions), 2)
+        XCTAssertEqual(count(.dayRecords), 1)
         let prepared = try TraceRestorePreparation.prepare(url, in: directory)
         let context = ModelContext(prepared.container)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<DayUserRecord>()).map { try $0.value() }, [edit])
         let restored = try context.fetch(FetchDescriptor<LocationObservation>(sortBy: [SortDescriptor(\.timestamp)]))
         XCTAssertEqual(restored.compactMap(\.sample), [first, rejected])
         let decisions = try context.fetch(FetchDescriptor<LocationProcessingDecision>(sortBy: [SortDescriptor(\.timestamp)]))
@@ -215,6 +227,27 @@ final class ObservationEvidenceTests: XCTestCase {
         XCTAssertEqual(restarted.recordCount, 2)
         XCTAssertEqual(restarted.payloadBytes, restored.reduce(0) { $0 + $1.payload.count })
         XCTAssertNil(restarted.failure)
+    }
+
+    func testEvidenceBackupWithoutDayRecordsStillRestoresSchemaThree() throws {
+        let schema = Schema(versionedSchema: TraceSchemaV2.self)
+        let legacy = try ModelContainer(for: schema, configurations: [
+            ModelConfiguration(isStoredInMemoryOnly: true)
+        ])
+        let raw = sample()
+        let legacyStore = try store(legacy)
+        XCTAssertTrue(legacyStore.capture(raw, configuration: .init()))
+        let directory = try directory()
+        let url = try TraceBackupService.create(from: legacy, defaults: try defaults(), directory: directory)
+        let manifest = try TraceBackupValidation.validate(url)
+        XCTAssertEqual(manifest.schemaVersion, 3)
+        XCTAssertEqual(manifest.sections.map(\.name), TraceBackupService.SectionID.forSchema(3).map(\.name))
+        let prepared = try TraceRestorePreparation.prepare(url, in: directory)
+        let context = ModelContext(prepared.container)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<LocationObservation>()).compactMap(\.sample), [raw])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<LocationProcessingDecision>()).map(\.observationID),
+                       [raw.observationID.uuidString])
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DayUserRecord>()), 0)
     }
 
     func testOrphanDecisionNeverPublishesBackup() throws {

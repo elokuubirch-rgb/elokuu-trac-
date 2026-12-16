@@ -14,13 +14,31 @@ import XCTest
         let (container, defaults, suite) = try fixture()
         defer { defaults.removePersistentDomain(forName: suite) }
         ReviewHistoryStore.configure(container: container, defaults: defaults)
-        defer { ReviewHistoryStore.reset() }
+        defer { ReviewHistoryStore.configure(container: nil) }
         XCTAssertTrue(ReviewHistoryStore.recordReviewed(photoIDs: ["a"], at: Date(timeIntervalSince1970: 10)))
         XCTAssertTrue(ReviewHistoryStore.recordReviewed(photoIDs: ["a", "b"], at: Date(timeIntervalSince1970: 20)))
         XCTAssertTrue(ReviewHistoryStore.flushNow())
         let history = try ReviewHistoryPersistence.snapshot(in: container, defaults: defaults)
         XCTAssertEqual(history["a"], ReviewHistoryEntry(lastReviewedAt: 20, reviewCount: 2))
         XCTAssertEqual(history["b"], ReviewHistoryEntry(lastReviewedAt: 20, reviewCount: 1))
+    }
+
+    func testQueuedHistoryCannotBeFlushedAcrossReset() async throws {
+        let (container, defaults, suite) = try fixture()
+        ReviewHistoryStore.configure(container: container, defaults: defaults)
+        defer {
+            ReviewHistoryStore.configure(container: nil)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        XCTAssertTrue(ReviewHistoryStore.recordReviewed(photoIDs: ["queued"], at: Date()))
+        let gate = LocalImportCoordinator.shared
+        let token = try gate.beginReset()
+        defer { gate.finishReset(token) }
+        await gate.waitForActiveWrites()
+        await ReviewHistoryStore.flushInBackground()
+        XCTAssertFalse(ReviewHistoryStore.flushNow())
+        XCTAssertTrue(try ReviewHistoryPersistence.snapshot(in: container, defaults: defaults).isEmpty)
+        ReviewHistoryStore.reset()
     }
 
     func testLegacyMigrationRetainsCountsAndRunsOnceAcrossNewContexts() throws {

@@ -91,6 +91,54 @@ final class LocationJournalTests: XCTestCase {
         XCTAssertEqual(records.first?.envelope.receivedAt, raw.receivedAt)
     }
 
+    func testReopenRecognizesLegacyKeysWithoutDroppingOriginalReceipts() throws {
+        let url = journalURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let date = Date()
+        let first = envelope(0, runID: UUID(), at: date)
+        let second = envelope(1, runID: UUID(), at: date)
+        let original = try LocationJournal(url: url)
+        let epoch = try original.state().epoch
+        XCTAssertEqual(try original.append([first, second], epoch: epoch), 2)
+        var database: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &database), SQLITE_OK)
+        defer { sqlite3_close(database) }
+        XCTAssertEqual(sqlite3_exec(database, """
+            UPDATE raw_sample SET measurement_key=hex(randomblob(32));
+            INSERT INTO raw_sample(epoch,measurement_key,sample_id,received_at,payload)
+            SELECT epoch,hex(randomblob(32)),hex(randomblob(16)),received_at,payload
+            FROM raw_sample WHERE sequence=1;
+            DROP INDEX IF EXISTS raw_legacy_time;
+            """, nil, nil, nil), SQLITE_OK)
+        let reader = try LocationJournal(url: url, readOnly: true)
+        let before = try reader.pendingRaw(after: 0, epoch: epoch)
+        XCTAssertEqual(before.count, 3)
+        let reopened = try LocationJournal(url: url)
+        let retry = envelope(0, runID: UUID(), at: date, uptime: 500)
+        XCTAssertEqual(try reopened.append([retry], epoch: epoch), 0)
+        let after = try reopened.pendingRaw(after: 0, epoch: epoch)
+        XCTAssertEqual(after.map(\.sequence), before.map(\.sequence))
+        XCTAssertEqual(after.map(\.envelope.sample), before.map(\.envelope.sample))
+        let newEpoch = try reopened.beginReset()
+        try reopened.finishReset()
+        XCTAssertEqual(try reopened.append([retry], epoch: newEpoch), 1)
+    }
+
+    func testMeasurementDeduplicationKeepsDifferentAccuracyAtSameTimeAndPosition() throws {
+        let journal = try LocationJournal(url: journalURL())
+        defer { try? FileManager.default.removeItem(at: journal.url.deletingLastPathComponent()) }
+        let base = Date()
+        let first = envelope(0, runID: UUID(), at: base)
+        let retry = envelope(0, runID: UUID(), at: base, uptime: 500)
+        let refined = RecordingEnvelope(sample: RawLocationSample(latitude: 31, longitude: 121,
+            timestamp: base, speed: 1, horizontalAccuracy: 2, source: .standard),
+            receivedAt: base, receivedUptime: 501, runID: UUID(), configuration: .init())
+        let epoch = try journal.state().epoch
+        XCTAssertEqual(try journal.append([first, retry, refined], epoch: epoch), 2)
+        XCTAssertEqual(try journal.pendingRaw(after: 0, epoch: epoch).map(\.envelope.sample),
+                       [first.sample, refined.sample])
+    }
+
     func testNonFiniteMeasurementIsJournaledForExplicitQualityRejection() throws {
         let journal = try LocationJournal(url: journalURL())
         defer { try? FileManager.default.removeItem(at: journal.url.deletingLastPathComponent()) }

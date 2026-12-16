@@ -62,24 +62,26 @@ enum ReviewHistoryStore {
         guard flushTask == nil else { return }
         flushTask = Task {
             try? await Task.sleep(for: flushDelay)
-            flushTask = nil
             guard !Task.isCancelled else { return }
+            flushTask = nil
             await flushInBackground()
         }
     }
 
     static func flushInBackground() async {
-        guard let container, !pending.isEmpty else { return }
+        let imports = LocalImportCoordinator.shared
+        guard let container, !pending.isEmpty, let token = imports.capture() else { return }
         let batch = pending
         pending = [:]
         let defaults = self.defaults
-        let result = await Task.detached(priority: .utility) {
-            Result { try ReviewHistoryPersistence.record(increments: batch, in: container, defaults: defaults) }
-        }.value
-        switch result {
-        case .success:
+        do {
+            try await imports.run(token: token) {
+                try ReviewHistoryPersistence.record(increments: batch, in: container, defaults: defaults)
+            }
+            guard imports.isCurrent(token), self.container === container else { return }
             lastFailure = nil
-        case .failure(let error):
+        } catch {
+            guard imports.isCurrent(token), self.container === container else { return }
             lastFailure = error
             log.error("Review history save failed; will retry: \(error.localizedDescription, privacy: .public)")
             requeue(batch)
@@ -88,6 +90,7 @@ enum ReviewHistoryStore {
 
     @discardableResult static func flushNow() -> Bool {
         guard let container, !pending.isEmpty else { return true }
+        guard LocalImportCoordinator.shared.capture() != nil else { return false }
         let batch = pending
         pending = [:]
         flushTask?.cancel()
